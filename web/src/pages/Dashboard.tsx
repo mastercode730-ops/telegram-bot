@@ -1,0 +1,166 @@
+import { useQuery } from '@tanstack/react-query';
+import { ArrowRight, Check, CircleAlert, Clock, MessageCircleCheck, UserPlus, Users, type LucideIcon } from 'lucide-react';
+import { animate, motion } from 'motion/react';
+import { useEffect, useRef } from 'react';
+import { Link } from 'react-router-dom';
+import { ActivityChart } from '../components/ActivityChart';
+import { useStatus } from '../components/Layout';
+import { Avatar, cx, ErrorBox, PageHeader, Skeleton, StatusBadge } from '../components/ui';
+import { api, query } from '../lib/api';
+import { fullName, timeAgo } from '../lib/format';
+import type { Dashboard as Data } from '../lib/types';
+
+function CountUp({ value }: { value: number }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const from = useRef(0);
+  useEffect(() => {
+    const controls = animate(from.current, value, {
+      duration: 0.9,
+      ease: 'easeOut',
+      onUpdate: (v) => {
+        from.current = v;
+        if (ref.current) ref.current.textContent = Math.round(v).toLocaleString();
+      },
+    });
+    return () => controls.stop();
+  }, [value]);
+  return <span ref={ref}>0</span>;
+}
+
+function Stat({ label, value, note, icon: Icon, tint, to, index }: {
+  label: string;
+  value: number;
+  note: string;
+  icon: LucideIcon;
+  tint: string;
+  to: string;
+  index: number;
+}) {
+  return (
+    <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: index * 0.06 }} whileHover={{ y: -4 }}>
+      <Link to={to} className="card block h-full p-5 transition-shadow hover:shadow-lg">
+        <div className="flex items-center justify-between">
+          <p className="text-sm text-muted">{label}</p>
+          <span className={cx('grid size-9 place-items-center rounded-xl', tint)}>
+            <Icon className="size-4.5" />
+          </span>
+        </div>
+        <p className="mt-2 text-3xl font-semibold tracking-tight">
+          <CountUp value={value} />
+        </p>
+        <p className="mt-1 text-xs text-muted">{note}</p>
+      </Link>
+    </motion.div>
+  );
+}
+
+function SetupGuide({ data, connected }: { data: Data; connected: boolean }) {
+  const t = data.totals;
+  const steps = [
+    { done: connected, title: 'Connect your bot', text: 'Add BOT_TOKEN to the .env file and restart the server.', to: '/settings' },
+    { done: t.groups > 0, title: 'Add a group', text: 'Make the bot an admin of your group.', to: '/groups' },
+    { done: t.templates > 0, title: 'Create a welcome template', text: 'Write your message and add an image.', to: '/templates/new' },
+    { done: t.groups_with_template > 0, title: 'Assign the template', text: 'Pick the template for your group.', to: '/groups' },
+    { done: t.requests > 0, title: 'Get your first join request', text: 'Turn on join approval, then try it with a second account.', to: '/groups' },
+  ];
+  const done = steps.filter((s) => s.done).length;
+  if (done === steps.length) return null;
+  const next = steps.findIndex((s) => !s.done);
+  return (
+    <section className="card mb-6 overflow-hidden">
+      <div className="p-5 pb-3">
+        <div className="flex items-center justify-between">
+          <h2 className="font-semibold">Get started</h2>
+          <span className="text-xs text-muted">
+            {done} of {steps.length} done
+          </span>
+        </div>
+        <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-subtle">
+          <motion.div className="h-full rounded-full bg-linear-to-r from-blue-500 to-indigo-500" initial={{ width: 0 }} animate={{ width: `${(done / steps.length) * 100}%` }} transition={{ duration: 0.8 }} />
+        </div>
+      </div>
+      <ol>
+        {steps.map((s, i) => (
+          <li key={s.title} className="border-t border-line">
+            <Link to={s.to} className={cx('group flex items-center gap-3 px-5 py-3 hover:bg-subtle', i === next && 'bg-accent-soft/50')}>
+              <span className={cx('grid size-6 shrink-0 place-items-center rounded-full text-xs font-semibold', s.done ? 'bg-emerald-500 text-white' : 'border border-line text-muted')}>
+                {s.done ? <Check className="size-3.5" /> : i + 1}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className={cx('block text-sm font-medium', s.done && 'text-muted line-through')}>{s.title}</span>
+                {i === next && <span className="block text-xs text-muted">{s.text}</span>}
+              </span>
+              <ArrowRight className="size-4 text-muted transition-transform group-hover:translate-x-1" />
+            </Link>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+export default function Dashboard() {
+  const status = useStatus();
+  const { data, error, refetch } = useQuery({
+    queryKey: ['dashboard'],
+    queryFn: () => api<Data>(`/dashboard${query({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone })}`),
+    refetchInterval: 8000,
+  });
+
+  return (
+    <>
+      <PageHeader title="Dashboard" subtitle="See who is joining and whether your welcome messages arrive" />
+      {error && !data && <ErrorBox error={error} onRetry={() => refetch()} />}
+      {!data ? (
+        !error && (
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            {[0, 1, 2, 3].map((i) => (
+              <Skeleton key={i} className="h-32" />
+            ))}
+            <Skeleton className="h-80 sm:col-span-2 xl:col-span-4" />
+          </div>
+        )
+      ) : (
+        <>
+          <SetupGuide data={data} connected={Boolean(status.data?.connected)} />
+          <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <Stat index={0} to="/members" label="Members" value={data.totals.members} note={`${data.totals.reachable} reachable for follow-ups`} icon={Users} tint="bg-blue-500/12 text-blue-600 dark:text-blue-300" />
+            <Stat index={1} to="/members?status=pending" label="Join requests" value={data.totals.requests} note={`${data.totals.pending} pending now`} icon={UserPlus} tint="bg-violet-500/12 text-violet-600 dark:text-violet-300" />
+            <Stat index={2} to="/logs?status=sent" label="Messages sent" value={data.totals.sent} note="Welcome, follow-up and test messages" icon={MessageCircleCheck} tint="bg-emerald-500/12 text-emerald-600 dark:text-emerald-300" />
+            <Stat index={3} to="/logs?status=failed" label="Failed messages" value={data.totals.failed} note={data.totals.failed ? 'Open the logs to see why' : 'Nothing has failed'} icon={CircleAlert} tint="bg-rose-500/12 text-rose-600 dark:text-rose-300" />
+          </div>
+          <div className="grid gap-6 xl:grid-cols-3">
+            <div className="min-w-0 xl:col-span-2">
+              <ActivityChart data={data.series} />
+            </div>
+            <section className="card p-5">
+              <h2 className="mb-3 font-semibold">Recent activity</h2>
+              {!data.recent.length && (
+                <p className="flex flex-col items-center gap-2 py-10 text-center text-sm text-muted">
+                  <Clock className="size-6" />
+                  New members will appear here.
+                </p>
+              )}
+              <ul className="space-y-1">
+                {data.recent.map((r, i) => (
+                  <motion.li key={r.id} initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }}>
+                    <Link to={`/members?open=${r.telegram_id}`} className="-mx-2 flex items-center gap-3 rounded-xl p-2 hover:bg-subtle">
+                      <Avatar name={fullName(r)} id={r.telegram_id} className="size-9" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">{fullName(r)}</span>
+                        <span className="block truncate text-xs text-muted">
+                          {r.group_title} · {timeAgo(r.updated_at)}
+                        </span>
+                      </span>
+                      <StatusBadge value={r.status} />
+                    </Link>
+                  </motion.li>
+                ))}
+              </ul>
+            </section>
+          </div>
+        </>
+      )}
+    </>
+  );
+}

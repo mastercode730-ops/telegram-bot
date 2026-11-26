@@ -1,0 +1,108 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import cookie from '@fastify/cookie';
+import multipart from '@fastify/multipart';
+import rateLimit from '@fastify/rate-limit';
+import fastifyStatic from '@fastify/static';
+import Fastify from 'fastify';
+import type { Update } from 'grammy/types';
+import { GrammyError, HttpError } from 'grammy';
+import { ZodError } from 'zod';
+import { findSession } from './auth.js';
+import { authRoutes, SESSION_COOKIE } from './routes/auth.js';
+import type { Deps } from './routes/common.js';
+import { dashboardRoutes } from './routes/dashboard.js';
+import { groupRoutes } from './routes/groups.js';
+import { memberRoutes } from './routes/members.js';
+import { templateRoutes } from './routes/templates.js';
+import { describeError } from './telegram.js';
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    admin?: { id: number; username: string };
+  }
+  interface FastifyContextConfig {
+    public?: boolean;
+  }
+}
+
+const digest = (s: string) => createHash('sha256').update(s).digest();
+
+export async function buildApp(deps: Deps, handleUpdate: (u: Update) => Promise<void>) {
+  const { config, db } = deps;
+  const app = Fastify({ trustProxy: config.TRUST_PROXY === 'true', logger: false });
+
+  await app.register(cookie);
+  await app.register(multipart);
+  await app.register(rateLimit, { global: false });
+
+  app.addHook('onSend', async (_req, reply) => {
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('X-Frame-Options', 'DENY');
+    reply.header('Referrer-Policy', 'same-origin');
+    reply.header(
+      'Content-Security-Policy',
+      "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+    );
+  });
+
+  app.setErrorHandler((err: Error & { statusCode?: number; code?: string }, req, reply) => {
+    if (err instanceof ZodError) return reply.status(400).send({ error: err.issues[0].message });
+    if (err instanceof GrammyError || err instanceof HttpError) {
+      return reply.status(502).send({ error: `Telegram: ${describeError(err)}` });
+    }
+    if (err.code === 'FST_REQ_FILE_TOO_LARGE') return reply.status(413).send({ error: 'The image must be 5 MB or smaller' });
+    const status = err.statusCode ?? 500;
+    if (status >= 500 && status !== 503) console.error(`${req.method} ${req.url} failed:`, err);
+    if (status === 429) return reply.status(429).send({ error: 'Too many attempts. Please wait a minute.' });
+    return reply.status(status).send({ error: status === 500 ? 'Something went wrong on the server' : err.message });
+  });
+
+  app.get('/health', async () => {
+    await db.query('SELECT 1');
+    return { ok: true };
+  });
+
+  if (config.BOT_MODE === 'webhook' && config.BOT_TOKEN) {
+    app.post('/telegram/webhook', async (req, reply) => {
+      const secret = req.headers['x-telegram-bot-api-secret-token'];
+      if (typeof secret !== 'string' || !timingSafeEqual(digest(secret), digest(config.WEBHOOK_SECRET))) {
+        return reply.status(401).send({ error: 'Unauthorized' });
+      }
+      // A failure returns an error status, so Telegram delivers the update again.
+      await handleUpdate(req.body as Update);
+      return { ok: true };
+    });
+  }
+
+  await app.register(
+    async (api) => {
+      api.addHook('onRequest', async (req, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        // Browsers cannot add this header cross-site without CORS permission, which is never given.
+        if (!['GET', 'HEAD'].includes(req.method) && req.headers['x-requested-with'] !== 'admin') {
+          return reply.status(403).send({ error: 'Request blocked' });
+        }
+        if (req.routeOptions.config.public) return;
+        const token = req.cookies[SESSION_COOKIE];
+        req.admin = token ? await findSession(db, token) : undefined;
+        if (!req.admin) return reply.status(401).send({ error: 'Please sign in' });
+      });
+      authRoutes(api, deps);
+      dashboardRoutes(api, deps);
+      groupRoutes(api, deps);
+      templateRoutes(api, deps);
+      memberRoutes(api, deps);
+    },
+    { prefix: '/api' },
+  );
+
+  const serveWeb = existsSync(config.WEB_DIST);
+  if (serveWeb) await app.register(fastifyStatic, { root: config.WEB_DIST });
+  app.setNotFoundHandler((req, reply) => {
+    if (serveWeb && req.method === 'GET' && !req.url.startsWith('/api/')) return reply.sendFile('index.html');
+    return reply.status(404).send({ error: 'Not found' });
+  });
+
+  return app;
+}

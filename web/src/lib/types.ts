@@ -1,0 +1,132 @@
+export type Reachability = 'reachable' | 'not_started' | 'blocked';
+
+export interface Status {
+  connected: boolean;
+  bot: { id: number; username: string; name: string } | null;
+  mode: 'polling' | 'webhook';
+  error: string | null;
+  database: string;
+  privacyText: string;
+}
+
+export interface Group {
+  chat_id: number;
+  title: string;
+  type: string;
+  username: string | null;
+  bot_status: string;
+  can_invite_users: boolean;
+  template_id: number | null;
+  template_name: string | null;
+  template_active: boolean | null;
+  auto_send: boolean;
+  auto_approve: boolean;
+  invite_link: string | null;
+  joined_count: number;
+  pending_count: number;
+}
+
+export interface Button_ {
+  text: string;
+  url: string;
+}
+
+export interface Template {
+  id: number;
+  name: string;
+  body: string;
+  image_id: number | null;
+  buttons: Button_[];
+  start_button_enabled: boolean;
+  start_button_text: string;
+  start_reply: string;
+  is_active: boolean;
+  updated_at: string;
+  group_count: number;
+  sent_count: number;
+}
+
+export interface Membership {
+  id: number;
+  chatId: number;
+  groupTitle: string;
+  status: string;
+  source: string;
+  requestedAt: string | null;
+  joinedAt: string | null;
+  leftAt: string | null;
+  inviteLink: string | null;
+  inviteLinkName: string | null;
+}
+
+export interface Member {
+  telegram_id: number;
+  first_name: string;
+  last_name: string | null;
+  username: string | null;
+  language_code: string | null;
+  is_premium: boolean | null;
+  bio: string | null;
+  phone: string | null;
+  reachability: Reachability;
+  started_at: string | null;
+  first_seen_at: string;
+  memberships: Membership[];
+}
+
+export interface Log {
+  id: number;
+  telegram_id: number;
+  first_name?: string;
+  last_name?: string | null;
+  username?: string | null;
+  group_title: string | null;
+  template_name: string | null;
+  kind: 'welcome' | 'start_reply' | 'test';
+  status: 'sent' | 'failed' | 'skipped';
+  detail: string | null;
+  created_at: string;
+}
+
+export type MemberDetail = Member & { logs: Log[] };
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface DayPoint {
+  day: string;
+  requests: number;
+  sent: number;
+  failed: number;
+}
+
+export interface Dashboard {
+  totals: Record<
+    | 'members'
+    | 'reachable'
+    | 'requests'
+    | 'pending'
+    | 'joined'
+    | 'sent'
+    | 'failed'
+    | 'groups'
+    | 'groups_with_template'
+    | 'templates',
+    number
+  >;
+  series: DayPoint[];
+  recent: {
+    id: number;
+    status: string;
+    updated_at: string;
+    telegram_id: number;
+    first_name: string;
+    last_name: string | null;
+    username: string | null;
+    group_title: string;
+  }[];
+}

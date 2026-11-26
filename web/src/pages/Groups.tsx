@@ -1,0 +1,225 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { CircleCheck, Copy, Link2, Plus, RefreshCw, Trash2, TriangleAlert, UsersRound } from 'lucide-react';
+import { motion } from 'motion/react';
+import { useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
+import { useStatus } from '../components/Layout';
+import { useToast } from '../components/toast';
+import { Avatar, Badge, Button, ConfirmButton, EmptyState, ErrorBox, Field, Modal, PageHeader, Skeleton, Switch } from '../components/ui';
+import { api } from '../lib/api';
+import type { Group, Template } from '../lib/types';
+
+function problem(g: Group) {
+  if (['left', 'kicked'].includes(g.bot_status)) return 'The bot is no longer in this group. Add it again as an admin.';
+  if (!['administrator', 'creator'].includes(g.bot_status)) return 'The bot is not an admin yet. Make it an admin, then press Refresh.';
+  if (!g.can_invite_users) return 'The bot needs the “Invite users via link” admin permission to handle join requests.';
+  return null;
+}
+
+function GroupCard({ group, templates, index }: { group: Group; templates: Template[]; index: number }) {
+  const toast = useToast();
+  const client = useQueryClient();
+  const refresh = () => client.invalidateQueries({ queryKey: ['groups'] });
+  const base = `/groups/${group.chat_id}`;
+
+  const update = useMutation({
+    mutationFn: (body: object) => api(base, { method: 'PATCH', body }),
+    onSuccess: () => toast.success('Saved'),
+    onError: toast.error,
+    onSettled: refresh,
+  });
+  const action = useMutation({
+    mutationFn: (name: 'refresh' | 'invite-link') => api(`${base}/${name}`, { method: 'POST' }),
+    onSuccess: (_d, name) => toast.success(name === 'refresh' ? 'Group updated from Telegram' : 'Invite link created'),
+    onError: toast.error,
+    onSettled: refresh,
+  });
+
+  // Show the new switch position while the change is being saved.
+  const pending = update.isPending ? (update.variables as { autoSend?: boolean; autoApprove?: boolean }) : {};
+  const issue = problem(group);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(group.invite_link!);
+      toast.success('Link copied');
+    } catch {
+      toast.error('Could not copy. Select the link and copy it yourself.');
+    }
+  }
+
+  return (
+    <motion.article layout initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: index * 0.06 }} className="card flex flex-col gap-4 p-5">
+      <div className="flex items-start gap-3">
+        <Avatar name={group.title} id={group.chat_id} className="size-11" />
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate font-semibold">{group.title}</h2>
+          <p className="truncate text-xs text-muted">
+            {group.username ? `@${group.username} · ` : ''}
+            {group.chat_id}
+          </p>
+        </div>
+        <Badge tone={issue ? 'amber' : 'green'}>
+          {issue ? <TriangleAlert className="size-3.5" /> : <CircleCheck className="size-3.5" />}
+          {issue ? 'Needs attention' : 'Ready'}
+        </Badge>
+      </div>
+
+      {issue && <p className="rounded-xl bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200">{issue}</p>}
+
+      <div className="flex gap-6 text-sm">
+        <Link to={`/members?groupId=${group.chat_id}&status=joined`} className="hover:text-accent">
+          <b>{group.joined_count}</b> <span className="text-muted">joined (tracked)</span>
+        </Link>
+        <Link to={`/members?groupId=${group.chat_id}&status=pending`} className="hover:text-accent">
+          <b>{group.pending_count}</b> <span className="text-muted">pending</span>
+        </Link>
+      </div>
+
+      <Field label="Welcome template">
+        <select
+          className="field"
+          aria-label={`Welcome template for ${group.title}`}
+          value={group.template_id ?? ''}
+          disabled={update.isPending}
+          onChange={(e) => update.mutate({ templateId: e.target.value ? Number(e.target.value) : null })}
+        >
+          <option value="">No template</option>
+          {templates.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name}
+              {t.is_active ? '' : ' (turned off)'}
+            </option>
+          ))}
+        </select>
+        {group.template_id !== null && group.template_active === false && (
+          <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-300">This template is turned off, so it will not be sent.</p>
+        )}
+      </Field>
+
+      <Switch label="Send welcome message" hint="Sent privately when someone requests to join" checked={pending.autoSend ?? group.auto_send} onChange={(autoSend) => update.mutate({ autoSend })} />
+      <Switch label="Approve automatically" hint="Off: you approve each request in Members" checked={pending.autoApprove ?? group.auto_approve} onChange={(autoApprove) => update.mutate({ autoApprove })} />
+
+      {group.invite_link && (
+        <div className="flex items-center gap-2 rounded-xl bg-subtle py-1.5 pr-1.5 pl-3">
+          <span className="min-w-0 flex-1 truncate text-xs">{group.invite_link}</span>
+          <Button variant="secondary" size="sm" icon={Copy} onClick={copy}>
+            Copy
+          </Button>
+        </div>
+      )}
+
+      <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-line pt-4">
+        <Button variant="secondary" size="sm" icon={Link2} disabled={Boolean(issue)} loading={action.isPending && action.variables === 'invite-link'} onClick={() => action.mutate('invite-link')}>
+          {group.invite_link ? 'New join link' : 'Create join link'}
+        </Button>
+        <Button variant="secondary" size="sm" icon={RefreshCw} loading={action.isPending && action.variables === 'refresh'} onClick={() => action.mutate('refresh')}>
+          Refresh
+        </Button>
+        <ConfirmButton
+          size="sm"
+          className="ml-auto"
+          icon={Trash2}
+          aria-label="Remove group"
+          title="Remove this group?"
+          message={`This deletes the saved join history for “${group.title}” from the portal. Member profiles stay, and nothing changes in Telegram. The group reappears if the bot receives new activity from it.`}
+          confirmLabel="Remove group"
+          onConfirm={async () => {
+            try {
+              await api(base, { method: 'DELETE' });
+              toast.success('Group removed');
+              refresh();
+            } catch (err) {
+              toast.error(err);
+              throw err;
+            }
+          }}
+        />
+      </div>
+    </motion.article>
+  );
+}
+
+export default function Groups() {
+  const toast = useToast();
+  const client = useQueryClient();
+  const status = useStatus();
+  const groups = useQuery({ queryKey: ['groups'], queryFn: () => api<Group[]>('/groups'), refetchInterval: 8000 });
+  const templates = useQuery({ queryKey: ['templates'], queryFn: () => api<Template[]>('/templates') });
+  const [adding, setAdding] = useState(false);
+  const [chat, setChat] = useState('');
+  const add = useMutation({
+    mutationFn: () => api<Group>('/groups', { method: 'POST', body: { chat: chat.trim() } }),
+    onSuccess: (g) => {
+      toast.success(`Connected “${g.title}”`);
+      setAdding(false);
+      setChat('');
+      client.invalidateQueries({ queryKey: ['groups'] });
+    },
+    onError: toast.error,
+  });
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    add.mutate();
+  };
+  const bot = status.data?.bot?.username;
+
+  return (
+    <>
+      <PageHeader
+        title="Groups"
+        subtitle="Choose what happens when someone asks to join"
+        actions={
+          <Button icon={Plus} onClick={() => setAdding(true)}>
+            Add group
+          </Button>
+        }
+      />
+
+      <details className="card mb-6 p-4 text-sm">
+        <summary className="cursor-pointer font-medium">How to connect a group</summary>
+        <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-muted">
+          <li>In Telegram, add {bot ? <b className="text-ink">@{bot}</b> : 'your bot'} to the group and make it an admin.</li>
+          <li>Give it the <b className="text-ink">Invite users via link</b> permission. The group then appears here automatically.</li>
+          <li>Turn on <b className="text-ink">Approve new members</b> in the group settings, or share a join link created here.</li>
+          <li>Pick a welcome template and turn on the options you want.</li>
+        </ol>
+        <p className="mt-3 text-muted">People who are added directly, or who join without a request, do not get the private welcome message. Let only this bot handle join requests.</p>
+      </details>
+
+      {groups.error && !groups.data && <ErrorBox error={groups.error} onRetry={() => groups.refetch()} />}
+      {groups.isPending && (
+        <div className="grid gap-4 md:grid-cols-2">
+          <Skeleton className="h-96" />
+          <Skeleton className="h-96" />
+        </div>
+      )}
+      {groups.data?.length === 0 && (
+        <EmptyState
+          icon={UsersRound}
+          title="No groups yet"
+          text="Make your bot an admin of a group and it will show up here. You can also add it with its chat ID or @username."
+          action={
+            <Button icon={Plus} onClick={() => setAdding(true)}>
+              Add group
+            </Button>
+          }
+        />
+      )}
+      <div className="grid gap-4 md:grid-cols-2">
+        {groups.data?.map((g, i) => <GroupCard key={g.chat_id} group={g} templates={templates.data ?? []} index={i} />)}
+      </div>
+
+      <Modal open={adding} onClose={() => setAdding(false)} title="Add a group">
+        <form onSubmit={submit} className="space-y-4">
+          <Field label="Chat ID or @username" hint="The bot must already be in the group.">
+            <input className="field" value={chat} onChange={(e) => setChat(e.target.value)} placeholder="@mygroup or -1001234567890" aria-label="Chat ID or username" required />
+          </Field>
+          <Button type="submit" className="w-full" loading={add.isPending}>
+            Connect group
+          </Button>
+        </form>
+      </Modal>
+    </>
+  );
+}

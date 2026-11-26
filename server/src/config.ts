@@ -1,0 +1,45 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+const schema = z.object({
+  NODE_ENV: z.string().default('development'),
+  PORT: z.coerce.number().int().default(4000),
+  HOST: z.string().default('0.0.0.0'),
+  DATABASE_URL: z.string().default(''),
+  DATA_DIR: z.string().default('data/pgdata'),
+  BOT_TOKEN: z.string().trim().default(''),
+  BOT_MODE: z.enum(['polling', 'webhook']).default('polling'),
+  PUBLIC_URL: z.string().default(''),
+  WEBHOOK_SECRET: z.string().default(''),
+  ADMIN_USERNAME: z.string().default('admin'),
+  ADMIN_PASSWORD: z.string().default(''),
+  COOKIE_SECURE: z.enum(['true', 'false', '']).default(''),
+  TRUST_PROXY: z.enum(['true', 'false']).default('false'),
+  PRIVACY_TEXT: z
+    .string()
+    .default(
+      'We store your Telegram ID, name, username, language, bio (if shared with a join request), ' +
+        'your group join history and the messages we sent you. To have your data deleted, contact a group admin.',
+    ),
+});
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
+  const c = schema.parse(env);
+  if (c.BOT_TOKEN && c.BOT_MODE === 'webhook') {
+    if (!c.PUBLIC_URL.startsWith('https://')) throw new Error('Webhook mode needs PUBLIC_URL starting with https://');
+    if (!/^[A-Za-z0-9_-]{16,256}$/.test(c.WEBHOOK_SECRET)) {
+      throw new Error('Webhook mode needs WEBHOOK_SECRET (16-256 characters: A-Z a-z 0-9 _ -)');
+    }
+  }
+  return {
+    ...c,
+    DATA_DIR: path.resolve(root, c.DATA_DIR),
+    WEB_DIST: path.join(root, 'web/dist'),
+    cookieSecure: c.COOKIE_SECURE ? c.COOKIE_SECURE === 'true' : c.NODE_ENV === 'production',
+  };
+}
+
+export type Config = ReturnType<typeof loadConfig>;

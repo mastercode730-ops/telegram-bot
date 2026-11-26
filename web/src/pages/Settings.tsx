@@ -1,0 +1,102 @@
+import { KeyRound, Moon, Sun } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
+import { useStatus, useTheme } from '../components/Layout';
+import { useToast } from '../components/toast';
+import { Badge, Button, Field, PageHeader, Switch } from '../components/ui';
+import { api } from '../lib/api';
+
+export default function Settings({ username }: { username: string }) {
+  const { data } = useStatus();
+  const { dark, toggle } = useTheme();
+  const toast = useToast();
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [again, setAgain] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function changePassword(e: FormEvent) {
+    e.preventDefault();
+    if (next !== again) return toast.error('The new passwords do not match');
+    setBusy(true);
+    try {
+      await api('/auth/password', { method: 'POST', body: { currentPassword: current, newPassword: next } });
+      setCurrent('');
+      setNext('');
+      setAgain('');
+      toast.success('Password changed. Other sessions were signed out.');
+    } catch (err) {
+      toast.error(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const rows: [string, string | undefined][] = [
+    ['Bot name', data?.bot?.name],
+    ['Username', data?.bot ? `@${data.bot.username}` : undefined],
+    ['Update mode', data?.mode],
+    ['Database', data?.database],
+  ];
+
+  return (
+    <>
+      <PageHeader title="Settings" subtitle={`Signed in as ${username}`} />
+      <div className="grid items-start gap-6 lg:grid-cols-2">
+        <section className="card p-5">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="font-semibold">Telegram bot</h2>
+            {data && <Badge tone={data.connected ? 'green' : 'red'} dot>{data.connected ? 'Online' : 'Offline'}</Badge>}
+          </div>
+          <dl className="divide-y divide-line">
+            {rows.map(([label, value]) => (
+              <div key={label} className="flex justify-between gap-3 py-2.5 text-sm">
+                <dt className="text-muted">{label}</dt>
+                <dd className="truncate">{value ?? '—'}</dd>
+              </div>
+            ))}
+          </dl>
+          {data?.error && <p className="mt-3 rounded-xl bg-rose-500/10 p-3 text-sm text-rose-700 dark:text-rose-300">{data.error}</p>}
+          {data && !data.connected && (
+            <ol className="mt-4 list-decimal space-y-1.5 pl-5 text-sm text-muted">
+              <li>In Telegram, open @BotFather and send /newbot.</li>
+              <li>Copy the token into BOT_TOKEN in the .env file.</li>
+              <li>Restart the server. Never share the token.</li>
+            </ol>
+          )}
+        </section>
+
+        <form onSubmit={changePassword} className="card space-y-4 p-5">
+          <h2 className="font-semibold">Change password</h2>
+          <Field label="Current password">
+            <input className="field" type="password" autoComplete="current-password" aria-label="Current password" value={current} onChange={(e) => setCurrent(e.target.value)} required />
+          </Field>
+          <Field label="New password" hint="At least 8 characters">
+            <input className="field" type="password" autoComplete="new-password" aria-label="New password" minLength={8} value={next} onChange={(e) => setNext(e.target.value)} required />
+          </Field>
+          <Field label="Repeat new password">
+            <input className="field" type="password" autoComplete="new-password" aria-label="Repeat new password" value={again} onChange={(e) => setAgain(e.target.value)} required />
+          </Field>
+          <Button type="submit" icon={KeyRound} loading={busy}>
+            Update password
+          </Button>
+        </form>
+
+        <section className="card p-5">
+          <h2 className="mb-4 font-semibold">Appearance</h2>
+          <div className="flex items-center gap-3">
+            {dark ? <Moon className="size-5 text-accent" /> : <Sun className="size-5 text-accent" />}
+            <div className="flex-1">
+              <Switch label="Dark mode" checked={dark} onChange={toggle} />
+            </div>
+          </div>
+        </section>
+
+        <section className="card p-5">
+          <h2 className="mb-2 font-semibold">Privacy message</h2>
+          <p className="mb-3 text-xs text-muted">The bot replies with this when someone sends /privacy. Change it with PRIVACY_TEXT in .env, and make sure it matches the law that applies to you.</p>
+          <p className="rounded-xl bg-subtle p-3 text-sm">{data?.privacyText}</p>
+        </section>
+      </div>
+    </>
+  );
+}

@@ -1,0 +1,128 @@
+import { Api, GrammyError, HttpError, InlineKeyboard, InputFile } from 'grammy';
+import type { Db } from './db.js';
+import { buildVars, CAPTION_LIMIT, render, TEXT_LIMIT, type Vars } from './format.js';
+
+export interface BotInfo {
+  id: number;
+  username: string;
+  name: string;
+}
+
+export interface BotContext {
+  api: Api | null;
+  info: BotInfo | null;
+  error: string | null;
+}
+
+export interface TemplateRow {
+  id: number;
+  name: string;
+  body: string;
+  image_id: number | null;
+  buttons: { text: string; url: string }[];
+  start_button_enabled: boolean;
+  start_button_text: string;
+  start_reply: string;
+  is_active: boolean;
+}
+
+export const createApi = (token: string) => new Api(token, { timeoutSeconds: 60 });
+
+/** Keeps outgoing messages below Telegram's broadcast limit of about 30 per second. */
+let nextSlot = 0;
+async function throttle() {
+  const now = Date.now();
+  const at = Math.max(now, nextSlot);
+  nextSlot = at + 40;
+  if (at > now) await new Promise((r) => setTimeout(r, at - now));
+}
+
+export function describeError(err: unknown): string {
+  if (err instanceof GrammyError) return `${err.error_code}: ${err.description}`;
+  if (err instanceof HttpError) return 'Network error while contacting Telegram';
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Returns how many seconds to wait before retrying, or null when retrying cannot help. */
+export function retryDelay(err: unknown): number | null {
+  if (err instanceof HttpError) return 3;
+  if (err instanceof GrammyError) {
+    if (err.error_code === 429) return (err.parameters.retry_after ?? 3) + 1;
+    if (err.error_code >= 500) return 3;
+  }
+  return null;
+}
+
+function keyboard(t: TemplateRow, botUsername: string) {
+  const kb = new InlineKeyboard();
+  let rows = 0;
+  if (t.start_button_enabled) {
+    kb.url(t.start_button_text, `https://t.me/${botUsername}?start=w_${t.id}`).row();
+    rows++;
+  }
+  for (const b of t.buttons) {
+    kb.url(b.text, b.url).row();
+    rows++;
+  }
+  return rows ? kb : undefined;
+}
+
+export async function sendText(api: Api, chatId: number, body: string, vars: Vars = buildVars({}, '')) {
+  const out = render(body, vars);
+  if (out.length > TEXT_LIMIT) throw new Error(`Message is longer than ${TEXT_LIMIT} characters`);
+  await throttle();
+  await api.sendMessage(chatId, out.html, { parse_mode: 'HTML' });
+}
+
+/**
+ * Sends a template. If an image has too much text for a caption, the image and text go as two messages.
+ * `progress` stops a retry from sending the image a second time.
+ */
+export async function sendTemplate(
+  db: Db,
+  bot: { api: Api; info: BotInfo },
+  chatId: number,
+  t: TemplateRow,
+  vars: Vars,
+  progress?: { photoSent: boolean; onPhotoSent: () => Promise<unknown> },
+) {
+  const out = render(t.body, vars);
+  if (out.length > TEXT_LIMIT) throw new Error(`Message is longer than ${TEXT_LIMIT} characters`);
+  const reply_markup = keyboard(t, bot.info.username);
+  const asCaption = out.length <= CAPTION_LIMIT;
+
+  if (t.image_id && !progress?.photoSent) {
+    const image = await db.one<{
+      filename: string;
+      data: Uint8Array;
+      telegram_file_id: string | null;
+      file_id_bot: number | null;
+    }>('SELECT filename, data, telegram_file_id, file_id_bot FROM images WHERE id = $1', [t.image_id]);
+    if (!image) throw new Error('The template image no longer exists');
+    // Reuse Telegram's file_id after the first upload; it is only valid for the same bot.
+    const cached = image.file_id_bot === bot.info.id ? image.telegram_file_id : null;
+    await throttle();
+    const sent = await bot.api.sendPhoto(
+      chatId,
+      cached ?? new InputFile(Buffer.from(image.data), image.filename),
+      asCaption ? { caption: out.html, parse_mode: 'HTML', reply_markup } : {},
+    );
+    const fileId = sent.photo?.at(-1)?.file_id;
+    if (!cached && fileId) {
+      await db.query('UPDATE images SET telegram_file_id = $1, file_id_bot = $2 WHERE id = $3', [
+        fileId,
+        bot.info.id,
+        t.image_id,
+      ]);
+    }
+    if (asCaption) return;
+    await progress?.onPhotoSent();
+    if (progress) progress.photoSent = true;
+  }
+  await throttle();
+  await bot.api.sendMessage(chatId, out.html, {
+    parse_mode: 'HTML',
+    reply_markup,
+    link_preview_options: { is_disabled: true },
+  });
+}

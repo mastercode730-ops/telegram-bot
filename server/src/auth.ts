@@ -1,0 +1,56 @@
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import type { Db } from './db.js';
+
+export const SESSION_DAYS = 7;
+
+const derive = (password: string, salt: Buffer, length: number) =>
+  new Promise<Buffer>((resolve, reject) => {
+    scrypt(password, salt, length, (err, key) => (err ? reject(err) : resolve(key)));
+  });
+
+export async function hashPassword(password: string) {
+  const salt = randomBytes(16);
+  const key = await derive(password, salt, 64);
+  return `${salt.toString('hex')}:${key.toString('hex')}`;
+}
+
+export async function verifyPassword(password: string, stored: string) {
+  const [salt, key] = stored.split(':');
+  const expected = Buffer.from(key, 'hex');
+  const actual = await derive(password, Buffer.from(salt, 'hex'), expected.length);
+  return timingSafeEqual(actual, expected);
+}
+
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+
+export async function createSession(db: Db, adminId: number) {
+  const token = randomBytes(32).toString('base64url');
+  await db.query('DELETE FROM sessions WHERE expires_at < now()');
+  await db.query(
+    'INSERT INTO sessions (token_hash, admin_id, expires_at) VALUES ($1, $2, now() + make_interval(days => $3))',
+    [sha256(token), adminId, SESSION_DAYS],
+  );
+  return token;
+}
+
+export const findSession = (db: Db, token: string) =>
+  db.one<{ id: number; username: string }>(
+    `SELECT a.id, a.username FROM sessions s JOIN admins a ON a.id = s.admin_id
+     WHERE s.token_hash = $1 AND s.expires_at > now()`,
+    [sha256(token)],
+  );
+
+export const deleteSession = (db: Db, token: string) =>
+  db.query('DELETE FROM sessions WHERE token_hash = $1', [sha256(token)]);
+
+export const deleteOtherSessions = (db: Db, adminId: number, keep: string) =>
+  db.query('DELETE FROM sessions WHERE admin_id = $1 AND token_hash <> $2', [adminId, sha256(keep)]);
+
+/** Creates the first admin account from the environment. Existing accounts are never overwritten. */
+export async function ensureAdmin(db: Db, username: string, password: string) {
+  if (await db.one('SELECT 1 FROM admins LIMIT 1')) return;
+  if (password.length < 8) {
+    throw new Error('No admin account yet. Set ADMIN_PASSWORD (8+ characters) in .env, or run: npm run setup');
+  }
+  await db.query('INSERT INTO admins (username, password_hash) VALUES ($1, $2)', [username, await hashPassword(password)]);
+}

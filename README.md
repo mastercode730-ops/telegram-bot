@@ -1,0 +1,109 @@
+# Telegram Welcome Bot + Admin Portal
+
+When someone asks to join your Telegram group, the bot saves their details, sends your welcome message
+(image, text and buttons) privately, and then approves them. You manage everything in a web portal.
+
+## What Telegram allows
+
+- The private welcome works through **join requests**. The bot may message the requester for up to
+  **5 minutes**, while the request is pending.
+- People who are added directly, or who join without a request, are tracked but cannot be relied on to receive a private message.
+- Later messages need the person to press **Start** or send the bot a message.
+- The Bot API cannot list existing group members, and does not give phone numbers or emails.
+
+## Quick start
+
+Needs Node.js 20.19 or newer.
+
+```bash
+npm install
+npm run setup      # creates .env with a random admin password
+npm run dev        # API on :4000, portal on http://localhost:5173
+```
+
+Sign in as `admin` with the `ADMIN_PASSWORD` from `.env`.
+
+## Connect Telegram
+
+1. In Telegram, open **@BotFather**, send `/newbot`, and copy the token.
+2. Put it in `.env` as `BOT_TOKEN=...`, then stop and restart `npm run dev`.
+3. Add the bot to a **test group** as an admin, with the **Invite users via link** permission.
+   The group appears on the Groups page. If it does not, use **Add group**.
+4. Create a template, then select it on the group. Turn on **Approve automatically** if you want that
+   (it is off for new groups).
+5. In Telegram, turn on **Approve new members**, or use **Create join link** in the portal.
+
+## Test with a real account (do this before going live)
+
+- [ ] From a second account, request to join. The welcome arrives and the person is approved.
+- [ ] The person appears on the Members page with status Joined.
+- [ ] Tap the Start button on Android, iPhone and desktop. The member turns **Reachable** only if the bot receives `/start`.
+- [ ] The follow-up reply arrives.
+- [ ] Block the bot, then check that the member shows **Blocked**.
+- [ ] Turn automatic approval off and use Approve / Decline on the Members page.
+
+## Production
+
+```bash
+npm run build
+npm start          # serves the API and the portal on one port
+```
+
+| Setting | Value |
+|---|---|
+| `NODE_ENV` | `production` (makes the login cookie HTTPS-only) |
+| `DATABASE_URL` | A PostgreSQL URL, such as Neon. Tables are created on start. |
+| `BOT_MODE` | `webhook` (or keep `polling`) |
+| `PUBLIC_URL` | Your HTTPS address (webhook mode) |
+| `WEBHOOK_SECRET` | Random string, created by `npm run setup` |
+| `TRUST_PROXY` | `true` behind a hosting provider's proxy |
+
+A `Dockerfile` is included. Pass the settings as environment variables. If you use the built-in
+database in Docker, mount a volume at `/app/data`.
+
+Rules:
+
+- Run **exactly one instance**. The join queue and rate limiter assume a single server.
+- Keep it running all the time. A sleeping free-tier server can miss the 5-minute window.
+- Use a separate bot for development. Running one token in two places makes them conflict.
+- With the built-in database, never run two processes on the same `DATA_DIR`.
+- Back up the database. Images are stored in it too.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `npm run dev` | Development servers with auto-reload |
+| `npm test` | Backend tests against a fake Telegram and an in-memory database |
+| `npm run typecheck` | Type checks |
+| `npm run build` / `npm start` | Production build and run |
+
+## Project layout
+
+```
+server/src/
+  index.ts      starts everything
+  runtime.ts    connects to Telegram (polling or webhook)
+  updates.ts    handles Telegram events
+  worker.ts     join queue: send welcome, then approve (survives restarts)
+  telegram.ts   sending, retries, rate limit
+  routes/       admin REST API
+  schema.ts     database tables
+web/src/
+  pages/        Login, Dashboard, Groups, Templates, Members, Logs, Settings
+  components/   shared interface pieces, chart, message preview
+```
+
+## Known limits
+
+- One admin account, with no roles.
+- No broadcasts or scheduled follow-ups yet.
+- Member counts include only people the bot has seen since it was added.
+- If the server stops between sending a message and recording it, that message can be sent twice.
+  A network error during sending can also cause this when the send is retried.
+
+## Privacy
+
+You are storing personal data. Tell people what you collect (`PRIVACY_TEXT`, shown by `/privacy`),
+delete it on request (Members → person → **Delete member data**), and check the law that applies to
+you, such as India's DPDP Act or the GDPR.

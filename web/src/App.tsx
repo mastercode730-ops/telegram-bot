@@ -1,0 +1,75 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { LoaderCircle } from 'lucide-react';
+import { useEffect } from 'react';
+import { Navigate, Route, Routes } from 'react-router-dom';
+import { Layout } from './components/Layout';
+import { ErrorBox } from './components/ui';
+import { api, ApiError, setSignedOutHandler } from './lib/api';
+import Dashboard from './pages/Dashboard';
+import Groups from './pages/Groups';
+import Login from './pages/Login';
+import Logs from './pages/Logs';
+import Members from './pages/Members';
+import Settings from './pages/Settings';
+import TemplateEditor from './pages/TemplateEditor';
+import Templates from './pages/Templates';
+
+type Me = { username: string } | null;
+
+export default function App() {
+  const client = useQueryClient();
+  const me = useQuery({
+    queryKey: ['me'],
+    queryFn: () =>
+      api<Me>('/auth/me').catch((err) => {
+        if (err instanceof ApiError && err.status === 401) return null;
+        throw err;
+      }),
+    staleTime: Infinity,
+  });
+
+  // Removes cached private data whenever the session ends.
+  const signedOut = () => {
+    client.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
+    client.setQueryData(['me'], null);
+  };
+  useEffect(() => {
+    setSignedOutHandler(signedOut);
+  });
+
+  if (me.isPending) {
+    return (
+      <div className="grid min-h-screen place-items-center">
+        <LoaderCircle className="size-8 animate-spin text-accent" aria-label="Loading" />
+      </div>
+    );
+  }
+  if (me.isError) {
+    return (
+      <div className="mx-auto max-w-md p-6 pt-24">
+        <ErrorBox error={me.error} onRetry={() => me.refetch()} />
+      </div>
+    );
+  }
+  if (!me.data) return <Login onLogin={(user) => client.setQueryData(['me'], user)} />;
+
+  const logout = async () => {
+    await api('/auth/logout', { method: 'POST' }).catch(() => {});
+    signedOut();
+  };
+
+  return (
+    <Routes>
+      <Route element={<Layout onLogout={logout} />}>
+        <Route index element={<Dashboard />} />
+        <Route path="groups" element={<Groups />} />
+        <Route path="templates" element={<Templates />} />
+        <Route path="templates/:id" element={<TemplateEditor />} />
+        <Route path="members" element={<Members />} />
+        <Route path="logs" element={<Logs />} />
+        <Route path="settings" element={<Settings username={me.data.username} />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Route>
+    </Routes>
+  );
+}
