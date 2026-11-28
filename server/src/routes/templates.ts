@@ -128,7 +128,7 @@ export function templateRoutes(app: FastifyInstance, { db, bot }: Deps) {
     if (!member) throw new ApiError(400, 'That person must press Start on the bot first');
     const log = { telegramId, template, kind: 'test' as const };
     try {
-      await sendTemplate(db, connectedBot(bot), telegramId, template, buildVars(member, 'Your Group'));
+      await sendTemplate(db, connectedBot(bot), telegramId, template, buildVars(member, 'Your Group'), 'test');
     } catch (err) {
       await addLog(db, { ...log, status: 'failed', detail: describeError(err) });
       throw err;

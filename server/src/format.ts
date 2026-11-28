@@ -14,6 +14,7 @@ export const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, 
 
 export function render(body: string, vars: Vars) {
   let html = '';
+  let plain = '';
   let length = 0;
   let last = 0;
   let error: string | null = null;
@@ -22,6 +23,7 @@ export function render(body: string, vars: Vars) {
   const text = (chunk: string) => {
     const filled = chunk.replace(/\{(\w+)\}/g, (all, key) => (Object.hasOwn(vars, key) ? vars[key as keyof Vars] : all));
     length += filled.length;
+    plain += filled;
     html += escapeHtml(filled);
   };
 
@@ -39,7 +41,7 @@ export function render(body: string, vars: Vars) {
   }
   text(body.slice(last));
   if (stack.length) error ??= `The <${stack.at(-1)}> tag is not closed.`;
-  return { html, length, error };
+  return { html, plain, length, error };
 }
 
 export function buildVars(

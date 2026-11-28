@@ -1,4 +1,5 @@
 import { Api, GrammyError, HttpError, InlineKeyboard, InputFile } from 'grammy';
+import { recordOutgoing, type ChatSource } from './chat.js';
 import type { Db } from './db.js';
 import { buildVars, CAPTION_LIMIT, render, TEXT_LIMIT, type Vars } from './format.js';
 
@@ -12,6 +13,8 @@ export interface BotContext {
   api: Api | null;
   info: BotInfo | null;
   error: string | null;
+  /** Fetches a file from Telegram's file server. The URL contains the token, so it stays on the server. */
+  download?: (filePath: string) => Promise<Response>;
 }
 
 export interface TemplateRow {
@@ -67,11 +70,26 @@ function keyboard(t: TemplateRow, botUsername: string) {
   return rows ? kb : undefined;
 }
 
-export async function sendText(api: Api, chatId: number, body: string, vars: Vars = buildVars({}, '')) {
+export async function sendText(
+  db: Db,
+  api: Api,
+  chatId: number,
+  source: ChatSource,
+  body: string,
+  vars: Vars = buildVars({}, ''),
+) {
   const out = render(body, vars);
   if (out.length > TEXT_LIMIT) throw new Error(`Message is longer than ${TEXT_LIMIT} characters`);
   await throttle();
-  await api.sendMessage(chatId, out.html, { parse_mode: 'HTML' });
+  const sent = await api.sendMessage(chatId, out.html, { parse_mode: 'HTML' });
+  await recordOutgoing(db, chatId, source, sent, { text: out.plain });
+}
+
+/** Sends exactly what an admin typed, with no formatting or placeholders. */
+export async function sendReply(db: Db, api: Api, chatId: number, text: string, adminName: string) {
+  await throttle();
+  const sent = await api.sendMessage(chatId, text);
+  await recordOutgoing(db, chatId, 'reply', sent, { text, adminName });
 }
 
 /**
@@ -84,12 +102,14 @@ export async function sendTemplate(
   chatId: number,
   t: TemplateRow,
   vars: Vars,
+  source: ChatSource,
   progress?: { photoSent: boolean; onPhotoSent: () => Promise<unknown> },
 ) {
   const out = render(t.body, vars);
   if (out.length > TEXT_LIMIT) throw new Error(`Message is longer than ${TEXT_LIMIT} characters`);
   const reply_markup = keyboard(t, bot.info.username);
   const asCaption = out.length <= CAPTION_LIMIT;
+  const buttons = reply_markup?.inline_keyboard.flat().map((b) => ({ text: b.text, url: 'url' in b ? b.url : undefined }));
 
   if (t.image_id && !progress?.photoSent) {
     const image = await db.one<{
@@ -115,14 +135,16 @@ export async function sendTemplate(
         t.image_id,
       ]);
     }
+    await recordOutgoing(db, chatId, source, sent, asCaption ? { text: out.plain, buttons } : {});
     if (asCaption) return;
     await progress?.onPhotoSent();
     if (progress) progress.photoSent = true;
   }
   await throttle();
-  await bot.api.sendMessage(chatId, out.html, {
+  const sent = await bot.api.sendMessage(chatId, out.html, {
     parse_mode: 'HTML',
     reply_markup,
     link_preview_options: { is_disabled: true },
   });
+  await recordOutgoing(db, chatId, source, sent, { text: out.plain, buttons });
 }

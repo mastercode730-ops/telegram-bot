@@ -7,6 +7,7 @@ import { ErrorBox } from './components/ui';
 import { api, ApiError, setSignedOutHandler } from './lib/api';
 import Dashboard from './pages/Dashboard';
 import Groups from './pages/Groups';
+import Inbox from './pages/Inbox';
 import Login from './pages/Login';
 import Logs from './pages/Logs';
 import Members from './pages/Members';
@@ -62,6 +63,7 @@ export default function App() {
     <Routes>
       <Route element={<Layout onLogout={logout} />}>
         <Route index element={<Dashboard />} />
+        <Route path="inbox/:id?" element={<Inbox />} />
         <Route path="groups" element={<Groups />} />
         <Route path="templates" element={<Templates />} />
         <Route path="templates/:id" element={<TemplateEditor />} />

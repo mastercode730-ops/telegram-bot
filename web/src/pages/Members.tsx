@@ -1,8 +1,8 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Download, Search, Trash2, Users, X } from 'lucide-react';
+import { Check, Download, MessagesSquare, Search, Trash2, Users, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useEffect, useState, type ReactNode } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useToast } from '../components/toast';
 import { Avatar, Button, ConfirmButton, EmptyState, ErrorBox, Modal, PageHeader, Pagination, Skeleton, StatusBadge } from '../components/ui';
 import { api, query } from '../lib/api';
@@ -66,6 +66,10 @@ function MemberPanel({ id, onClose }: { id: number | null; onClose: () => void }
               </div>
             </div>
           </div>
+          <Link to={`/inbox/${m.telegram_id}`} className="flex items-center justify-center gap-2 rounded-xl border border-line px-4 py-2.5 text-sm font-medium hover:bg-subtle">
+            <MessagesSquare className="size-4 text-accent" /> Open chat
+          </Link>
+
           <dl className="divide-y divide-line">
             <Info label="Telegram ID">
               <span className="font-mono select-all">{m.telegram_id}</span>
@@ -129,7 +133,7 @@ function MemberPanel({ id, onClose }: { id: number | null; onClose: () => void }
             icon={Trash2}
             className="text-rose-600"
             title="Delete this person's data?"
-            message="This permanently deletes their profile, group history and message logs from your database. It does not remove them from Telegram, and new activity will save them again."
+            message="This permanently deletes their profile, group history, chat messages and message logs from your database. It does not remove them from Telegram, and new activity will save them again."
             confirmLabel="Delete data"
             onConfirm={async () => {
               try {

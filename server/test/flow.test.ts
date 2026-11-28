@@ -15,13 +15,15 @@ import { createWorker, type Worker } from '../src/worker.js';
 const calls: { method: string; payload: any }[] = [];
 const failures: Record<string, { error_code: number; description: string; parameters?: object }[]> = {};
 const api = createApi('1:test');
+let sentId = 5000;
 api.config.use(async (_prev, method, payload) => {
   calls.push({ method, payload });
   const failure = failures[method]?.shift();
   if (failure) return { ok: false, ...failure } as any;
   const results: Record<string, unknown> = {
-    sendPhoto: { message_id: 1, photo: [{ file_id: 'FILE123' }] },
-    sendMessage: { message_id: 2 },
+    sendPhoto: { message_id: ++sentId, photo: [{ file_id: 'FILE123' }] },
+    sendMessage: { message_id: ++sentId },
+    getFile: { file_id: 'x', file_path: 'documents/file_7.html' },
     getChat: { id: -100500, type: 'supergroup', title: 'Added by ID' },
     getChatMember: { status: 'administrator', can_invite_users: true },
     createChatInviteLink: { invite_link: 'https://t.me/+abc' },
@@ -29,7 +31,13 @@ api.config.use(async (_prev, method, payload) => {
   return { ok: true, result: results[method] ?? true } as any;
 });
 
-const bot: BotContext = { api, info: { id: 1, username: 'test_bot', name: 'Test' }, error: null };
+const downloads: string[] = [];
+const bot: BotContext = {
+  api,
+  info: { id: 1, username: 'test_bot', name: 'Test' },
+  error: null,
+  download: async (path) => (downloads.push(path), new Response('0123456789')),
+};
 const config = loadConfig({ BOT_MODE: 'webhook', BOT_TOKEN: '1:test', PUBLIC_URL: 'https://example.com', WEBHOOK_SECRET: 'a'.repeat(32) });
 let db: Db;
 let worker: Worker;
@@ -53,11 +61,13 @@ const joinRequest = (userId: number, date = now()): Update =>
     },
   }) as Update;
 
+let incomingId = 100;
+
 const startMessage = (userId: number, text: string): Update =>
   ({
     update_id: ++updateId,
     message: {
-      message_id: 1,
+      message_id: ++incomingId,
       date: now(),
       chat: { id: userId, type: 'private', first_name: 'Asha' },
       from: { id: userId, is_bot: false, first_name: 'Asha' },
@@ -280,4 +290,119 @@ test('webhook rejects a wrong secret and accepts the right one', async () => {
     app.inject({ method: 'POST', url: '/telegram/webhook', headers: { 'x-telegram-bot-api-secret-token': secret }, payload: { update_id: ++updateId } });
   assert.equal((await send('wrong')).statusCode, 401);
   assert.equal((await send('a'.repeat(32))).statusCode, 200);
+});
+
+const incoming = (userId: number, content: object, kind: 'message' | 'edited_message' = 'message', messageId = ++incomingId) =>
+  ({
+    update_id: ++updateId,
+    [kind]: {
+      message_id: messageId,
+      date: now(),
+      edit_date: now(),
+      chat: { id: userId, type: 'private', first_name: 'Chat' },
+      from: { id: userId, is_bot: false, first_name: 'Chat' },
+      ...content,
+    },
+  }) as unknown as Update;
+
+const thread = async (id: number) => (await request('GET', `/chats/${id}`)).body;
+
+test('the inbox keeps both sides of a conversation in order', async () => {
+  await run(incoming(500, { text: '/start' }));
+  await run(incoming(500, { text: 'Hello, I need help', entities: [{ type: 'bold', offset: 0, length: 5 }] }));
+  const { messages } = await thread(500);
+  assert.deepEqual(
+    messages.map((m: any) => [m.direction, m.source]),
+    [['in', 'user'], ['out', 'auto'], ['in', 'user']],
+  );
+  assert.match(messages[1].text, /You're all set/);
+  assert.equal(messages[2].entities[0].type, 'bold');
+});
+
+test('welcome messages appear in the chat with their buttons and image', async () => {
+  const { messages } = await thread(112);
+  const welcome = messages.find((m: any) => m.source === 'welcome');
+  assert.equal(welcome.kind, 'photo');
+  assert.equal(welcome.has_file, true);
+  assert.equal(welcome.text, 'Hi Asha & Co, welcome to Test <Group>!');
+  assert.equal(welcome.buttons[0].text, 'Get guide');
+  assert.equal('file_id' in welcome, false);
+});
+
+test('unread counts, filters, search and marking as read work', async () => {
+  const before = (await request('GET', '/chats/unread')).body;
+  const list = (await request('GET', '/chats?filter=unread&search=need%20help')).body;
+  assert.equal(list.total, 1);
+  assert.equal(Number(list.items[0].unread), 2);
+  const { messages } = await thread(500);
+  await request('POST', '/chats/500/read', { upTo: messages.at(-1).id });
+  assert.equal((await request('GET', '/chats/unread')).body.messages, before.messages - 2);
+  assert.equal((await request('GET', '/chats?filter=unread&search=need%20help')).body.total, 0);
+  assert.equal((await request('GET', '/chats?filter=wrote&search=need%20help')).body.total, 1);
+});
+
+test('edits keep the original text', async () => {
+  await run(incoming(500, { text: 'first version' }, 'message', 900));
+  await run(incoming(500, { text: 'second version' }, 'edited_message', 900));
+  await run(incoming(500, { text: 'third version' }, 'edited_message', 900));
+  const edited = (await thread(500)).messages.at(-1);
+  assert.equal(edited.text, 'third version');
+  assert.equal(edited.original_text, 'first version');
+  assert.ok(edited.edited_at);
+});
+
+test('an admin reply is sent as plain text and saved', async () => {
+  calls.length = 0;
+  const res = await request('POST', '/chats/500/messages', { text: '  2 < 3 <b>not bold</b> {first_name}  ' });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(calls[0].payload.text, '2 < 3 <b>not bold</b> {first_name}');
+  assert.equal(calls[0].payload.parse_mode, undefined);
+  const last = (await thread(500)).messages.at(-1);
+  assert.deepEqual([last.source, last.admin_name], ['reply', 'admin']);
+  assert.equal((await request('POST', '/chats/500/messages', { text: '   ' })).status, 400);
+});
+
+test('replies are refused for people who have not started the bot, or who blocked it', async () => {
+  calls.length = 0;
+  assert.equal((await request('POST', '/chats/112/messages', { text: 'hi' })).status, 409);
+  assert.equal(calls.length, 0);
+  failures.sendMessage = [{ error_code: 403, description: 'Forbidden: bot was blocked by the user' }];
+  const count = (await thread(500)).total;
+  assert.equal((await request('POST', '/chats/500/messages', { text: 'hi' })).status, 409);
+  assert.equal((await thread(500)).member.reachability, 'blocked');
+  assert.equal((await thread(500)).total, count, 'a failed reply is not shown as sent');
+});
+
+test('files from users are never rendered as web pages, and support byte ranges', async () => {
+  await run(incoming(500, { document: { file_id: 'DOC', file_name: 'evil.html', mime_type: 'text/html', file_size: 10 }, caption: 'open me' }));
+  await run(incoming(500, { voice: { file_id: 'VOICE', duration: 3, mime_type: 'audio/ogg' } }));
+  await run(incoming(500, { video: { file_id: 'BIG', mime_type: 'video/mp4', file_size: 30 * 1024 * 1024, duration: 9 } }));
+  const [doc, voice, big] = (await thread(500)).messages.slice(-3);
+  assert.equal(doc.inline_type, null);
+  const download = await request('GET', `/chats/files/${doc.id}`);
+  assert.equal(download.res.headers['content-type'], 'application/octet-stream');
+  assert.match(String(download.res.headers['content-disposition']), /^attachment;.*evil\.html/);
+  assert.match(String(download.res.headers['content-security-policy']), /sandbox/);
+  const part = await app.inject({ url: `/api/chats/files/${voice.id}`, headers: { cookie, range: 'bytes=2-4' } });
+  assert.equal(part.statusCode, 206);
+  assert.equal(part.body, '234');
+  assert.equal(part.headers['content-type'], 'audio/ogg');
+  assert.equal(big.too_large, true);
+  assert.equal((await request('GET', `/chats/files/${big.id}`)).status, 413);
+  assert.equal((await app.inject({ url: `/api/chats/files/${voice.id}` })).statusCode, 401);
+});
+
+test('contacts, locations and unknown message types are kept', async () => {
+  await run(incoming(500, { location: { latitude: 12.5, longitude: 77.5 } }));
+  await run(incoming(500, { story: { id: 1 } }));
+  const [place, other] = (await thread(500)).messages.slice(-2);
+  assert.equal(place.kind, 'location');
+  assert.equal(place.meta.location.latitude, 12.5);
+  assert.equal(other.kind, 'other');
+});
+
+test('deleting a member also deletes their chat', async () => {
+  await request('DELETE', '/members/500');
+  const row = await db.one<{ n: number }>('SELECT count(*) AS n FROM chat_messages WHERE telegram_id = 500');
+  assert.equal(row!.n, 0);
 });

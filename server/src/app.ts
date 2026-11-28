@@ -10,6 +10,7 @@ import { GrammyError, HttpError } from 'grammy';
 import { ZodError } from 'zod';
 import { findSession } from './auth.js';
 import { authRoutes, SESSION_COOKIE } from './routes/auth.js';
+import { chatRoutes } from './routes/chats.js';
 import type { Deps } from './routes/common.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { groupRoutes } from './routes/groups.js';
@@ -40,10 +41,13 @@ export async function buildApp(deps: Deps, handleUpdate: (u: Update) => Promise<
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('X-Frame-Options', 'DENY');
     reply.header('Referrer-Policy', 'same-origin');
-    reply.header(
-      'Content-Security-Policy',
-      "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
-    );
+    // Routes that serve untrusted files set a stricter policy of their own.
+    if (!reply.hasHeader('Content-Security-Policy')) {
+      reply.header(
+        'Content-Security-Policy',
+        "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      );
+    }
   });
 
   app.setErrorHandler((err: Error & { statusCode?: number; code?: string }, req, reply) => {
@@ -93,6 +97,7 @@ export async function buildApp(deps: Deps, handleUpdate: (u: Update) => Promise<
       groupRoutes(api, deps);
       templateRoutes(api, deps);
       memberRoutes(api, deps);
+      chatRoutes(api, deps);
     },
     { prefix: '/api' },
   );

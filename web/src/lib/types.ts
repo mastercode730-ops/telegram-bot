@@ -130,3 +130,56 @@ export interface Dashboard {
     group_title: string;
   }[];
 }
+
+export interface ChatEntity {
+  type: string;
+  offset: number;
+  length: number;
+  url?: string;
+}
+
+export interface ChatMessage {
+  id: number;
+  direction: 'in' | 'out';
+  source: 'user' | 'welcome' | 'start_reply' | 'auto' | 'test' | 'reply';
+  tg_message_id: number | null;
+  kind: string;
+  text: string;
+  entities: ChatEntity[];
+  file_name: string | null;
+  mime_type: string | null;
+  file_size: number | null;
+  meta: Record<string, unknown>;
+  buttons: { text: string; url?: string }[];
+  reply_to_tg_id: number | null;
+  admin_name: string | null;
+  original_text: string | null;
+  edited_at: string | null;
+  read_at: string | null;
+  created_at: string;
+  has_file: boolean;
+  inline_type: string | null;
+  too_large: boolean;
+}
+
+export interface ChatList {
+  items: {
+    telegram_id: number;
+    first_name: string;
+    last_name: string | null;
+    username: string | null;
+    reachability: Reachability;
+    unread: number;
+    last_direction: 'in' | 'out';
+    last_kind: string;
+    last_text: string;
+    last_at: string;
+  }[];
+  total: number;
+}
+
+export interface ChatThread {
+  member: Pick<Member, 'telegram_id' | 'first_name' | 'last_name' | 'username' | 'reachability'>;
+  messages: ChatMessage[];
+  total: number;
+}

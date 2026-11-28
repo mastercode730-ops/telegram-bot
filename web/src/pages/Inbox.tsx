@@ -1,0 +1,380 @@
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowDown, ArrowLeft, MessagesSquare, Search, SendHorizontal, UserRound } from 'lucide-react';
+import { motion } from 'motion/react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { ChatBubble, KIND_LABELS } from '../components/ChatMessage';
+import { useToast } from '../components/toast';
+import { Avatar, Button, cx, ErrorBox, Skeleton, StatusBadge } from '../components/ui';
+import { api, query } from '../lib/api';
+import { fullName } from '../lib/format';
+import type { ChatList, ChatThread } from '../lib/types';
+
+const FILTERS = [
+  ['all', 'All'],
+  ['unread', 'Unread'],
+  ['wrote', 'They wrote'],
+] as const;
+
+const shortTime = (value: string) => {
+  const date = new Date(value);
+  return date.toDateString() === new Date().toDateString()
+    ? date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+    : date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+};
+
+const dayName = (value: string) =>
+  new Date(value).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+
+function ChatListPane({ activeId }: { activeId: number | null }) {
+  const [search, setSearch] = useState('');
+  const [term, setTerm] = useState('');
+  const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>('all');
+  const [limit, setLimit] = useState(30);
+  useEffect(() => {
+    const timer = setTimeout(() => setTerm(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const chats = useQuery({
+    queryKey: ['chats', term, filter, limit],
+    queryFn: () => api<ChatList>(`/chats${query({ search: term, filter, limit })}`),
+    placeholderData: keepPreviousData,
+    refetchInterval: 4000,
+  });
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="space-y-2.5 border-b border-line p-3">
+        <div className="relative">
+          <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" />
+          <input className="field pl-9" placeholder="Search names or messages" aria-label="Search chats" value={search} onChange={(e) => setSearch(e.target.value)} />
+        </div>
+        <div className="flex gap-1 rounded-xl bg-subtle p-1">
+          {FILTERS.map(([value, label]) => (
+            <button key={value} onClick={() => setFilter(value)} aria-pressed={filter === value} className={cx('relative flex-1 rounded-lg py-1.5 text-xs font-medium', filter === value ? 'text-ink' : 'text-muted hover:text-ink')}>
+              {filter === value && <motion.span layoutId="chat-filter" className="absolute inset-0 rounded-lg bg-surface shadow-sm" />}
+              <span className="relative">{label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {chats.isPending && (
+          <div className="space-y-2 p-3">
+            {[0, 1, 2, 3].map((i) => (
+              <Skeleton key={i} className="h-14" />
+            ))}
+          </div>
+        )}
+        {chats.error && !chats.data && (
+          <div className="p-3">
+            <ErrorBox error={chats.error} onRetry={() => chats.refetch()} />
+          </div>
+        )}
+        {chats.data?.total === 0 && (
+          <p className="px-6 py-10 text-center text-sm text-muted">
+            {term || filter !== 'all' ? 'No matching chats.' : 'Chats appear when the bot sends someone a message, or someone writes to it.'}
+          </p>
+        )}
+        <ul>
+          {chats.data?.items.map((c) => {
+            const unread = Number(c.unread);
+            return (
+              <li key={c.telegram_id}>
+                <Link
+                  to={`/inbox/${c.telegram_id}`}
+                  aria-current={c.telegram_id === activeId ? 'page' : undefined}
+                  className={cx('flex items-center gap-3 border-b border-line px-3 py-3 transition-colors', c.telegram_id === activeId ? 'bg-accent-soft' : 'hover:bg-subtle/70')}
+                >
+                  <Avatar name={fullName(c)} id={c.telegram_id} />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-baseline justify-between gap-2">
+                      <span className={cx('truncate text-sm', unread ? 'font-semibold' : 'font-medium')}>{fullName(c)}</span>
+                      <span className="shrink-0 text-[11px] text-muted">{shortTime(c.last_at)}</span>
+                    </span>
+                    <span className="flex items-center justify-between gap-2">
+                      <span className={cx('truncate text-xs', unread ? 'text-ink' : 'text-muted')}>
+                        {c.last_direction === 'out' && 'Bot: '}
+                        {c.last_text || KIND_LABELS[c.last_kind] || 'Message'}
+                      </span>
+                      {unread > 0 && (
+                        <motion.span initial={{ scale: 0 }} animate={{ scale: 1 }} className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-accent px-1.5 text-[11px] font-semibold text-white">
+                          {unread > 99 ? '99+' : unread}
+                        </motion.span>
+                      )}
+                    </span>
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+        {chats.data && chats.data.items.length < chats.data.total && limit < 1000 && (
+          <div className="p-3 text-center">
+            <Button variant="secondary" size="sm" onClick={() => setLimit((n) => n + 30)}>
+              Show more chats
+            </Button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Composer({ id, reachability }: { id: number; reachability: string }) {
+  const [text, setText] = useState('');
+  const toast = useToast();
+  const client = useQueryClient();
+  const send = useMutation({
+    mutationFn: (message: string) => api(`/chats/${id}/messages`, { method: 'POST', body: { text: message } }),
+    onSuccess: async () => {
+      setText('');
+      await client.invalidateQueries({ queryKey: ['chat', id] });
+      client.invalidateQueries({ queryKey: ['chats'] });
+    },
+    onError: (err) => {
+      toast.error(err);
+      client.invalidateQueries({ queryKey: ['chat', id] });
+    },
+  });
+  const submit = () => {
+    if (text.trim() && !send.isPending && text.length <= 4096) send.mutate(text);
+  };
+
+  if (reachability !== 'reachable') {
+    return (
+      <p className="border-t border-line bg-subtle/60 px-4 py-3 text-center text-sm text-muted">
+        {reachability === 'blocked'
+          ? 'This person has blocked the bot, so you cannot reply.'
+          : 'You can reply after this person presses Start or sends the bot a message.'}
+      </p>
+    );
+  }
+  return (
+    <form onSubmit={(e) => (e.preventDefault(), submit())} className="border-t border-line p-3">
+      <div className="flex items-end gap-2">
+        <textarea
+          className="field max-h-40 min-h-11 flex-1 resize-none"
+          rows={Math.min(5, text.split('\n').length)}
+          placeholder="Write a reply…"
+          aria-label="Reply"
+          value={text}
+          readOnly={send.isPending}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            // Enter sends on computers; phones keep it for new lines. Ignore Enter while an IME is composing.
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && window.matchMedia('(pointer: fine)').matches) {
+              e.preventDefault();
+              submit();
+            }
+          }}
+        />
+        <Button type="submit" icon={SendHorizontal} loading={send.isPending} disabled={!text.trim() || text.length > 4096} aria-label="Send reply" className="h-11" />
+      </div>
+      <p className="mt-1.5 flex justify-between text-[11px] text-muted">
+        <span>Sent as the bot. Shift + Enter adds a new line.</span>
+        {text.length > 3500 && <span className={cx(text.length > 4096 && 'text-rose-500')}>{text.length} / 4096</span>}
+      </p>
+    </form>
+  );
+}
+
+function Thread({ id }: { id: number }) {
+  const navigate = useNavigate();
+  const client = useQueryClient();
+  const [limit, setLimit] = useState(60);
+  const chat = useQuery({
+    queryKey: ['chat', id, limit],
+    queryFn: () => api<ChatThread>(`/chats/${id}?limit=${limit}`),
+    placeholderData: keepPreviousData,
+    refetchInterval: 3000,
+  });
+
+  const scroller = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  const [showJump, setShowJump] = useState(false);
+  const [visible, setVisible] = useState(document.visibilityState === 'visible');
+  // Messages present on first load appear instantly; only later arrivals animate.
+  const initialLast = useRef<number | null>(null);
+  const previousHeight = useRef<number | null>(null);
+
+  const messages = chat.data?.messages ?? [];
+  const lastId = messages.at(-1)?.id ?? 0;
+  const firstId = messages[0]?.id ?? 0;
+  if (initialLast.current === null && chat.data) initialLast.current = lastId;
+
+  const toBottom = () => {
+    const el = scroller.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  };
+
+  useLayoutEffect(() => {
+    if (atBottom.current) toBottom();
+    else if (lastId > (initialLast.current ?? 0)) setShowJump(true);
+  }, [lastId]);
+
+  // Keeps the reader's place when earlier messages are added above.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && previousHeight.current !== null) {
+      el.scrollTop += el.scrollHeight - previousHeight.current;
+      previousHeight.current = null;
+    }
+  }, [firstId]);
+
+  // A resized box (rotation, or a phone keyboard opening) must not hide the newest message.
+  const loaded = Boolean(chat.data);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => atBottom.current && toBottom());
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [loaded]);
+
+  useEffect(() => {
+    const onChange = () => setVisible(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', onChange);
+    return () => document.removeEventListener('visibilitychange', onChange);
+  }, []);
+
+  // Marks messages as read only while the chat is actually on screen.
+  const newestUnread = messages.filter((m) => m.direction === 'in' && !m.read_at).at(-1)?.id;
+  useEffect(() => {
+    if (!newestUnread || !visible) return;
+    api(`/chats/${id}/read`, { method: 'POST', body: { upTo: newestUnread } })
+      .then(() => {
+        client.invalidateQueries({ queryKey: ['chats'] });
+        client.invalidateQueries({ queryKey: ['unread'] });
+      })
+      .catch(() => {});
+  }, [newestUnread, visible, id, client]);
+
+  const back = (
+    <button onClick={() => navigate('/inbox')} aria-label="Back to chats" className="rounded-lg p-2 text-muted hover:bg-subtle md:hidden">
+      <ArrowLeft className="size-5" />
+    </button>
+  );
+
+  if (!chat.data) {
+    return (
+      <div className="p-4">
+        {back}
+        {chat.error ? <ErrorBox error={chat.error} onRetry={() => chat.refetch()} /> : <Skeleton className="h-72" />}
+      </div>
+    );
+  }
+  const { member, total } = chat.data;
+  const byTelegramId = new Map(messages.filter((m) => m.tg_message_id !== null).map((m) => [Number(m.tg_message_id), m]));
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <header className="flex items-center gap-3 border-b border-line px-3 py-2.5">
+        {back}
+        <Avatar name={fullName(member)} id={member.telegram_id} />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-semibold">{fullName(member)}</p>
+          <p className="truncate text-xs text-muted">
+            {member.username ? `@${member.username} · ` : ''}ID {member.telegram_id}
+          </p>
+        </div>
+        <span className="hidden sm:block">
+          <StatusBadge value={member.reachability} />
+        </span>
+        <Link to={`/members?open=${member.telegram_id}`} aria-label="View profile" title="View profile" className="rounded-lg p-2 text-muted hover:bg-subtle hover:text-ink">
+          <UserRound className="size-5" />
+        </Link>
+      </header>
+
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={scroller}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            if (atBottom.current) setShowJump(false);
+          }}
+          // Photos change the height after they load, so stay pinned to the newest message.
+          onLoadCapture={() => atBottom.current && toBottom()}
+          className="h-full overflow-y-auto bg-bg px-3 py-4"
+        >
+          {messages.length < total && limit < 5000 && (
+            <div className="mb-3 text-center">
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={chat.isFetching && chat.isPlaceholderData}
+                onClick={() => {
+                  previousHeight.current = scroller.current?.scrollHeight ?? null;
+                  atBottom.current = false;
+                  setLimit((n) => n + 60);
+                }}
+              >
+                Load earlier messages
+              </Button>
+            </div>
+          )}
+          {!messages.length && <p className="py-10 text-center text-sm text-muted">No saved messages with this person yet.</p>}
+          <ul className="space-y-2.5" aria-live="polite">
+            {messages.map((m, i) => (
+              <Fragment key={m.id}>
+                {(i === 0 || dayName(messages[i - 1].created_at) !== dayName(m.created_at)) && (
+                  <li className="py-1 text-center">
+                    <span className="rounded-full bg-subtle px-3 py-1 text-[11px] font-medium text-muted">{dayName(m.created_at)}</span>
+                  </li>
+                )}
+                <ChatBubble m={m} animate={m.id > (initialLast.current ?? 0)} quoted={m.reply_to_tg_id ? byTelegramId.get(Number(m.reply_to_tg_id)) : undefined} />
+              </Fragment>
+            ))}
+          </ul>
+        </div>
+        {showJump && (
+          <Button size="sm" icon={ArrowDown} className="absolute bottom-3 left-1/2 -translate-x-1/2 shadow-lg" onClick={() => (toBottom(), setShowJump(false))}>
+            New messages
+          </Button>
+        )}
+      </div>
+
+      <Composer id={id} reachability={member.reachability} />
+    </div>
+  );
+}
+
+export default function Inbox() {
+  const param = useParams().id;
+  const id = param && /^\d+$/.test(param) ? Number(param) : null;
+  return (
+    <>
+      <div className={cx('mb-4', id !== null && 'hidden md:block')}>
+        <h1 className="text-2xl font-semibold tracking-tight">Inbox</h1>
+        <p className="mt-1 text-sm text-muted">Private chats between people and your bot</p>
+      </div>
+      <div
+        className={cx(
+          'card grid min-h-96 grid-rows-[minmax(0,1fr)] overflow-hidden md:h-[calc(100dvh-12.5rem)] md:grid-cols-[20rem_minmax(0,1fr)] lg:h-[calc(100dvh-9.5rem)]',
+          // On phones an open chat hides the page title, so it can use that space too.
+          id === null ? 'h-[calc(100dvh-12.5rem)]' : 'h-[calc(100dvh-6.25rem)]',
+        )}
+      >
+        <aside className={cx('min-h-0 border-line md:block md:border-r', id !== null && 'hidden')}>
+          <ChatListPane activeId={id} />
+        </aside>
+        <section className={cx('min-h-0 min-w-0', id === null && 'hidden md:block')}>
+          {id === null ? (
+            <div className="grid h-full place-items-center p-6 text-center">
+              <div>
+                <MessagesSquare className="mx-auto mb-3 size-10 text-accent opacity-70" />
+                <p className="font-medium">Select a chat</p>
+                <p className="mt-1 text-sm text-muted">Messages are saved from the time the Inbox was added.</p>
+              </div>
+            </div>
+          ) : (
+            // The key resets scroll position and the draft when switching chats.
+            <Thread key={id} id={id} />
+          )}
+        </section>
+      </div>
+    </>
+  );
+}

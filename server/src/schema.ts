@@ -116,6 +116,32 @@ CREATE TABLE IF NOT EXISTS telegram_updates (
   processed_at timestamptz NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id serial PRIMARY KEY,
+  telegram_id bigint NOT NULL REFERENCES members(telegram_id) ON DELETE CASCADE,
+  direction text NOT NULL,
+  source text NOT NULL,
+  tg_message_id bigint,
+  kind text NOT NULL,
+  text text NOT NULL DEFAULT '',
+  entities jsonb NOT NULL DEFAULT '[]',
+  file_id text,
+  file_name text,
+  mime_type text,
+  file_size bigint,
+  meta jsonb NOT NULL DEFAULT '{}',
+  buttons jsonb NOT NULL DEFAULT '[]',
+  reply_to_tg_id bigint,
+  admin_name text,
+  original_text text,
+  edited_at timestamptz,
+  read_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (telegram_id, tg_message_id)
+);
+
+CREATE INDEX IF NOT EXISTS chat_member_idx ON chat_messages (telegram_id, id DESC);
+CREATE INDEX IF NOT EXISTS chat_unread_idx ON chat_messages (telegram_id) WHERE direction = 'in' AND read_at IS NULL;
 CREATE INDEX IF NOT EXISTS memberships_member_idx ON memberships (telegram_id);
 CREATE INDEX IF NOT EXISTS join_jobs_queue_idx ON join_jobs (state, next_run_at);
 CREATE INDEX IF NOT EXISTS logs_created_idx ON message_logs (created_at DESC);

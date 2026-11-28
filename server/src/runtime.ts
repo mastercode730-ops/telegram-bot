@@ -17,6 +17,8 @@ const sleep = (ms: number, signal: AbortSignal) =>
 export const createBotContext = (config: Config): BotContext => ({
   api: config.BOT_TOKEN ? createApi(config.BOT_TOKEN) : null,
   info: null,
+  download: (filePath) =>
+    fetch(`https://api.telegram.org/file/bot${config.BOT_TOKEN}/${filePath}`, { signal: AbortSignal.timeout(60_000) }),
   error: config.BOT_TOKEN ? 'Connecting to Telegram…' : 'BOT_TOKEN is not set in .env',
 });
 

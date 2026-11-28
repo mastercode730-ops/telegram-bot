@@ -22,7 +22,8 @@ const schema = z.object({
     .string()
     .default(
       'We store your Telegram ID, name, username, language, bio (if shared with a join request), ' +
-        'your group join history and the messages we sent you. To have your data deleted, contact a group admin.',
+        'your group join history, and your private chat with this bot, including the messages and files you send it. ' +
+        'Our admins can read this chat. To have your data deleted, contact a group admin.',
     ),
 });
 

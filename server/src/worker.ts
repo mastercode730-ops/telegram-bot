@@ -143,6 +143,7 @@ export function createWorker(db: Db, bot: BotContext) {
         job.user_chat_id,
         template,
         buildVars(member ?? {}, group.title),
+        'welcome',
         {
           photoSent: job.photo_sent,
           onPhotoSent: () => db.query('UPDATE join_jobs SET photo_sent = true WHERE id = $1', [job.id]),

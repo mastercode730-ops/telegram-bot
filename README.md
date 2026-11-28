@@ -11,6 +11,20 @@ When someone asks to join your Telegram group, the bot saves their details, send
 - Later messages need the person to press **Start** or send the bot a message.
 - The Bot API cannot list existing group members, and does not give phone numbers or emails.
 
+## Inbox
+
+The **Inbox** page shows each private chat between a person and the bot: their messages (text, photos,
+files, voice, video, stickers, contacts, locations and more), their edits with the original text, and the
+bot's welcome, follow-up, automatic and test messages. Admins can send text replies to **Reachable** people.
+
+- Only messages received or sent after this feature is installed are saved.
+- Telegram does not tell bots when someone deletes a message, so it stays in the Inbox.
+- Files are not copied to your database. They are fetched from Telegram when opened (up to 20 MB), so
+  database backups do not include them.
+- Group messages are not shown. Sending files from the portal is not supported yet.
+- Chats are personal data. Update `PRIVACY_TEXT` if you override it, and decide how long to keep them.
+  **Delete member data** also deletes that person's saved chat.
+
 ## Quick start
 
 Needs Node.js 20.19 or newer.
@@ -86,11 +100,12 @@ server/src/
   runtime.ts    connects to Telegram (polling or webhook)
   updates.ts    handles Telegram events
   worker.ts     join queue: send welcome, then approve (survives restarts)
+  chat.ts       saves the private conversation shown in the Inbox
   telegram.ts   sending, retries, rate limit
   routes/       admin REST API
   schema.ts     database tables
 web/src/
-  pages/        Login, Dashboard, Groups, Templates, Members, Logs, Settings
+  pages/        Login, Dashboard, Inbox, Groups, Templates, Members, Logs, Settings
   components/   shared interface pieces, chart, message preview
 ```
 

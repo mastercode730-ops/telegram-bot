@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { LayoutDashboard, LogOut, Menu, MessageSquareText, Moon, ScrollText, Send, Settings, Sun, Users, UsersRound } from 'lucide-react';
+import { Inbox, LayoutDashboard, LogOut, Menu, MessageSquareText, Moon, ScrollText, Send, Settings, Sun, Users, UsersRound } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useState } from 'react';
 import { NavLink, useLocation, useOutlet } from 'react-router-dom';
@@ -9,6 +9,7 @@ import { cx } from './ui';
 
 const NAV = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
+  { to: '/inbox', label: 'Inbox', icon: Inbox },
   { to: '/groups', label: 'Groups', icon: UsersRound },
   { to: '/templates', label: 'Templates', icon: MessageSquareText },
   { to: '/members', label: 'Members', icon: Users },
@@ -31,6 +32,13 @@ export function useTheme() {
 }
 
 export const useStatus = () => useQuery({ queryKey: ['status'], queryFn: () => api<Status>('/status'), refetchInterval: 10_000 });
+
+export const useUnread = () =>
+  useQuery({
+    queryKey: ['unread'],
+    queryFn: () => api<{ messages: number; chats: number }>('/chats/unread'),
+    refetchInterval: 5000,
+  });
 
 export function Logo() {
   return (
@@ -64,6 +72,7 @@ function BotChip() {
 
 function Sidebar({ onNavigate, onLogout, id }: { onNavigate?: () => void; onLogout: () => void; id: string }) {
   const { dark, toggle } = useTheme();
+  const unread = Number(useUnread().data?.messages ?? 0);
   const row = 'flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors';
   return (
     <div className="flex h-full flex-col gap-6 p-4">
@@ -81,6 +90,11 @@ function Sidebar({ onNavigate, onLogout, id }: { onNavigate?: () => void; onLogo
                 <span className={cx(row, 'relative', isActive ? 'text-accent' : 'text-muted hover:text-ink')}>
                   <Icon className="size-4.5" />
                   {label}
+                  {to === '/inbox' && unread > 0 && (
+                    <span aria-label={`${unread} unread`} className="ml-auto grid h-5 min-w-5 place-items-center rounded-full bg-accent px-1.5 text-[11px] font-semibold text-white">
+                      {unread > 99 ? '99+' : unread}
+                    </span>
+                  )}
                 </span>
               </>
             )}
@@ -104,6 +118,7 @@ function Sidebar({ onNavigate, onLogout, id }: { onNavigate?: () => void; onLogo
 
 export function Layout({ onLogout }: { onLogout: () => void }) {
   const [open, setOpen] = useState(false);
+  const hasUnread = Number(useUnread().data?.messages ?? 0) > 0;
   const location = useLocation();
   const outlet = useOutlet();
   const section = location.pathname.split('/')[1];
@@ -120,8 +135,9 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
 
       <header className="sticky top-0 z-30 flex items-center justify-between border-b border-line bg-surface/90 px-4 py-3 backdrop-blur lg:hidden">
         <Logo />
-        <button onClick={() => setOpen(true)} aria-label="Open menu" className="rounded-lg p-2 hover:bg-subtle">
+        <button onClick={() => setOpen(true)} aria-label="Open menu" className="relative rounded-lg p-2 hover:bg-subtle">
           <Menu className="size-5" />
+          {hasUnread && <span className="absolute top-1 right-1 size-2.5 rounded-full bg-accent" />}
         </button>
       </header>
       <AnimatePresence>

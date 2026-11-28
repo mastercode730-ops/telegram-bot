@@ -1,11 +1,18 @@
 import type { Update } from 'grammy/types';
+import { describeMessage, saveChatMessage } from './chat.js';
 import type { Db } from './db.js';
 import { buildVars } from './format.js';
 import { addLog, markJoined, setBotMembership, upsertGroup, upsertMember } from './store.js';
 import { describeError, sendText, type BotContext, type TemplateRow } from './telegram.js';
 import type { Worker } from './worker.js';
 
-export const ALLOWED_UPDATES = ['message', 'chat_join_request', 'chat_member', 'my_chat_member'] as const;
+export const ALLOWED_UPDATES = [
+  'message',
+  'edited_message',
+  'chat_join_request',
+  'chat_member',
+  'my_chat_member',
+] as const;
 
 type Message = NonNullable<Update['message']>;
 
@@ -35,6 +42,7 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
     if (update.chat_join_request) return onJoinRequest(update.update_id, update.chat_join_request);
     if (update.chat_member) return onChatMember(update.chat_member);
     if (update.my_chat_member) return onMyChatMember(update.my_chat_member);
+    if (update.edited_message?.chat.type === 'private') return onPrivateEdit(update.edited_message);
     if (update.message) {
       return update.message.chat.type === 'private'
         ? onPrivateMessage(update.message)
@@ -134,6 +142,16 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
       `UPDATE members SET reachability = 'reachable', started_at = COALESCE(started_at, now()) WHERE telegram_id = $1`,
       [from.id],
     );
+    // Saved before any automatic reply, so the conversation stays in order.
+    await saveChatMessage(db, {
+      ...describeMessage(msg),
+      telegramId: from.id,
+      direction: 'in',
+      source: 'user',
+      tgMessageId: msg.message_id,
+      replyTo: msg.reply_to_message?.message_id,
+      sentAt: new Date(msg.date * 1000),
+    });
     // Only accept a phone number that belongs to the sender.
     if (msg.contact && msg.contact.user_id === from.id) {
       await db.query('UPDATE members SET phone = $2 WHERE telegram_id = $1', [from.id, msg.contact.phone_number]);
@@ -144,17 +162,30 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
     const [, name, payload] = command;
     // Reply failures are logged, not thrown: retrying the update would not help the user.
     try {
-      if (name === 'privacy') return await sendText(bot.api, msg.chat.id, privacyText);
+      if (name === 'privacy') return await sendText(db, bot.api, msg.chat.id, 'auto', privacyText);
       if (name !== 'start') return;
       if (payload && (await sendStartReply(from.id, msg.chat.id, payload))) return;
       await sendText(
+        db,
         bot.api,
         msg.chat.id,
+        'auto',
         "✅ You're all set! You may now receive updates from us.\n\nSend /privacy to see what we store.",
       );
     } catch (err) {
       console.error('Could not reply to a private message:', describeError(err));
     }
+  }
+
+  /** Keeps the first version too, so admins can see what changed. Telegram does not report deletions. */
+  async function onPrivateEdit(msg: Message) {
+    const { text, entities } = describeMessage(msg);
+    await db.query(
+      `UPDATE chat_messages SET original_text = COALESCE(original_text, text), text = $3, entities = $4::text::jsonb,
+         edited_at = $5, read_at = NULL
+       WHERE telegram_id = $1 AND tg_message_id = $2 AND direction = 'in' AND text <> $3`,
+      [msg.chat.id, msg.message_id, text, JSON.stringify(entities), new Date((msg.edit_date ?? msg.date) * 1000)],
+    );
   }
 
   /** Sends the follow-up promised by a template's Start button, only to people who received that welcome. */
@@ -174,7 +205,8 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
     ]);
     const log = { telegramId, chatId: row.group_id, template: row, kind: 'start_reply' as const };
     try {
-      await sendText(bot.api!, chatId, row.start_reply, buildVars(member ?? {}, row.group_title ?? ''));
+      const vars = buildVars(member ?? {}, row.group_title ?? '');
+      await sendText(db, bot.api!, chatId, 'start_reply', row.start_reply, vars);
       await addLog(db, { ...log, status: 'sent' });
     } catch (err) {
       await addLog(db, { ...log, status: 'failed', detail: describeError(err) });
