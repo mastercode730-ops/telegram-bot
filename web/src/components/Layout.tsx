@@ -1,20 +1,22 @@
 import { useQuery } from '@tanstack/react-query';
-import { Inbox, LayoutDashboard, LogOut, Menu, MessageSquareText, Moon, ScrollText, Send, Settings, Sun, Users, UsersRound } from 'lucide-react';
+import { Inbox, LayoutDashboard, LogOut, Menu, MessageSquareText, Moon, ScrollText, Send, Settings, ShieldCheck, Sun, Users, UsersRound } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useState } from 'react';
 import { NavLink, useLocation, useOutlet } from 'react-router-dom';
 import { api } from '../lib/api';
-import type { Status } from '../lib/types';
-import { cx } from './ui';
+import { ROLE_LABELS, useAuth } from '../lib/auth';
+import type { Permission, Status } from '../lib/types';
+import { Badge, cx } from './ui';
 
-const NAV = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/inbox', label: 'Inbox', icon: Inbox },
-  { to: '/groups', label: 'Groups', icon: UsersRound },
-  { to: '/templates', label: 'Templates', icon: MessageSquareText },
-  { to: '/members', label: 'Members', icon: Users },
-  { to: '/logs', label: 'Message logs', icon: ScrollText },
-  { to: '/settings', label: 'Settings', icon: Settings },
+const NAV: { to: string; label: string; icon: typeof LayoutDashboard; permission?: Permission }[] = [
+  { to: '/', label: 'Dashboard', icon: LayoutDashboard, permission: 'data:read' },
+  { to: '/inbox', label: 'Inbox', icon: Inbox, permission: 'chat:access' },
+  { to: '/groups', label: 'Groups', icon: UsersRound, permission: 'data:read' },
+  { to: '/templates', label: 'Templates', icon: MessageSquareText, permission: 'templates:read' },
+  { to: '/members', label: 'Members', icon: Users, permission: 'data:read' },
+  { to: '/logs', label: 'Message logs', icon: ScrollText, permission: 'data:read' },
+  { to: '/users', label: 'Users & Roles', icon: ShieldCheck, permission: 'users:manage' },
+  { to: '/settings', label: 'Settings', icon: Settings, permission: 'settings:manage' },
 ];
 
 export function useTheme() {
@@ -72,7 +74,9 @@ function BotChip() {
 
 function Sidebar({ onNavigate, onLogout, id }: { onNavigate?: () => void; onLogout: () => void; id: string }) {
   const { dark, toggle } = useTheme();
+  const { user, isSuperAdmin, can } = useAuth();
   const unread = Number(useUnread().data?.messages ?? 0);
+  const items = NAV.filter((item) => !item.permission || can(item.permission));
   const row = 'flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors';
   return (
     <div className="flex h-full flex-col gap-6 p-4">
@@ -80,7 +84,7 @@ function Sidebar({ onNavigate, onLogout, id }: { onNavigate?: () => void; onLogo
         <Logo />
       </div>
       <nav className="flex-1 space-y-1 overflow-y-auto">
-        {NAV.map(({ to, label, icon: Icon }) => (
+        {items.map(({ to, label, icon: Icon }) => (
           <NavLink key={to} to={to} end={to === '/'} onClick={onNavigate} className="relative block rounded-xl">
             {({ isActive }) => (
               <>
@@ -101,8 +105,12 @@ function Sidebar({ onNavigate, onLogout, id }: { onNavigate?: () => void; onLogo
           </NavLink>
         ))}
       </nav>
-      <div className="space-y-1">
+      <div className="space-y-1.5">
         <BotChip />
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-line px-3 py-2">
+          <span className="min-w-0 truncate text-xs font-medium">{user.username}</span>
+          <Badge tone={isSuperAdmin ? 'blue' : 'gray'}>{ROLE_LABELS[user.role]}</Badge>
+        </div>
         <button onClick={toggle} className={cx(row, 'text-muted hover:bg-subtle hover:text-ink')}>
           {dark ? <Sun className="size-4.5" /> : <Moon className="size-4.5" />}
           {dark ? 'Light mode' : 'Dark mode'}

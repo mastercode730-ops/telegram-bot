@@ -8,6 +8,7 @@ import { MessagePreview, visibleLength } from '../components/MessagePreview';
 import { useToast } from '../components/toast';
 import { Button, ConfirmButton, cx, ErrorBox, Field, Modal, PageHeader, Skeleton, Switch } from '../components/ui';
 import { api, query } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { fullName } from '../lib/format';
 import type { Button_, Member, Page, Template } from '../lib/types';
 
@@ -215,6 +216,8 @@ function Editor({ id, initial }: { id: number | null; initial: Form }) {
   const toast = useToast();
   const client = useQueryClient();
   const status = useStatus();
+  const { can } = useAuth();
+  const canDelete = can('templates:delete');
   const [form, setForm] = useState(initial);
   const [saved, setSaved] = useState(initial);
   const [busy, setBusy] = useState(false);
@@ -260,7 +263,7 @@ function Editor({ id, initial }: { id: number | null; initial: Form }) {
         subtitle={dirty ? 'You have unsaved changes' : id ? 'All changes saved' : 'The preview updates as you type'}
         actions={
           <>
-            {id && (
+            {id && canDelete && (
               <ConfirmButton
                 icon={Trash2}
                 title="Delete this template?"

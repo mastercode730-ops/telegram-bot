@@ -52,7 +52,7 @@ export function csvCell(value: unknown) {
 }
 
 export function memberRoutes(app: FastifyInstance, { db }: Deps) {
-  app.get('/members', async (req) => {
+  app.get('/members', { config: { permission: 'data:read' } }, async (req) => {
     const q = memberQuery.parse(req.query);
     const f = memberFilters(q);
     const total = await db.one<{ n: number }>(`SELECT count(*) AS n FROM members m ${f.where()}`, f.params);
@@ -64,7 +64,7 @@ export function memberRoutes(app: FastifyInstance, { db }: Deps) {
     return { items, total: total!.n, page: q.page, pageSize: q.pageSize };
   });
 
-  app.get('/members/export.csv', async (req, reply) => {
+  app.get('/members/export.csv', { config: { permission: 'data:read' } }, async (req, reply) => {
     const f = memberFilters(memberQuery.parse(req.query));
     const rows = await db.query(
       `SELECT m.*, g.title AS group_title, x.chat_id, x.status, x.source, x.requested_at, x.joined_at, x.left_at, x.invite_link
@@ -84,7 +84,7 @@ export function memberRoutes(app: FastifyInstance, { db }: Deps) {
     return '﻿' + csv;
   });
 
-  app.get('/members/:id', async (req) => {
+  app.get('/members/:id', { config: { permission: 'data:read' } }, async (req) => {
     const { id } = idParam.parse(req.params);
     const member = await db.one(`SELECT m.*, ${membershipsJson} FROM members m WHERE m.telegram_id = $1`, [id]);
     if (!member) throw new ApiError(404, 'Member not found');
@@ -97,7 +97,7 @@ export function memberRoutes(app: FastifyInstance, { db }: Deps) {
   });
 
   /** Deletes a person's stored data (for privacy requests). It does not remove them from Telegram. */
-  app.delete('/members/:id', async (req) => {
+  app.delete('/members/:id', { config: { permission: 'members:delete' } }, async (req) => {
     await db.query('DELETE FROM members WHERE telegram_id = $1', [idParam.parse(req.params).id]);
     return { ok: true };
   });

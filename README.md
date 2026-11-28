@@ -109,9 +109,17 @@ web/src/
   components/   shared interface pieces, chart, message preview
 ```
 
+## Roles & permissions (RBAC)
+
+- **Super Admin**: Full access to everything, including system settings, bot/group configuration, template and member data deletion, declining join requests, and managing portal user accounts (**Users & Roles**). The initial account created from `.env` (and any existing account upgraded from an earlier version) is automatically a **Super Admin**.
+- **Admin**: Restricted role created by a Super Admin with access only to:
+  1. **Template Management**: Add new templates and edit/update existing templates (cannot delete templates).
+  2. **Chat (Inbox)**: View private chats and send replies.
+  3. **Request Management**: View incoming join requests and approve them (cannot decline requests).
+  4. **Data Access**: Read-only access to dashboard metrics, groups, members, CSV export, and message logs.
+
 ## Known limits
 
-- One admin account, with no roles.
 - No broadcasts or scheduled follow-ups yet.
 - Member counts include only people the bot has seen since it was added.
 - If the server stops between sending a message and recording it, that message can be sent twice.

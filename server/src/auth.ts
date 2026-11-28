@@ -1,5 +1,6 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import type { Db } from './db.js';
+import type { Role } from './rbac.js';
 
 export const SESSION_DAYS = 7;
 
@@ -34,8 +35,8 @@ export async function createSession(db: Db, adminId: number) {
 }
 
 export const findSession = (db: Db, token: string) =>
-  db.one<{ id: number; username: string }>(
-    `SELECT a.id, a.username FROM sessions s JOIN admins a ON a.id = s.admin_id
+  db.one<{ id: number; username: string; role: Role }>(
+    `SELECT a.id, a.username, a.role FROM sessions s JOIN admins a ON a.id = s.admin_id
      WHERE s.token_hash = $1 AND s.expires_at > now()`,
     [sha256(token)],
   );
@@ -46,11 +47,17 @@ export const deleteSession = (db: Db, token: string) =>
 export const deleteOtherSessions = (db: Db, adminId: number, keep: string) =>
   db.query('DELETE FROM sessions WHERE admin_id = $1 AND token_hash <> $2', [adminId, sha256(keep)]);
 
-/** Creates the first admin account from the environment. Existing accounts are never overwritten. */
+export const deleteUserSessions = (db: Db, adminId: number) =>
+  db.query('DELETE FROM sessions WHERE admin_id = $1', [adminId]);
+
+/** Creates the first Super Admin account from the environment. Existing accounts are never overwritten. */
 export async function ensureAdmin(db: Db, username: string, password: string) {
   if (await db.one('SELECT 1 FROM admins LIMIT 1')) return;
   if (password.length < 8) {
     throw new Error('No admin account yet. Set ADMIN_PASSWORD (8+ characters) in .env, or run: npm run setup');
   }
-  await db.query('INSERT INTO admins (username, password_hash) VALUES ($1, $2)', [username, await hashPassword(password)]);
+  await db.query(`INSERT INTO admins (username, password_hash, role) VALUES ($1, $2, 'super_admin')`, [
+    username,
+    await hashPassword(password),
+  ]);
 }

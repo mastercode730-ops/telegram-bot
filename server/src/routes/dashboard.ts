@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { hasPermission } from '../rbac.js';
 import { filters, pageQuery, type Deps } from './common.js';
 
 function validTimeZone(tz: string) {
@@ -12,16 +13,22 @@ function validTimeZone(tz: string) {
 }
 
 export function dashboardRoutes(app: FastifyInstance, { db, bot, config }: Deps) {
-  app.get('/status', () => ({
-    connected: Boolean(bot.info) && !bot.error,
-    bot: bot.info,
-    mode: config.BOT_MODE,
-    error: bot.error,
-    database: config.DATABASE_URL ? 'PostgreSQL' : 'Embedded (PGlite)',
-    privacyText: config.PRIVACY_TEXT,
-  }));
+  app.get('/status', { config: { authenticated: true } }, (req) => {
+    const base = {
+      connected: Boolean(bot.info) && !bot.error,
+      bot: bot.info,
+      error: bot.error,
+    };
+    if (!hasPermission(req.admin!.role, 'settings:manage')) return base;
+    return {
+      ...base,
+      mode: config.BOT_MODE,
+      database: config.DATABASE_URL ? 'PostgreSQL' : 'Embedded (PGlite)',
+      privacyText: config.PRIVACY_TEXT,
+    };
+  });
 
-  app.get('/dashboard', async (req) => {
+  app.get('/dashboard', { config: { permission: 'data:read' } }, async (req) => {
     const { tz, days } = z
       .object({ tz: z.string().max(60).default('UTC'), days: z.coerce.number().int().min(7).max(90).default(14) })
       .parse(req.query);
@@ -60,7 +67,7 @@ export function dashboardRoutes(app: FastifyInstance, { db, bot, config }: Deps)
     return { totals, series, recent };
   });
 
-  app.get('/logs', async (req) => {
+  app.get('/logs', { config: { permission: 'data:read' } }, async (req) => {
     const q = z
       .object({
         ...pageQuery,

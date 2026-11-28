@@ -23,7 +23,7 @@ export function servedType(kind: string, mime: string | null) {
 }
 
 export function chatRoutes(app: FastifyInstance, { db, bot }: Deps) {
-  app.get('/chats/unread', async () => {
+  app.get('/chats/unread', { config: { permission: 'chat:access' } }, async () => {
     const row = await db.one<{ messages: number; chats: number }>(
       `SELECT count(*) AS messages, count(DISTINCT telegram_id) AS chats
        FROM chat_messages WHERE direction = 'in' AND read_at IS NULL`,
@@ -31,7 +31,7 @@ export function chatRoutes(app: FastifyInstance, { db, bot }: Deps) {
     return row;
   });
 
-  app.get('/chats', async (req) => {
+  app.get('/chats', { config: { permission: 'chat:access' } }, async (req) => {
     const q = z
       .object({
         search: z.string().trim().max(100).optional(),
@@ -69,7 +69,7 @@ export function chatRoutes(app: FastifyInstance, { db, bot }: Deps) {
     return { items, total: total!.n };
   });
 
-  app.get('/chats/:id', async (req) => {
+  app.get('/chats/:id', { config: { permission: 'chat:access' } }, async (req) => {
     const { id } = idParam.parse(req.params);
     const { limit } = z.object({ limit: z.coerce.number().int().min(1).max(5000).default(60) }).parse(req.query);
     const member = await db.one(
@@ -95,7 +95,7 @@ export function chatRoutes(app: FastifyInstance, { db, bot }: Deps) {
     return { member, messages, total: total!.n };
   });
 
-  app.post('/chats/:id/read', async (req) => {
+  app.post('/chats/:id/read', { config: { permission: 'chat:access' } }, async (req) => {
     const { id } = idParam.parse(req.params);
     const { upTo } = z.object({ upTo: z.number().int() }).parse(req.body);
     await db.query(
@@ -106,7 +106,7 @@ export function chatRoutes(app: FastifyInstance, { db, bot }: Deps) {
     return { ok: true };
   });
 
-  app.post('/chats/:id/messages', async (req) => {
+  app.post('/chats/:id/messages', { config: { permission: 'chat:access' } }, async (req) => {
     const { id } = idParam.parse(req.params);
     const { text } = z
       .object({
@@ -136,7 +136,7 @@ export function chatRoutes(app: FastifyInstance, { db, bot }: Deps) {
     return { ok: true };
   });
 
-  app.get('/chats/files/:id', async (req, reply) => {
+  app.get('/chats/files/:id', { config: { permission: 'chat:access' } }, async (req, reply) => {
     const { id } = idParam.parse(req.params);
     const row = await db.one<{
       kind: string;

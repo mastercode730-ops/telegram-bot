@@ -4,8 +4,22 @@ CREATE TABLE IF NOT EXISTS admins (
   id serial PRIMARY KEY,
   username text NOT NULL UNIQUE,
   password_hash text NOT NULL,
+  role text NOT NULL DEFAULT 'admin',
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Upgrade existing pre-RBAC databases: promote existing accounts to super_admin,
+-- then enforce non-null default 'admin' and valid role values.
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS role text;
+UPDATE admins SET role = 'super_admin' WHERE role IS NULL;
+ALTER TABLE admins ALTER COLUMN role SET DEFAULT 'admin';
+ALTER TABLE admins ALTER COLUMN role SET NOT NULL;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'admins_role_check') THEN
+    ALTER TABLE admins ADD CONSTRAINT admins_role_check CHECK (role IN ('super_admin', 'admin'));
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash text PRIMARY KEY,

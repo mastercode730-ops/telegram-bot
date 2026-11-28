@@ -86,11 +86,11 @@ export function templateRoutes(app: FastifyInstance, { db, bot }: Deps) {
     ];
   }
 
-  app.get('/templates', () => db.query(`${select} ORDER BY t.updated_at DESC`));
+  app.get('/templates', { config: { permission: 'templates:read' } }, () => db.query(`${select} ORDER BY t.updated_at DESC`));
 
-  app.get('/templates/:id', async (req) => getTemplate(idParam.parse(req.params).id));
+  app.get('/templates/:id', { config: { permission: 'templates:read' } }, async (req) => getTemplate(idParam.parse(req.params).id));
 
-  app.post('/templates', async (req) => {
+  app.post('/templates', { config: { permission: 'templates:write' } }, async (req) => {
     const row = await db.one<{ id: number }>(
       `INSERT INTO templates (name, body, image_id, buttons, start_button_enabled, start_button_text, start_reply, is_active)
        VALUES ($1, $2, $3, $4::text::jsonb, $5, $6, $7, $8) RETURNING id`,
@@ -99,7 +99,7 @@ export function templateRoutes(app: FastifyInstance, { db, bot }: Deps) {
     return getTemplate(row!.id);
   });
 
-  app.put('/templates/:id', async (req) => {
+  app.put('/templates/:id', { config: { permission: 'templates:write' } }, async (req) => {
     const { id } = idParam.parse(req.params);
     await getTemplate(id);
     await db.query(
@@ -111,13 +111,13 @@ export function templateRoutes(app: FastifyInstance, { db, bot }: Deps) {
     return getTemplate(id);
   });
 
-  app.delete('/templates/:id', async (req) => {
+  app.delete('/templates/:id', { config: { permission: 'templates:delete' } }, async (req) => {
     await db.query('DELETE FROM templates WHERE id = $1', [idParam.parse(req.params).id]);
     await pruneImages(db);
     return { ok: true };
   });
 
-  app.post('/templates/:id/test', async (req) => {
+  app.post('/templates/:id/test', { config: { permission: 'templates:write' } }, async (req) => {
     const { id } = idParam.parse(req.params);
     const { telegramId } = z.object({ telegramId: z.number().int() }).parse(req.body);
     const template = await getTemplate(id);
@@ -137,7 +137,7 @@ export function templateRoutes(app: FastifyInstance, { db, bot }: Deps) {
     return { ok: true };
   });
 
-  app.post('/images', async (req) => {
+  app.post('/images', { config: { permission: 'templates:write' } }, async (req) => {
     const file = await req.file({ limits: { fileSize: MAX_IMAGE_BYTES, files: 1 } });
     if (!file) throw new ApiError(400, 'Choose an image to upload');
     const data = await file.toBuffer(); // throws a 413 error when the file is too large
@@ -150,7 +150,7 @@ export function templateRoutes(app: FastifyInstance, { db, bot }: Deps) {
     ]);
   });
 
-  app.get('/images/:id', async (req, reply) => {
+  app.get('/images/:id', { config: { permission: 'templates:read' } }, async (req, reply) => {
     const row = await db.one<{ mime: string; data: Uint8Array }>('SELECT mime, data FROM images WHERE id = $1', [
       idParam.parse(req.params).id,
     ]);

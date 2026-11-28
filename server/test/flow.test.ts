@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { PGlite } from '@electric-sql/pglite';
 import type { Update } from 'grammy/types';
 import { buildApp } from '../src/app.js';
-import { ensureAdmin } from '../src/auth.js';
+import { ensureAdmin, hashPassword } from '../src/auth.js';
 import { loadConfig } from '../src/config.js';
 import { openDb, type Db } from '../src/db.js';
 import { buildVars, render } from '../src/format.js';
 import { csvCell } from '../src/routes/members.js';
+import { SCHEMA } from '../src/schema.js';
 import { createApi, type BotContext } from '../src/telegram.js';
 import { createUpdateHandler } from '../src/updates.js';
 import { createWorker, type Worker } from '../src/worker.js';
@@ -75,11 +77,11 @@ const startMessage = (userId: number, text: string): Update =>
     },
   }) as Update;
 
-async function request(method: string, url: string, body?: unknown) {
+async function request(method: string, url: string, body?: unknown, customCookie = cookie) {
   const res = await app.inject({
     method: method as 'GET',
     url: `/api${url}`,
-    headers: { cookie, 'x-requested-with': 'admin' },
+    headers: { cookie: customCookie, 'x-requested-with': 'admin' },
     payload: body as object | undefined,
   });
   return { status: res.statusCode, body: res.headers['content-type']?.toString().includes('json') ? res.json() : res.body, res };
@@ -405,4 +407,170 @@ test('deleting a member also deletes their chat', async () => {
   await request('DELETE', '/members/500');
   const row = await db.one<{ n: number }>('SELECT count(*) AS n FROM chat_messages WHERE telegram_id = 500');
   assert.equal(row!.n, 0);
+});
+
+test('schema migration promotes existing pre-RBAC admin accounts to super_admin', async () => {
+  const lite = await PGlite.create();
+  try {
+    await lite.exec(`
+      CREATE TABLE admins (
+        id serial PRIMARY KEY,
+        username text NOT NULL UNIQUE,
+        password_hash text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+    `);
+    const hash = await hashPassword('existing-pass-123');
+    await lite.query('INSERT INTO admins (username, password_hash) VALUES ($1, $2)', ['admin', hash]);
+
+    await lite.exec(SCHEMA);
+    await lite.exec(SCHEMA); // idempotent on restart
+
+    const res = await lite.query<{ username: string; password_hash: string; role: string }>(
+      'SELECT username, password_hash, role FROM admins WHERE username = $1',
+      ['admin'],
+    );
+    assert.equal(res.rows.length, 1);
+    assert.equal(res.rows[0].role, 'super_admin');
+    assert.equal(res.rows[0].password_hash, hash);
+  } finally {
+    await lite.close();
+  }
+});
+
+test('RBAC: existing account is Super Admin and can create & manage restricted Admin accounts', async () => {
+  const me = await request('GET', '/auth/me');
+  assert.equal(me.status, 200);
+  assert.equal(me.body.role, 'super_admin');
+  assert.ok(me.body.permissions.includes('users:manage'));
+
+  const superStatus = await request('GET', '/status');
+  assert.equal(superStatus.status, 200);
+  assert.equal(superStatus.body.mode, 'webhook');
+  assert.ok(superStatus.body.database);
+  assert.ok(superStatus.body.privacyText);
+
+  const list = await request('GET', '/users');
+  assert.equal(list.status, 200);
+  assert.equal(list.body.length, 1);
+  assert.equal(list.body[0].username, 'admin');
+  assert.equal(list.body[0].role, 'super_admin');
+  assert.equal('password_hash' in list.body[0], false);
+
+  const superId = list.body[0].id;
+  assert.equal((await request('PATCH', `/users/${superId}`, { role: 'admin' })).status, 400);
+  assert.equal((await request('DELETE', `/users/${superId}`)).status, 400);
+
+  const created = await request('POST', '/users', { username: 'staff1', password: 'staffpassword123', role: 'admin' });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  assert.equal(created.body.username, 'staff1');
+  assert.equal(created.body.role, 'admin');
+
+  // Case-insensitive duplicate username is rejected.
+  assert.equal(
+    (await request('POST', '/users', { username: 'STAFF1', password: 'anotherpassword123', role: 'admin' })).status,
+    409,
+  );
+});
+
+test('RBAC: Admin role can perform allowed actions and is blocked from restricted controls', async () => {
+  const login = await request('POST', '/auth/login', { username: 'staff1', password: 'staffpassword123' }, '');
+  assert.equal(login.status, 200, JSON.stringify(login.body));
+  assert.equal(login.body.role, 'admin');
+  const adminCookie = String(login.res.headers['set-cookie']).split(';')[0];
+
+  // Basic status hides system-level configuration from Admin.
+  const adminStatus = await request('GET', '/status', undefined, adminCookie);
+  assert.equal(adminStatus.status, 200);
+  assert.equal(adminStatus.body.connected, true);
+  assert.equal('mode' in adminStatus.body, false);
+  assert.equal('database' in adminStatus.body, false);
+  assert.equal('privacyText' in adminStatus.body, false);
+
+  // 1. Data Access: dashboard, groups (read), members, CSV export, logs.
+  assert.equal((await request('GET', '/dashboard', undefined, adminCookie)).status, 200);
+  assert.equal((await request('GET', '/groups', undefined, adminCookie)).status, 200);
+  assert.equal((await request('GET', '/members', undefined, adminCookie)).status, 200);
+  assert.equal((await request('GET', '/members/112', undefined, adminCookie)).status, 200);
+  assert.equal((await request('GET', '/members/export.csv', undefined, adminCookie)).status, 200);
+  assert.equal((await request('GET', '/logs', undefined, adminCookie)).status, 200);
+
+  // 2. Template Management: add and edit templates + upload image, but CANNOT delete templates.
+  const tplInput = {
+    name: 'Staff Template',
+    body: 'Hello {first_name}!',
+    imageId: null,
+    buttons: [{ text: 'Docs', url: 'https://example.com' }],
+    startButtonEnabled: false,
+    startButtonText: '',
+    startReply: '',
+    isActive: true,
+  };
+  const createdTpl = await request('POST', '/templates', tplInput, adminCookie);
+  assert.equal(createdTpl.status, 200, JSON.stringify(createdTpl.body));
+  const staffTplId = createdTpl.body.id;
+
+  const updatedTpl = await request('PUT', `/templates/${staffTplId}`, { ...tplInput, name: 'Staff Template v2' }, adminCookie);
+  assert.equal(updatedTpl.status, 200);
+  assert.equal(updatedTpl.body.name, 'Staff Template v2');
+
+  assert.equal((await request('DELETE', `/templates/${staffTplId}`, undefined, adminCookie)).status, 403);
+
+  // 3. Chat: view chats, read thread, mark read, send reply.
+  await run(incoming(600, { text: '/start' }));
+  await run(incoming(600, { text: 'Need assistance' }));
+  assert.equal((await request('GET', '/chats/unread', undefined, adminCookie)).status, 200);
+  assert.equal((await request('GET', '/chats', undefined, adminCookie)).status, 200);
+  const chatThread = await request('GET', '/chats/600', undefined, adminCookie);
+  assert.equal(chatThread.status, 200);
+  assert.equal((await request('POST', '/chats/600/read', { upTo: chatThread.body.messages.at(-1).id }, adminCookie)).status, 200);
+  const replyRes = await request('POST', '/chats/600/messages', { text: 'Happy to help!' }, adminCookie);
+  assert.equal(replyRes.status, 200, JSON.stringify(replyRes.body));
+  const afterReply = await request('GET', '/chats/600', undefined, adminCookie);
+  assert.equal(afterReply.body.messages.at(-1).admin_name, 'staff1');
+
+  // 4. Request Management: can view and approve pending requests, CANNOT decline.
+  await run(joinRequest(701));
+  await run(joinRequest(702));
+  const pending = await request('GET', '/members?status=pending', undefined, adminCookie);
+  assert.equal(pending.status, 200);
+  const req701 = pending.body.items.find((m: any) => m.telegram_id === 701).memberships.find((x: any) => x.status === 'pending');
+  const req702 = pending.body.items.find((m: any) => m.telegram_id === 702).memberships.find((x: any) => x.status === 'pending');
+
+  assert.equal((await request('POST', `/memberships/${req701.id}/approve`, undefined, adminCookie)).status, 200);
+  assert.equal((await request('POST', `/memberships/${req702.id}/decline`, undefined, adminCookie)).status, 403);
+  // Super Admin can still decline req702.
+  assert.equal((await request('POST', `/memberships/${req702.id}/decline`)).status, 200);
+
+  // 5. Restrictions: groups management, member deletion, user/role management, and settings are all 403.
+  assert.equal((await request('POST', '/groups', { chat: '-100999' }, adminCookie)).status, 403);
+  assert.equal((await request('PATCH', `/groups/${GROUP.id}`, { autoApprove: true }, adminCookie)).status, 403);
+  assert.equal((await request('POST', `/groups/${GROUP.id}/refresh`, undefined, adminCookie)).status, 403);
+  assert.equal((await request('POST', `/groups/${GROUP.id}/invite-link`, undefined, adminCookie)).status, 403);
+  assert.equal((await request('DELETE', `/groups/${GROUP.id}`, undefined, adminCookie)).status, 403);
+  assert.equal((await request('DELETE', '/members/600', undefined, adminCookie)).status, 403);
+  assert.equal((await request('GET', '/users', undefined, adminCookie)).status, 403);
+  assert.equal((await request('POST', '/users', { username: 'rogue', password: 'password123', role: 'super_admin' }, adminCookie)).status, 403);
+  assert.equal((await request('POST', '/auth/password', { currentPassword: 'staffpassword123', newPassword: 'newpassword123' }, adminCookie)).status, 403);
+
+  // 6. Super Admin user lifecycle: role change takes effect immediately, password reset & deletion invalidate sessions.
+  const usersList = (await request('GET', '/users')).body;
+  const staff = usersList.find((u: any) => u.username === 'staff1');
+
+  assert.equal((await request('PATCH', `/users/${staff.id}`, { role: 'super_admin' })).status, 200);
+  assert.equal((await request('GET', '/users', undefined, adminCookie)).status, 200);
+
+  assert.equal((await request('PATCH', `/users/${staff.id}`, { role: 'admin' })).status, 200);
+  assert.equal((await request('GET', '/users', undefined, adminCookie)).status, 403);
+
+  assert.equal((await request('PATCH', `/users/${staff.id}`, { password: 'resetpassword456' })).status, 200);
+  assert.equal((await request('GET', '/auth/me', undefined, adminCookie)).status, 401);
+
+  const relogin = await request('POST', '/auth/login', { username: 'staff1', password: 'resetpassword456' }, '');
+  assert.equal(relogin.status, 200);
+  const newAdminCookie = String(relogin.res.headers['set-cookie']).split(';')[0];
+
+  assert.equal((await request('DELETE', `/users/${staff.id}`)).status, 200);
+  assert.equal((await request('GET', '/auth/me', undefined, newAdminCookie)).status, 401);
+  assert.equal((await request('POST', '/auth/login', { username: 'staff1', password: 'resetpassword456' }, '')).status, 401);
 });

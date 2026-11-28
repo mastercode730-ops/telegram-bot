@@ -5,6 +5,8 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { ErrorBox } from './components/ui';
 import { api, ApiError, setSignedOutHandler } from './lib/api';
+import { AuthProvider, RequirePermission } from './lib/auth';
+import type { AuthUser } from './lib/types';
 import Dashboard from './pages/Dashboard';
 import Groups from './pages/Groups';
 import Inbox from './pages/Inbox';
@@ -14,8 +16,9 @@ import Members from './pages/Members';
 import Settings from './pages/Settings';
 import TemplateEditor from './pages/TemplateEditor';
 import Templates from './pages/Templates';
+import Users from './pages/Users';
 
-type Me = { username: string } | null;
+type Me = AuthUser | null;
 
 export default function App() {
   const client = useQueryClient();
@@ -60,18 +63,35 @@ export default function App() {
   };
 
   return (
-    <Routes>
-      <Route element={<Layout onLogout={logout} />}>
-        <Route index element={<Dashboard />} />
-        <Route path="inbox/:id?" element={<Inbox />} />
-        <Route path="groups" element={<Groups />} />
-        <Route path="templates" element={<Templates />} />
-        <Route path="templates/:id" element={<TemplateEditor />} />
-        <Route path="members" element={<Members />} />
-        <Route path="logs" element={<Logs />} />
-        <Route path="settings" element={<Settings username={me.data.username} />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Route>
-    </Routes>
+    <AuthProvider user={me.data}>
+      <Routes>
+        <Route element={<Layout onLogout={logout} />}>
+          <Route index element={<Dashboard />} />
+          <Route path="inbox/:id?" element={<Inbox />} />
+          <Route path="groups" element={<Groups />} />
+          <Route path="templates" element={<Templates />} />
+          <Route path="templates/:id" element={<TemplateEditor />} />
+          <Route path="members" element={<Members />} />
+          <Route path="logs" element={<Logs />} />
+          <Route
+            path="users"
+            element={
+              <RequirePermission permission="users:manage">
+                <Users />
+              </RequirePermission>
+            }
+          />
+          <Route
+            path="settings"
+            element={
+              <RequirePermission permission="settings:manage">
+                <Settings username={me.data.username} />
+              </RequirePermission>
+            }
+          />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      </Routes>
+    </AuthProvider>
   );
 }

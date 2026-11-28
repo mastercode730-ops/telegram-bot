@@ -8,9 +8,17 @@ import {
   SESSION_DAYS,
   verifyPassword,
 } from '../auth.js';
+import { permissionsForRole, type Role } from '../rbac.js';
 import { ApiError, type Deps } from './common.js';
 
 export const SESSION_COOKIE = 'session';
+
+const authResponse = (user: { id: number; username: string; role: Role }) => ({
+  id: user.id,
+  username: user.username,
+  role: user.role,
+  permissions: permissionsForRole(user.role),
+});
 
 export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
   app.post(
@@ -20,8 +28,8 @@ export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
       const { username, password } = z
         .object({ username: z.string().max(100), password: z.string().max(200) })
         .parse(req.body);
-      const admin = await db.one<{ id: number; username: string; password_hash: string }>(
-        'SELECT * FROM admins WHERE username = $1',
+      const admin = await db.one<{ id: number; username: string; password_hash: string; role: Role }>(
+        'SELECT id, username, password_hash, role FROM admins WHERE username = $1',
         [username],
       );
       // Hash even for unknown users so response time does not reveal which usernames exist.
@@ -36,19 +44,22 @@ export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
         secure: config.cookieSecure,
         maxAge: SESSION_DAYS * 86400,
       });
-      return { username: admin.username };
+      return authResponse(admin);
     },
   );
 
-  app.post('/auth/logout', async (req, reply) => {
+  app.post('/auth/logout', { config: { authenticated: true } }, async (req, reply) => {
     await deleteSession(db, req.cookies[SESSION_COOKIE]!);
     reply.clearCookie(SESSION_COOKIE, { path: '/' });
     return { ok: true };
   });
 
-  app.get('/auth/me', async (req) => ({ username: req.admin!.username }));
+  app.get('/auth/me', { config: { authenticated: true } }, async (req) => authResponse(req.admin!));
 
-  app.post('/auth/password', { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (req) => {
+  app.post(
+    '/auth/password',
+    { config: { permission: 'settings:manage', rateLimit: { max: 5, timeWindow: '1 minute' } } },
+    async (req) => {
     const { currentPassword, newPassword } = z
       .object({
         currentPassword: z.string().max(200),

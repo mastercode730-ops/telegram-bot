@@ -7,6 +7,7 @@ import { ActivityChart } from '../components/ActivityChart';
 import { useStatus } from '../components/Layout';
 import { Avatar, cx, ErrorBox, PageHeader, Skeleton, StatusBadge } from '../components/ui';
 import { api, query } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { fullName, timeAgo } from '../lib/format';
 import type { Dashboard as Data } from '../lib/types';
 
@@ -101,6 +102,7 @@ function SetupGuide({ data, connected }: { data: Data; connected: boolean }) {
 
 export default function Dashboard() {
   const status = useStatus();
+  const { isSuperAdmin } = useAuth();
   const { data, error, refetch } = useQuery({
     queryKey: ['dashboard'],
     queryFn: () => api<Data>(`/dashboard${query({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone })}`),
@@ -122,7 +124,7 @@ export default function Dashboard() {
         )
       ) : (
         <>
-          <SetupGuide data={data} connected={Boolean(status.data?.connected)} />
+          {isSuperAdmin && <SetupGuide data={data} connected={Boolean(status.data?.connected)} />}
           <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <Stat index={0} to="/members" label="Members" value={data.totals.members} note={`${data.totals.reachable} reachable for follow-ups`} icon={Users} tint="bg-blue-500/12 text-blue-600 dark:text-blue-300" />
             <Stat index={1} to="/members?status=pending" label="Join requests" value={data.totals.requests} note={`${data.totals.pending} pending now`} icon={UserPlus} tint="bg-violet-500/12 text-violet-600 dark:text-violet-300" />

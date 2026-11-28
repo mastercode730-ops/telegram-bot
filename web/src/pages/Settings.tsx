@@ -1,5 +1,6 @@
-import { KeyRound, Moon, Sun } from 'lucide-react';
+import { ArrowRight, KeyRound, Moon, ShieldCheck, Sun } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { useStatus, useTheme } from '../components/Layout';
 import { useToast } from '../components/toast';
 import { Badge, Button, Field, PageHeader, Switch } from '../components/ui';
@@ -40,7 +41,7 @@ export default function Settings({ username }: { username: string }) {
 
   return (
     <>
-      <PageHeader title="Settings" subtitle={`Signed in as ${username}`} />
+      <PageHeader title="Settings" subtitle={`Signed in as ${username} · Super Admin`} />
       <div className="grid items-start gap-6 lg:grid-cols-2">
         <section className="card p-5">
           <div className="mb-3 flex items-center justify-between">
@@ -95,6 +96,25 @@ export default function Settings({ username }: { username: string }) {
           <h2 className="mb-2 font-semibold">Privacy message</h2>
           <p className="mb-3 text-xs text-muted">The bot replies with this when someone sends /privacy. Change it with PRIVACY_TEXT in .env, and make sure it matches the law that applies to you.</p>
           <p className="rounded-xl bg-subtle p-3 text-sm">{data?.privacyText}</p>
+        </section>
+
+        <section className="card p-5 lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent">
+                <ShieldCheck className="size-5" />
+              </span>
+              <div>
+                <h2 className="font-semibold">Users & Roles</h2>
+                <p className="mt-0.5 text-sm text-muted">Create restricted Admin accounts, manage roles, or reset account passwords.</p>
+              </div>
+            </div>
+            <Link to="/users" tabIndex={-1}>
+              <Button variant="secondary" icon={ArrowRight}>
+                Manage users
+              </Button>
+            </Link>
+          </div>
         </section>
       </div>
     </>

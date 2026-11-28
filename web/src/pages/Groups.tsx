@@ -7,6 +7,7 @@ import { useStatus } from '../components/Layout';
 import { useToast } from '../components/toast';
 import { Avatar, Badge, Button, ConfirmButton, EmptyState, ErrorBox, Field, Modal, PageHeader, Skeleton, Switch } from '../components/ui';
 import { api } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import type { Group, Template } from '../lib/types';
 
 function problem(g: Group) {
@@ -16,7 +17,7 @@ function problem(g: Group) {
   return null;
 }
 
-function GroupCard({ group, templates, index }: { group: Group; templates: Template[]; index: number }) {
+function GroupCard({ group, templates, index, canManage }: { group: Group; templates: Template[]; index: number; canManage: boolean }) {
   const toast = useToast();
   const client = useQueryClient();
   const refresh = () => client.invalidateQueries({ queryKey: ['groups'] });
@@ -76,29 +77,58 @@ function GroupCard({ group, templates, index }: { group: Group; templates: Templ
         </Link>
       </div>
 
-      <Field label="Welcome template">
-        <select
-          className="field"
-          aria-label={`Welcome template for ${group.title}`}
-          value={group.template_id ?? ''}
-          disabled={update.isPending}
-          onChange={(e) => update.mutate({ templateId: e.target.value ? Number(e.target.value) : null })}
-        >
-          <option value="">No template</option>
-          {templates.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.name}
-              {t.is_active ? '' : ' (turned off)'}
-            </option>
-          ))}
-        </select>
-        {group.template_id !== null && group.template_active === false && (
-          <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-300">This template is turned off, so it will not be sent.</p>
-        )}
-      </Field>
+      {canManage ? (
+        <>
+          <Field label="Welcome template">
+            <select
+              className="field"
+              aria-label={`Welcome template for ${group.title}`}
+              value={group.template_id ?? ''}
+              disabled={update.isPending}
+              onChange={(e) => update.mutate({ templateId: e.target.value ? Number(e.target.value) : null })}
+            >
+              <option value="">No template</option>
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                  {t.is_active ? '' : ' (turned off)'}
+                </option>
+              ))}
+            </select>
+            {group.template_id !== null && group.template_active === false && (
+              <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-300">This template is turned off, so it will not be sent.</p>
+            )}
+          </Field>
 
-      <Switch label="Send welcome message" hint="Sent privately when someone requests to join" checked={pending.autoSend ?? group.auto_send} onChange={(autoSend) => update.mutate({ autoSend })} />
-      <Switch label="Approve automatically" hint="Off: you approve each request in Members" checked={pending.autoApprove ?? group.auto_approve} onChange={(autoApprove) => update.mutate({ autoApprove })} />
+          <Switch label="Send welcome message" hint="Sent privately when someone requests to join" checked={pending.autoSend ?? group.auto_send} onChange={(autoSend) => update.mutate({ autoSend })} />
+          <Switch label="Approve automatically" hint="Off: you approve each request in Members" checked={pending.autoApprove ?? group.auto_approve} onChange={(autoApprove) => update.mutate({ autoApprove })} />
+        </>
+      ) : (
+        <dl className="divide-y divide-line rounded-xl border border-line px-3.5 text-sm">
+          <div className="flex items-center justify-between gap-3 py-2.5">
+            <dt className="text-muted">Welcome template</dt>
+            <dd className="min-w-0 truncate font-medium">
+              {group.template_name ? `${group.template_name}${group.template_active === false ? ' (turned off)' : ''}` : 'No template'}
+            </dd>
+          </div>
+          <div className="flex items-center justify-between gap-3 py-2.5">
+            <dt className="text-muted">Send welcome message</dt>
+            <dd>
+              <Badge tone={group.auto_send ? 'green' : 'gray'} dot>
+                {group.auto_send ? 'On' : 'Off'}
+              </Badge>
+            </dd>
+          </div>
+          <div className="flex items-center justify-between gap-3 py-2.5">
+            <dt className="text-muted">Approve automatically</dt>
+            <dd>
+              <Badge tone={group.auto_approve ? 'green' : 'gray'} dot>
+                {group.auto_approve ? 'On' : 'Off'}
+              </Badge>
+            </dd>
+          </div>
+        </dl>
+      )}
 
       {group.invite_link && (
         <div className="flex items-center gap-2 rounded-xl bg-subtle py-1.5 pr-1.5 pl-3">
@@ -109,33 +139,35 @@ function GroupCard({ group, templates, index }: { group: Group; templates: Templ
         </div>
       )}
 
-      <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-line pt-4">
-        <Button variant="secondary" size="sm" icon={Link2} disabled={Boolean(issue)} loading={action.isPending && action.variables === 'invite-link'} onClick={() => action.mutate('invite-link')}>
-          {group.invite_link ? 'New join link' : 'Create join link'}
-        </Button>
-        <Button variant="secondary" size="sm" icon={RefreshCw} loading={action.isPending && action.variables === 'refresh'} onClick={() => action.mutate('refresh')}>
-          Refresh
-        </Button>
-        <ConfirmButton
-          size="sm"
-          className="ml-auto"
-          icon={Trash2}
-          aria-label="Remove group"
-          title="Remove this group?"
-          message={`This deletes the saved join history for “${group.title}” from the portal. Member profiles stay, and nothing changes in Telegram. The group reappears if the bot receives new activity from it.`}
-          confirmLabel="Remove group"
-          onConfirm={async () => {
-            try {
-              await api(base, { method: 'DELETE' });
-              toast.success('Group removed');
-              refresh();
-            } catch (err) {
-              toast.error(err);
-              throw err;
-            }
-          }}
-        />
-      </div>
+      {canManage && (
+        <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-line pt-4">
+          <Button variant="secondary" size="sm" icon={Link2} disabled={Boolean(issue)} loading={action.isPending && action.variables === 'invite-link'} onClick={() => action.mutate('invite-link')}>
+            {group.invite_link ? 'New join link' : 'Create join link'}
+          </Button>
+          <Button variant="secondary" size="sm" icon={RefreshCw} loading={action.isPending && action.variables === 'refresh'} onClick={() => action.mutate('refresh')}>
+            Refresh
+          </Button>
+          <ConfirmButton
+            size="sm"
+            className="ml-auto"
+            icon={Trash2}
+            aria-label="Remove group"
+            title="Remove this group?"
+            message={`This deletes the saved join history for “${group.title}” from the portal. Member profiles stay, and nothing changes in Telegram. The group reappears if the bot receives new activity from it.`}
+            confirmLabel="Remove group"
+            onConfirm={async () => {
+              try {
+                await api(base, { method: 'DELETE' });
+                toast.success('Group removed');
+                refresh();
+              } catch (err) {
+                toast.error(err);
+                throw err;
+              }
+            }}
+          />
+        </div>
+      )}
     </motion.article>
   );
 }
@@ -144,8 +176,10 @@ export default function Groups() {
   const toast = useToast();
   const client = useQueryClient();
   const status = useStatus();
+  const { can } = useAuth();
+  const canManage = can('groups:manage');
   const groups = useQuery({ queryKey: ['groups'], queryFn: () => api<Group[]>('/groups'), refetchInterval: 8000 });
-  const templates = useQuery({ queryKey: ['templates'], queryFn: () => api<Template[]>('/templates') });
+  const templates = useQuery({ queryKey: ['templates'], queryFn: () => api<Template[]>('/templates'), enabled: canManage });
   const [adding, setAdding] = useState(false);
   const [chat, setChat] = useState('');
   const add = useMutation({
@@ -168,24 +202,28 @@ export default function Groups() {
     <>
       <PageHeader
         title="Groups"
-        subtitle="Choose what happens when someone asks to join"
+        subtitle={canManage ? 'Choose what happens when someone asks to join' : 'View connected groups and their current settings'}
         actions={
-          <Button icon={Plus} onClick={() => setAdding(true)}>
-            Add group
-          </Button>
+          canManage && (
+            <Button icon={Plus} onClick={() => setAdding(true)}>
+              Add group
+            </Button>
+          )
         }
       />
 
-      <details className="card mb-6 p-4 text-sm">
-        <summary className="cursor-pointer font-medium">How to connect a group</summary>
-        <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-muted">
-          <li>In Telegram, add {bot ? <b className="text-ink">@{bot}</b> : 'your bot'} to the group and make it an admin.</li>
-          <li>Give it the <b className="text-ink">Invite users via link</b> permission. The group then appears here automatically.</li>
-          <li>Turn on <b className="text-ink">Approve new members</b> in the group settings, or share a join link created here.</li>
-          <li>Pick a welcome template and turn on the options you want.</li>
-        </ol>
-        <p className="mt-3 text-muted">People who are added directly, or who join without a request, do not get the private welcome message. Let only this bot handle join requests.</p>
-      </details>
+      {canManage && (
+        <details className="card mb-6 p-4 text-sm">
+          <summary className="cursor-pointer font-medium">How to connect a group</summary>
+          <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-muted">
+            <li>In Telegram, add {bot ? <b className="text-ink">@{bot}</b> : 'your bot'} to the group and make it an admin.</li>
+            <li>Give it the <b className="text-ink">Invite users via link</b> permission. The group then appears here automatically.</li>
+            <li>Turn on <b className="text-ink">Approve new members</b> in the group settings, or share a join link created here.</li>
+            <li>Pick a welcome template and turn on the options you want.</li>
+          </ol>
+          <p className="mt-3 text-muted">People who are added directly, or who join without a request, do not get the private welcome message. Let only this bot handle join requests.</p>
+        </details>
+      )}
 
       {groups.error && !groups.data && <ErrorBox error={groups.error} onRetry={() => groups.refetch()} />}
       {groups.isPending && (
@@ -198,28 +236,32 @@ export default function Groups() {
         <EmptyState
           icon={UsersRound}
           title="No groups yet"
-          text="Make your bot an admin of a group and it will show up here. You can also add it with its chat ID or @username."
+          text={canManage ? 'Make your bot an admin of a group and it will show up here. You can also add it with its chat ID or @username.' : 'No groups are connected yet. A Super Admin can connect groups here.'}
           action={
-            <Button icon={Plus} onClick={() => setAdding(true)}>
-              Add group
-            </Button>
+            canManage && (
+              <Button icon={Plus} onClick={() => setAdding(true)}>
+                Add group
+              </Button>
+            )
           }
         />
       )}
       <div className="grid gap-4 md:grid-cols-2">
-        {groups.data?.map((g, i) => <GroupCard key={g.chat_id} group={g} templates={templates.data ?? []} index={i} />)}
+        {groups.data?.map((g, i) => <GroupCard key={g.chat_id} group={g} templates={templates.data ?? []} index={i} canManage={canManage} />)}
       </div>
 
-      <Modal open={adding} onClose={() => setAdding(false)} title="Add a group">
-        <form onSubmit={submit} className="space-y-4">
-          <Field label="Chat ID or @username" hint="The bot must already be in the group.">
-            <input className="field" value={chat} onChange={(e) => setChat(e.target.value)} placeholder="@mygroup or -1001234567890" aria-label="Chat ID or username" required />
-          </Field>
-          <Button type="submit" className="w-full" loading={add.isPending}>
-            Connect group
-          </Button>
-        </form>
-      </Modal>
+      {canManage && (
+        <Modal open={adding} onClose={() => setAdding(false)} title="Add a group">
+          <form onSubmit={submit} className="space-y-4">
+            <Field label="Chat ID or @username" hint="The bot must already be in the group.">
+              <input className="field" value={chat} onChange={(e) => setChat(e.target.value)} placeholder="@mygroup or -1001234567890" aria-label="Chat ID or username" required />
+            </Field>
+            <Button type="submit" className="w-full" loading={add.isPending}>
+              Connect group
+            </Button>
+          </form>
+        </Modal>
+      )}
     </>
   );
 }

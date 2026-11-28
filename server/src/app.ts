@@ -9,6 +9,7 @@ import type { Update } from 'grammy/types';
 import { GrammyError, HttpError } from 'grammy';
 import { ZodError } from 'zod';
 import { findSession } from './auth.js';
+import { hasPermission, type Permission, type Role } from './rbac.js';
 import { authRoutes, SESSION_COOKIE } from './routes/auth.js';
 import { chatRoutes } from './routes/chats.js';
 import type { Deps } from './routes/common.js';
@@ -16,14 +17,17 @@ import { dashboardRoutes } from './routes/dashboard.js';
 import { groupRoutes } from './routes/groups.js';
 import { memberRoutes } from './routes/members.js';
 import { templateRoutes } from './routes/templates.js';
+import { userRoutes } from './routes/users.js';
 import { describeError } from './telegram.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
-    admin?: { id: number; username: string };
+    admin?: { id: number; username: string; role: Role };
   }
   interface FastifyContextConfig {
     public?: boolean;
+    authenticated?: boolean;
+    permission?: Permission;
   }
 }
 
@@ -87,12 +91,21 @@ export async function buildApp(deps: Deps, handleUpdate: (u: Update) => Promise<
         if (!['GET', 'HEAD'].includes(req.method) && req.headers['x-requested-with'] !== 'admin') {
           return reply.status(403).send({ error: 'Request blocked' });
         }
-        if (req.routeOptions.config.public) return;
+        const cfg = req.routeOptions.config;
+        if (cfg.public) return;
         const token = req.cookies[SESSION_COOKIE];
         req.admin = token ? await findSession(db, token) : undefined;
         if (!req.admin) return reply.status(401).send({ error: 'Please sign in' });
+        if (cfg.permission) {
+          if (!hasPermission(req.admin.role, cfg.permission)) {
+            return reply.status(403).send({ error: 'You do not have permission to perform this action' });
+          }
+        } else if (!cfg.authenticated && req.admin.role !== 'super_admin') {
+          return reply.status(403).send({ error: 'Super Admin access is required for this action' });
+        }
       });
       authRoutes(api, deps);
+      userRoutes(api, deps);
       dashboardRoutes(api, deps);
       groupRoutes(api, deps);
       templateRoutes(api, deps);

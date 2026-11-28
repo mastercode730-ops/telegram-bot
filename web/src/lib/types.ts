@@ -1,12 +1,41 @@
 export type Reachability = 'reachable' | 'not_started' | 'blocked';
 
+export type Role = 'super_admin' | 'admin';
+
+export type Permission =
+  | 'templates:read'
+  | 'templates:write'
+  | 'templates:delete'
+  | 'chat:access'
+  | 'requests:approve'
+  | 'requests:decline'
+  | 'data:read'
+  | 'groups:manage'
+  | 'members:delete'
+  | 'users:manage'
+  | 'settings:manage';
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  role: Role;
+  permissions: Permission[];
+}
+
+export interface AdminAccount {
+  id: number;
+  username: string;
+  role: Role;
+  created_at: string;
+}
+
 export interface Status {
   connected: boolean;
   bot: { id: number; username: string; name: string } | null;
-  mode: 'polling' | 'webhook';
+  mode?: 'polling' | 'webhook';
   error: string | null;
-  database: string;
-  privacyText: string;
+  database?: string;
+  privacyText?: string;
 }
 
 export interface Group {

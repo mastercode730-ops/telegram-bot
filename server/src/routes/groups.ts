@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { GrammyError } from 'grammy';
 import { z } from 'zod';
+import { requirePermission } from '../rbac.js';
 import { markJoined, setBotMembership, upsertGroup } from '../store.js';
 import { ApiError, connectedBot, idParam, type Deps } from './common.js';
 
@@ -33,9 +34,9 @@ export function groupRoutes(app: FastifyInstance, { db, bot }: Deps) {
     return getGroup(chat.id);
   }
 
-  app.get('/groups', () => list());
+  app.get('/groups', { config: { permission: 'data:read' } }, () => list());
 
-  app.post('/groups', async (req) => {
+  app.post('/groups', { config: { permission: 'groups:manage' } }, async (req) => {
     const { chat } = z.object({ chat: z.string().trim().min(2).max(100) }).parse(req.body);
     if (!/^(-\d+|@\w+)$/.test(chat)) {
       throw new ApiError(400, 'Enter a chat ID such as -1001234567890, or a public @username');
@@ -43,7 +44,7 @@ export function groupRoutes(app: FastifyInstance, { db, bot }: Deps) {
     return sync(chat.startsWith('@') ? chat : Number(chat));
   });
 
-  app.patch('/groups/:id', async (req) => {
+  app.patch('/groups/:id', { config: { permission: 'groups:manage' } }, async (req) => {
     const { id } = idParam.parse(req.params);
     const body = z
       .object({
@@ -68,13 +69,13 @@ export function groupRoutes(app: FastifyInstance, { db, bot }: Deps) {
     return getGroup(id);
   });
 
-  app.post('/groups/:id/refresh', async (req) => {
+  app.post('/groups/:id/refresh', { config: { permission: 'groups:manage' } }, async (req) => {
     const { id } = idParam.parse(req.params);
     await getGroup(id);
     return sync(id);
   });
 
-  app.post('/groups/:id/invite-link', async (req) => {
+  app.post('/groups/:id/invite-link', { config: { permission: 'groups:manage' } }, async (req) => {
     const { id } = idParam.parse(req.params);
     await getGroup(id);
     const { api } = connectedBot(bot);
@@ -83,15 +84,16 @@ export function groupRoutes(app: FastifyInstance, { db, bot }: Deps) {
     return getGroup(id);
   });
 
-  app.delete('/groups/:id', async (req) => {
+  app.delete('/groups/:id', { config: { permission: 'groups:manage' } }, async (req) => {
     const { id } = idParam.parse(req.params);
     await db.query('DELETE FROM groups WHERE chat_id = $1', [id]);
     return { ok: true };
   });
 
   /** Manual approve or decline of a pending join request. */
-  app.post('/memberships/:id/:action', async (req) => {
+  app.post('/memberships/:id/:action', { config: { authenticated: true } }, async (req) => {
     const { id, action } = idParam.extend({ action: z.enum(['approve', 'decline']) }).parse(req.params);
+    requirePermission(req, action === 'approve' ? 'requests:approve' : 'requests:decline');
     const m = await db.one<{ chat_id: number; telegram_id: number; status: string }>(
       'SELECT chat_id, telegram_id, status FROM memberships WHERE id = $1',
       [id],

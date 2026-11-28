@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { useState, type FormEvent } from 'react';
 import { Button, Field } from '../components/ui';
 import { api } from '../lib/api';
+import type { AuthUser } from '../lib/types';
 
 const blobs = [
   'top-[-10%] left-[-5%] bg-blue-500/30',
@@ -10,8 +11,8 @@ const blobs = [
   'top-[40%] right-[25%] bg-cyan-400/20',
 ];
 
-export default function Login({ onLogin }: { onLogin: (u: { username: string }) => void }) {
-  const [username, setUsername] = useState('admin');
+export default function Login({ onLogin }: { onLogin: (u: AuthUser) => void }) {
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -68,7 +69,7 @@ export default function Login({ onLogin }: { onLogin: (u: { username: string }) 
             <p className="mt-1 text-sm text-muted">Sign in to manage your Telegram welcome bot</p>
           </div>
           <Field label="Username">
-            <input className="field" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required aria-label="Username" />
+            <input className="field" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Enter username" autoComplete="username" autoFocus required aria-label="Username" />
           </Field>
           <Field label="Password">
             <div className="relative">
@@ -79,7 +80,6 @@ export default function Login({ onLogin }: { onLogin: (u: { username: string }) 
                 onChange={(e) => setPassword(e.target.value)}
                 autoComplete="current-password"
                 aria-label="Password"
-                autoFocus
                 required
               />
               <button type="button" onClick={() => setShow(!show)} aria-label={show ? 'Hide password' : 'Show password'} className="absolute inset-y-0 right-0 px-3.5 text-muted hover:text-ink">

@@ -6,26 +6,35 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useToast } from '../components/toast';
 import { Avatar, Button, ConfirmButton, EmptyState, ErrorBox, Modal, PageHeader, Pagination, Skeleton, StatusBadge } from '../components/ui';
 import { api, query } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { dateTime, fullName, SOURCE_LABELS, timeAgo } from '../lib/format';
 import type { Group, Member, MemberDetail, Membership, Page } from '../lib/types';
 
 function Decision({ membership }: { membership: Membership }) {
   const toast = useToast();
   const client = useQueryClient();
+  const { can } = useAuth();
+  const canApprove = can('requests:approve');
+  const canDecline = can('requests:decline');
   const act = useMutation({
     mutationFn: (action: 'approve' | 'decline') => api(`/memberships/${membership.id}/${action}`, { method: 'POST' }),
     onSuccess: (_d, action) => toast.success(action === 'approve' ? 'Request approved' : 'Request declined'),
     onError: toast.error,
     onSettled: () => client.invalidateQueries(),
   });
+  if (!canApprove && !canDecline) return null;
   return (
     <div className="flex gap-2" onClick={(e) => e.stopPropagation()}>
-      <Button size="sm" icon={Check} loading={act.isPending && act.variables === 'approve'} disabled={act.isPending} onClick={() => act.mutate('approve')}>
-        Approve
-      </Button>
-      <Button size="sm" variant="secondary" icon={X} loading={act.isPending && act.variables === 'decline'} disabled={act.isPending} onClick={() => act.mutate('decline')}>
-        Decline
-      </Button>
+      {canApprove && (
+        <Button size="sm" icon={Check} loading={act.isPending && act.variables === 'approve'} disabled={act.isPending} onClick={() => act.mutate('approve')}>
+          Approve
+        </Button>
+      )}
+      {canDecline && (
+        <Button size="sm" variant="secondary" icon={X} loading={act.isPending && act.variables === 'decline'} disabled={act.isPending} onClick={() => act.mutate('decline')}>
+          Decline
+        </Button>
+      )}
     </div>
   );
 }
@@ -40,6 +49,8 @@ const Info = ({ label, children }: { label: string; children: ReactNode }) => (
 function MemberPanel({ id, onClose }: { id: number | null; onClose: () => void }) {
   const toast = useToast();
   const client = useQueryClient();
+  const { can } = useAuth();
+  const canDelete = can('members:delete');
   const { data: m, error } = useQuery({
     queryKey: ['member', id],
     queryFn: () => api<MemberDetail>(`/members/${id}`),
@@ -128,27 +139,29 @@ function MemberPanel({ id, onClose }: { id: number | null; onClose: () => void }
             </ul>
           </div>
 
-          <ConfirmButton
-            size="sm"
-            icon={Trash2}
-            className="text-rose-600"
-            title="Delete this person's data?"
-            message="This permanently deletes their profile, group history, chat messages and message logs from your database. It does not remove them from Telegram, and new activity will save them again."
-            confirmLabel="Delete data"
-            onConfirm={async () => {
-              try {
-                await api(`/members/${m.telegram_id}`, { method: 'DELETE' });
-                toast.success('Member data deleted');
-                onClose();
-                client.invalidateQueries({ queryKey: ['members'] });
-              } catch (err) {
-                toast.error(err);
-                throw err;
-              }
-            }}
-          >
-            Delete member data
-          </ConfirmButton>
+          {canDelete && (
+            <ConfirmButton
+              size="sm"
+              icon={Trash2}
+              className="text-rose-600"
+              title="Delete this person's data?"
+              message="This permanently deletes their profile, group history, chat messages and message logs from your database. It does not remove them from Telegram, and new activity will save them again."
+              confirmLabel="Delete data"
+              onConfirm={async () => {
+                try {
+                  await api(`/members/${m.telegram_id}`, { method: 'DELETE' });
+                  toast.success('Member data deleted');
+                  onClose();
+                  client.invalidateQueries({ queryKey: ['members'] });
+                } catch (err) {
+                  toast.error(err);
+                  throw err;
+                }
+              }}
+            >
+              Delete member data
+            </ConfirmButton>
+          )}
         </div>
       )}
     </Modal>
