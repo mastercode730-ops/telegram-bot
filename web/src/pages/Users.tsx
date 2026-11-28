@@ -1,44 +1,184 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Eye, EyeOff, KeyRound, Shield, ShieldCheck, Trash2, UserPlus, X } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { Check, Eye, EyeOff, KeyRound, Shield, ShieldCheck, SlidersHorizontal, Trash2, UserPlus, X } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useToast } from '../components/toast';
-import { Avatar, Badge, Button, ConfirmButton, ErrorBox, Field, Modal, PageHeader, Skeleton } from '../components/ui';
+import { Avatar, Badge, Button, ConfirmButton, cx, ErrorBox, Field, Modal, PageHeader, Skeleton } from '../components/ui';
 import { api } from '../lib/api';
 import { ROLE_LABELS, useAuth } from '../lib/auth';
 import { dateTime } from '../lib/format';
-import type { AdminAccount, Role } from '../lib/types';
+import type { AdminAccount, Group, Role, Template } from '../lib/types';
 
 const ADMIN_ALLOWED = [
-  'Add new templates and edit existing templates',
-  'Access Inbox and reply to reachable chats',
-  'View incoming join requests and approve them',
-  'View dashboard metrics, groups, members, and message logs',
+  'Add & manage their own groups up to their max groups limit',
+  'Add new templates and edit templates assigned to or created by them',
+  'View & reply to chats and approve requests for their groups only',
+  'View scoped dashboard metrics, members, and logs for their groups',
 ];
 
 const ADMIN_RESTRICTED = [
-  'Cannot delete templates or member data',
-  'Cannot decline join requests or change group settings',
-  'Cannot access Settings or system configuration',
-  'Cannot manage user accounts, roles, or permissions',
+  'Cannot view other admins’ groups, members, chats, logs, or templates',
+  'Cannot exceed the group limit set by Super Admin (default: 1)',
+  'Cannot remove groups, templates, or member data from the portal',
+  'Cannot decline requests, change settings, or manage users/roles',
 ];
 
-function CreateUserModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+function AssignmentPickers({
+  maxGroups,
+  onMaxGroupsChange,
+  groups,
+  templates,
+  selectedGroups,
+  onToggleGroup,
+  selectedTemplates,
+  onToggleTemplate,
+}: {
+  maxGroups: number;
+  onMaxGroupsChange: (n: number) => void;
+  groups: Group[];
+  templates: Template[];
+  selectedGroups: number[];
+  onToggleGroup: (id: number) => void;
+  selectedTemplates: number[];
+  onToggleTemplate: (id: number) => void;
+}) {
+  return (
+    <div className="space-y-4">
+      <Field
+        label="Max groups limit"
+        hint="Maximum number of groups this Admin can add or be assigned (default: 1)."
+      >
+        <input
+          className="field"
+          type="number"
+          min={0}
+          max={1000}
+          aria-label="Max groups limit"
+          value={maxGroups}
+          onChange={(e) => onMaxGroupsChange(Math.max(0, Math.min(1000, Number(e.target.value) || 0)))}
+          required
+        />
+      </Field>
+
+      <Field
+        label="Assigned groups"
+        counter={
+          <span className={cx('text-xs tabular-nums', selectedGroups.length > maxGroups ? 'text-rose-500' : 'text-muted')}>
+            {selectedGroups.length} / {maxGroups} selected
+          </span>
+        }
+        hint="This Admin will only see these groups (and any groups they connect within their limit) and their data."
+      >
+        {groups.length === 0 ? (
+          <p className="rounded-xl border border-line bg-subtle/50 px-3 py-2.5 text-xs text-muted">
+            No groups connected yet. You can assign groups later or let this Admin add up to {maxGroups} group{maxGroups === 1 ? '' : 's'}.
+          </p>
+        ) : (
+          <div className="max-h-36 space-y-1 overflow-y-auto rounded-xl border border-line p-2">
+            {groups.map((g) => {
+              const checked = selectedGroups.includes(g.chat_id);
+              const blocked = !checked && selectedGroups.length >= maxGroups;
+              return (
+                <label
+                  key={g.chat_id}
+                  className={cx(
+                    'flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm',
+                    blocked ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:bg-subtle',
+                  )}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={blocked}
+                    onChange={() => onToggleGroup(g.chat_id)}
+                    className="size-4 accent-blue-600"
+                  />
+                  <span className="min-w-0 flex-1 truncate">{g.title}</span>
+                  <span className="shrink-0 font-mono text-[11px] text-muted">{g.chat_id}</span>
+                </label>
+              );
+            })}
+          </div>
+        )}
+      </Field>
+
+      <Field
+        label="Assigned templates"
+        counter={<span className="text-xs text-muted">{selectedTemplates.length} selected</span>}
+        hint="Templates you share with this Admin. They can also create and edit their own templates."
+      >
+        {templates.length === 0 ? (
+          <p className="rounded-xl border border-line bg-subtle/50 px-3 py-2.5 text-xs text-muted">No templates created yet.</p>
+        ) : (
+          <div className="max-h-36 space-y-1 overflow-y-auto rounded-xl border border-line p-2">
+            {templates.map((t) => {
+              const checked = selectedTemplates.includes(t.id);
+              return (
+                <label key={t.id} className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm hover:bg-subtle">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => onToggleTemplate(t.id)}
+                    className="size-4 accent-blue-600"
+                  />
+                  <span className="min-w-0 flex-1 truncate">{t.name}</span>
+                  <Badge tone={t.is_active ? 'green' : 'gray'}>{t.is_active ? 'Active' : 'Off'}</Badge>
+                </label>
+              );
+            })}
+          </div>
+        )}
+      </Field>
+    </div>
+  );
+}
+
+function CreateUserModal({
+  open,
+  onClose,
+  groups,
+  templates,
+}: {
+  open: boolean;
+  onClose: () => void;
+  groups: Group[];
+  templates: Template[];
+}) {
   const toast = useToast();
   const client = useQueryClient();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<Role>('admin');
+  const [maxGroups, setMaxGroups] = useState(1);
+  const [groupIds, setGroupIds] = useState<number[]>([]);
+  const [templateIds, setTemplateIds] = useState<number[]>([]);
   const [show, setShow] = useState(false);
 
+  const toggle = (list: number[], id: number) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+
   const create = useMutation({
-    mutationFn: () => api<AdminAccount>('/users', { method: 'POST', body: { username: username.trim(), password, role } }),
+    mutationFn: () =>
+      api<AdminAccount>('/users', {
+        method: 'POST',
+        body: {
+          username: username.trim(),
+          password,
+          role,
+          maxGroups: role === 'admin' ? maxGroups : 1,
+          groupIds: role === 'admin' ? groupIds : [],
+          templateIds: role === 'admin' ? templateIds : [],
+        },
+      }),
     onSuccess: (created) => {
       toast.success(`Created ${ROLE_LABELS[created.role]} account “${created.username}”`);
       setUsername('');
       setPassword('');
       setRole('admin');
+      setMaxGroups(1);
+      setGroupIds([]);
+      setTemplateIds([]);
       setShow(false);
       client.invalidateQueries({ queryKey: ['users'] });
+      client.invalidateQueries({ queryKey: ['groups'] });
       onClose();
     },
     onError: toast.error,
@@ -86,18 +226,116 @@ function CreateUserModal({ open, onClose }: { open: boolean; onClose: () => void
             </button>
           </div>
         </Field>
-        <Field label="Role" hint={role === 'admin' ? 'Restricted to templates (add/edit), chat, viewing/approving requests, and viewing data.' : 'Full access to all settings, controls, and user management.'}>
+        <Field
+          label="Role"
+          hint={
+            role === 'admin'
+              ? 'Scoped only to their assigned/added groups and assigned/own templates.'
+              : 'Full access to all groups, templates, data, settings, and user management.'
+          }
+        >
           <select className="field" aria-label="Role" value={role} onChange={(e) => setRole(e.target.value as Role)}>
-            <option value="admin">Admin (restricted)</option>
+            <option value="admin">Admin (scoped & limited)</option>
             <option value="super_admin">Super Admin (full access)</option>
           </select>
         </Field>
+
+        {role === 'admin' && (
+          <AssignmentPickers
+            maxGroups={maxGroups}
+            onMaxGroupsChange={setMaxGroups}
+            groups={groups}
+            templates={templates}
+            selectedGroups={groupIds}
+            onToggleGroup={(id) => setGroupIds((prev) => toggle(prev, id))}
+            selectedTemplates={templateIds}
+            onToggleTemplate={(id) => setTemplateIds((prev) => toggle(prev, id))}
+          />
+        )}
+
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" icon={UserPlus} loading={create.isPending}>
+          <Button type="submit" icon={UserPlus} loading={create.isPending} disabled={role === 'admin' && groupIds.length > maxGroups}>
             Create user
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function AccessModal({
+  target,
+  onClose,
+  groups,
+  templates,
+}: {
+  target: AdminAccount | null;
+  onClose: () => void;
+  groups: Group[];
+  templates: Template[];
+}) {
+  const toast = useToast();
+  const client = useQueryClient();
+  const [maxGroups, setMaxGroups] = useState(1);
+  const [groupIds, setGroupIds] = useState<number[]>([]);
+  const [templateIds, setTemplateIds] = useState<number[]>([]);
+
+  useEffect(() => {
+    if (!target) return;
+    setMaxGroups(target.max_groups);
+    setGroupIds(target.group_ids ?? []);
+    setTemplateIds(target.template_ids ?? []);
+  }, [target]);
+
+  const toggle = (list: number[], id: number) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+
+  const save = useMutation({
+    mutationFn: () =>
+      api<AdminAccount>(`/users/${target!.id}`, {
+        method: 'PATCH',
+        body: { maxGroups, groupIds, templateIds },
+      }),
+    onSuccess: (updated) => {
+      toast.success(`Updated access & group limit for “${updated.username}”`);
+      client.invalidateQueries({ queryKey: ['users'] });
+      client.invalidateQueries({ queryKey: ['groups'] });
+      onClose();
+    },
+    onError: toast.error,
+  });
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    save.mutate();
+  };
+
+  return (
+    <Modal open={target !== null} onClose={onClose} title={target ? `Access & limits · ${target.username}` : 'Access & limits'}>
+      <form onSubmit={submit} className="space-y-4">
+        <AssignmentPickers
+          maxGroups={maxGroups}
+          onMaxGroupsChange={setMaxGroups}
+          groups={groups}
+          templates={templates}
+          selectedGroups={groupIds}
+          onToggleGroup={(id) => setGroupIds((prev) => toggle(prev, id))}
+          selectedTemplates={templateIds}
+          onToggleTemplate={(id) => setTemplateIds((prev) => toggle(prev, id))}
+        />
+        {groupIds.length > maxGroups && (
+          <p className="rounded-xl bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300">
+            Uncheck {groupIds.length - maxGroups} group{groupIds.length - maxGroups === 1 ? '' : 's'} or increase the max groups limit to at least {groupIds.length}.
+          </p>
+        )}
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" loading={save.isPending} disabled={groupIds.length > maxGroups}>
+            Save access
           </Button>
         </div>
       </form>
@@ -169,12 +407,14 @@ export default function Users() {
   const toast = useToast();
   const client = useQueryClient();
   const [creating, setCreating] = useState(false);
+  const [accessTarget, setAccessTarget] = useState<AdminAccount | null>(null);
   const [resetTarget, setResetTarget] = useState<AdminAccount | null>(null);
 
-  const users = useQuery({
-    queryKey: ['users'],
-    queryFn: () => api<AdminAccount[]>('/users'),
-  });
+  const users = useQuery({ queryKey: ['users'], queryFn: () => api<AdminAccount[]>('/users') });
+  const groups = useQuery({ queryKey: ['groups'], queryFn: () => api<Group[]>('/groups') });
+  const templates = useQuery({ queryKey: ['templates'], queryFn: () => api<Template[]>('/templates') });
+
+  const groupMap = new Map((groups.data ?? []).map((g) => [g.chat_id, g.title]));
 
   const changeRole = useMutation({
     mutationFn: ({ id, role }: { id: number; role: Role }) => api<AdminAccount>(`/users/${id}`, { method: 'PATCH', body: { role } }),
@@ -191,7 +431,7 @@ export default function Users() {
     <>
       <PageHeader
         title="Users & Roles"
-        subtitle="Manage Super Admin and restricted Admin accounts"
+        subtitle="Manage Super Admin and scoped Admin accounts, group limits, and template assignments"
         actions={
           <Button icon={UserPlus} onClick={() => setCreating(true)}>
             Add user
@@ -211,7 +451,7 @@ export default function Users() {
             </div>
           </div>
           <p className="text-sm text-muted">
-            Has unrestricted access to all templates, chats, request decisions (approve and decline), group settings, member data deletion, user/role management, and system settings.
+            Sees and controls everything across all groups, templates, chats, members, logs, settings, and user accounts. Portal removals hide items from the UI while keeping all records safely archived in the database.
           </p>
         </section>
 
@@ -222,7 +462,7 @@ export default function Users() {
             </span>
             <div>
               <h2 className="text-sm font-semibold">Admin</h2>
-              <p className="text-xs text-muted">Restricted day-to-day operations</p>
+              <p className="text-xs text-muted">Scoped to assigned/added groups & configurable group limit</p>
             </div>
           </div>
           <div className="grid gap-3 text-xs sm:grid-cols-2">
@@ -264,6 +504,9 @@ export default function Users() {
               const isSelf = account.id === currentUser.id;
               const isLastSuper = account.role === 'super_admin' && superAdminCount <= 1;
               const lockRole = isSelf || isLastSuper;
+              const assignedGroupNames = (account.group_ids ?? [])
+                .map((gid) => groupMap.get(gid) ?? String(gid))
+                .join(', ');
               return (
                 <li key={account.id} className="flex flex-wrap items-center gap-3 px-4 py-3.5">
                   <Avatar name={account.username} id={account.id} />
@@ -272,11 +515,32 @@ export default function Users() {
                       <span className="truncate text-sm font-semibold">{account.username}</span>
                       <Badge tone={account.role === 'super_admin' ? 'blue' : 'gray'}>{ROLE_LABELS[account.role]}</Badge>
                       {isSelf && <Badge tone="green">You</Badge>}
+                      {account.role === 'admin' && (
+                        <Badge tone={(account.group_ids?.length ?? 0) >= account.max_groups ? 'amber' : 'gray'}>
+                          Groups: {account.group_ids?.length ?? 0} / {account.max_groups}
+                        </Badge>
+                      )}
                     </div>
-                    <p className="mt-0.5 text-xs text-muted">Created {dateTime(account.created_at)}</p>
+                    <p className="mt-0.5 text-xs text-muted">
+                      Created {dateTime(account.created_at)}
+                      {account.role === 'admin' && (
+                        <>
+                          {' · '}
+                          {assignedGroupNames ? `Assigned: ${assignedGroupNames}` : 'No groups assigned yet'}
+                          {(account.template_ids?.length ?? 0) > 0 &&
+                            ` · ${account.template_ids.length} shared template${account.template_ids.length === 1 ? '' : 's'}`}
+                        </>
+                      )}
+                    </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    {account.role === 'admin' && (
+                      <Button variant="secondary" size="sm" icon={SlidersHorizontal} onClick={() => setAccessTarget(account)}>
+                        Access & limits
+                      </Button>
+                    )}
+
                     <select
                       className="field w-auto py-1.5 text-xs"
                       aria-label={`Role for ${account.username}`}
@@ -297,15 +561,16 @@ export default function Users() {
                       <ConfirmButton
                         size="sm"
                         icon={Trash2}
-                        aria-label={`Delete ${account.username}`}
-                        title={`Delete “${account.username}”?`}
-                        message={`This permanently removes the account “${account.username}” and signs them out immediately.`}
-                        confirmLabel="Delete user"
+                        aria-label={`Remove ${account.username}`}
+                        title={`Remove “${account.username}” from portal?`}
+                        message={`This removes “${account.username}” from the portal and signs them out immediately. Their account record remains archived safely in the database.`}
+                        confirmLabel="Remove user"
                         onConfirm={async () => {
                           try {
                             await api(`/users/${account.id}`, { method: 'DELETE' });
-                            toast.success(`Deleted account “${account.username}”`);
+                            toast.success(`Removed account “${account.username}” from portal`);
                             client.invalidateQueries({ queryKey: ['users'] });
+                            client.invalidateQueries({ queryKey: ['groups'] });
                           } catch (err) {
                             toast.error(err);
                             throw err;
@@ -321,7 +586,18 @@ export default function Users() {
         </section>
       )}
 
-      <CreateUserModal open={creating} onClose={() => setCreating(false)} />
+      <CreateUserModal
+        open={creating}
+        onClose={() => setCreating(false)}
+        groups={groups.data ?? []}
+        templates={templates.data ?? []}
+      />
+      <AccessModal
+        target={accessTarget}
+        onClose={() => setAccessTarget(null)}
+        groups={groups.data ?? []}
+        templates={templates.data ?? []}
+      />
       <ResetPasswordModal target={resetTarget} onClose={() => setResetTarget(null)} />
     </>
   );

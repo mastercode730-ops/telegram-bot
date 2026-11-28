@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import type { Db } from '../db.js';
 import { buildVars, render, TEXT_LIMIT } from '../format.js';
+import { canAccessMember, canAccessTemplate, isSuperAdmin, type AuthAdmin } from '../rbac.js';
 import { addLog } from '../store.js';
 import { describeError, sendTemplate, type TemplateRow } from '../telegram.js';
 import { ApiError, connectedBot, idParam, type Deps } from './common.js';
@@ -44,13 +44,6 @@ const templateInput = z
     if (t.startButtonEnabled && !t.startButtonText) fail('Write a label for the Start button');
   });
 
-/** Removes images that no template uses and that are old enough not to belong to an unsaved draft. */
-const pruneImages = (db: Db) =>
-  db.query(
-    `DELETE FROM images i WHERE i.created_at < now() - interval '1 day'
-     AND NOT EXISTS (SELECT 1 FROM templates t WHERE t.image_id = i.id)`,
-  );
-
 /** Detects the real file type from its first bytes instead of trusting the upload's label. */
 function imageType(data: Buffer) {
   if (data.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return 'image/jpeg';
@@ -59,19 +52,69 @@ function imageType(data: Buffer) {
 }
 
 export function templateRoutes(app: FastifyInstance, { db, bot }: Deps) {
-  const select = `SELECT t.*, (SELECT count(*) FROM groups g WHERE g.template_id = t.id) AS group_count,
-    (SELECT count(*) FROM message_logs l WHERE l.template_id = t.id AND l.status = 'sent') AS sent_count
-    FROM templates t`;
+  const selectFor = (admin: AuthAdmin) => {
+    if (isSuperAdmin(admin)) {
+      return `SELECT t.*, a.username AS created_by_username,
+        (SELECT count(*) FROM groups g WHERE g.template_id = t.id AND g.deleted_at IS NULL) AS group_count,
+        (SELECT count(*) FROM message_logs l JOIN members mb ON mb.telegram_id = l.telegram_id
+         WHERE l.template_id = t.id AND l.status = 'sent' AND l.deleted_at IS NULL AND mb.deleted_at IS NULL) AS sent_count
+        FROM templates t LEFT JOIN admins a ON a.id = t.created_by_admin_id`;
+    }
+    return `SELECT t.*, a.username AS created_by_username,
+      (SELECT count(*) FROM groups g JOIN admin_groups ag ON ag.chat_id = g.chat_id
+       WHERE g.template_id = t.id AND g.deleted_at IS NULL AND ag.admin_id = $1) AS group_count,
+      (SELECT count(*) FROM message_logs l
+       JOIN admin_groups ag ON ag.chat_id = l.chat_id
+       JOIN groups g ON g.chat_id = l.chat_id AND g.deleted_at IS NULL
+       JOIN members mb ON mb.telegram_id = l.telegram_id AND mb.deleted_at IS NULL
+       WHERE l.template_id = t.id AND l.status = 'sent' AND l.deleted_at IS NULL AND ag.admin_id = $1) AS sent_count
+      FROM templates t LEFT JOIN admins a ON a.id = t.created_by_admin_id`;
+  };
 
-  const getTemplate = async (id: number) => {
-    const row = await db.one<TemplateRow>(`${select} WHERE t.id = $1`, [id]);
-    if (!row) throw new ApiError(404, 'Template not found');
+  const visiblePredicate = (paramRef: string) => `(
+    t.created_by_admin_id = ${paramRef}
+    OR EXISTS (SELECT 1 FROM admin_templates at WHERE at.admin_id = ${paramRef} AND at.template_id = t.id)
+    OR EXISTS (
+      SELECT 1 FROM admin_groups ag JOIN groups g ON g.chat_id = ag.chat_id
+      WHERE ag.admin_id = ${paramRef} AND g.deleted_at IS NULL AND g.template_id = t.id
+    )
+  )`;
+
+  const getTemplate = async (admin: AuthAdmin, id: number) => {
+    const row = isSuperAdmin(admin)
+      ? await db.one<TemplateRow>(`${selectFor(admin)} WHERE t.id = $1 AND t.deleted_at IS NULL`, [id])
+      : await db.one<TemplateRow>(
+          `${selectFor(admin)} WHERE t.id = $2 AND t.deleted_at IS NULL AND ${visiblePredicate('$1')}`,
+          [admin.id, id],
+        );
+    if (!row) {
+      const exists = await db.one('SELECT 1 FROM templates WHERE id = $1 AND deleted_at IS NULL', [id]);
+      if (exists) throw new ApiError(403, 'You do not have access to this template');
+      throw new ApiError(404, 'Template not found');
+    }
     return row;
   };
 
-  async function values(body: unknown) {
+  async function canUseImage(admin: AuthAdmin, imageId: number) {
+    if (isSuperAdmin(admin)) {
+      return Boolean(await db.one('SELECT 1 FROM images WHERE id = $1 AND deleted_at IS NULL', [imageId]));
+    }
+    return Boolean(
+      await db.one(
+        `SELECT 1 FROM images i WHERE i.id = $1 AND i.deleted_at IS NULL AND (
+           i.created_by_admin_id = $2
+           OR EXISTS (
+             SELECT 1 FROM templates t WHERE t.image_id = i.id AND t.deleted_at IS NULL AND ${visiblePredicate('$2')}
+           )
+         )`,
+        [imageId, admin.id],
+      ),
+    );
+  }
+
+  async function values(admin: AuthAdmin, body: unknown) {
     const t = templateInput.parse(body);
-    if (t.imageId && !(await db.one('SELECT 1 FROM images WHERE id = $1', [t.imageId]))) {
+    if (t.imageId && !(await canUseImage(admin, t.imageId))) {
       throw new ApiError(400, 'The image is no longer available. Please upload it again.');
     }
     return [
@@ -86,43 +129,65 @@ export function templateRoutes(app: FastifyInstance, { db, bot }: Deps) {
     ];
   }
 
-  app.get('/templates', { config: { permission: 'templates:read' } }, () => db.query(`${select} ORDER BY t.updated_at DESC`));
+  app.get('/templates', { config: { permission: 'templates:read' } }, (req) => {
+    const admin = req.admin!;
+    if (isSuperAdmin(admin)) {
+      return db.query(`${selectFor(admin)} WHERE t.deleted_at IS NULL ORDER BY t.updated_at DESC`);
+    }
+    return db.query(
+      `${selectFor(admin)} WHERE t.deleted_at IS NULL AND ${visiblePredicate('$1')} ORDER BY t.updated_at DESC`,
+      [admin.id],
+    );
+  });
 
-  app.get('/templates/:id', { config: { permission: 'templates:read' } }, async (req) => getTemplate(idParam.parse(req.params).id));
+  app.get('/templates/:id', { config: { permission: 'templates:read' } }, async (req) =>
+    getTemplate(req.admin!, idParam.parse(req.params).id),
+  );
 
   app.post('/templates', { config: { permission: 'templates:write' } }, async (req) => {
     const row = await db.one<{ id: number }>(
-      `INSERT INTO templates (name, body, image_id, buttons, start_button_enabled, start_button_text, start_reply, is_active)
-       VALUES ($1, $2, $3, $4::text::jsonb, $5, $6, $7, $8) RETURNING id`,
-      await values(req.body),
+      `INSERT INTO templates (name, body, image_id, buttons, start_button_enabled, start_button_text, start_reply, is_active, created_by_admin_id)
+       VALUES ($1, $2, $3, $4::text::jsonb, $5, $6, $7, $8, $9) RETURNING id`,
+      [...(await values(req.admin!, req.body)), req.admin!.id],
     );
-    return getTemplate(row!.id);
+    return getTemplate(req.admin!, row!.id);
   });
 
   app.put('/templates/:id', { config: { permission: 'templates:write' } }, async (req) => {
     const { id } = idParam.parse(req.params);
-    await getTemplate(id);
+    await getTemplate(req.admin!, id);
     await db.query(
       `UPDATE templates SET name = $1, body = $2, image_id = $3, buttons = $4::text::jsonb, start_button_enabled = $5,
-         start_button_text = $6, start_reply = $7, is_active = $8, updated_at = now() WHERE id = $9`,
-      [...(await values(req.body)), id],
+         start_button_text = $6, start_reply = $7, is_active = $8, updated_at = now() WHERE id = $9 AND deleted_at IS NULL`,
+      [...(await values(req.admin!, req.body)), id],
     );
-    await pruneImages(db);
-    return getTemplate(id);
+    return getTemplate(req.admin!, id);
   });
 
+  /** Soft-deletes a template from the portal while keeping the template and its image safe in the database. */
   app.delete('/templates/:id', { config: { permission: 'templates:delete' } }, async (req) => {
-    await db.query('DELETE FROM templates WHERE id = $1', [idParam.parse(req.params).id]);
-    await pruneImages(db);
+    const { id } = idParam.parse(req.params);
+    await db.tx(async (q) => {
+      await q.query(
+        'UPDATE templates SET deleted_at = now(), deleted_by_admin_id = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL',
+        [id, req.admin!.id],
+      );
+      await q.query('UPDATE groups SET template_id = NULL, updated_at = now() WHERE template_id = $1 AND deleted_at IS NULL', [
+        id,
+      ]);
+    });
     return { ok: true };
   });
 
   app.post('/templates/:id/test', { config: { permission: 'templates:write' } }, async (req) => {
     const { id } = idParam.parse(req.params);
     const { telegramId } = z.object({ telegramId: z.number().int() }).parse(req.body);
-    const template = await getTemplate(id);
+    const template = await getTemplate(req.admin!, id);
+    if (!(await canAccessMember(db, req.admin!, telegramId))) {
+      throw new ApiError(403, 'You do not have access to this member');
+    }
     const member = await db.one(
-      `SELECT * FROM members WHERE telegram_id = $1 AND reachability = 'reachable'`,
+      `SELECT * FROM members WHERE telegram_id = $1 AND deleted_at IS NULL AND reachability = 'reachable'`,
       [telegramId],
     );
     if (!member) throw new ApiError(400, 'That person must press Start on the bot first');
@@ -143,17 +208,22 @@ export function templateRoutes(app: FastifyInstance, { db, bot }: Deps) {
     const data = await file.toBuffer(); // throws a 413 error when the file is too large
     const mime = imageType(data);
     if (!mime) throw new ApiError(400, 'Only JPG and PNG images are supported');
-    return db.one('INSERT INTO images (filename, mime, data) VALUES ($1, $2, $3) RETURNING id', [
+    return db.one('INSERT INTO images (filename, mime, data, created_by_admin_id) VALUES ($1, $2, $3, $4) RETURNING id', [
       mime === 'image/png' ? 'image.png' : 'image.jpg',
       mime,
       data,
+      req.admin!.id,
     ]);
   });
 
   app.get('/images/:id', { config: { permission: 'templates:read' } }, async (req, reply) => {
-    const row = await db.one<{ mime: string; data: Uint8Array }>('SELECT mime, data FROM images WHERE id = $1', [
-      idParam.parse(req.params).id,
-    ]);
+    const { id } = idParam.parse(req.params);
+    if (!(await canUseImage(req.admin!, id))) {
+      const exists = await db.one('SELECT 1 FROM images WHERE id = $1 AND deleted_at IS NULL', [id]);
+      if (exists) throw new ApiError(403, 'You do not have access to this image');
+      throw new ApiError(404, 'Image not found');
+    }
+    const row = await db.one<{ mime: string; data: Uint8Array }>('SELECT mime, data FROM images WHERE id = $1', [id]);
     if (!row) throw new ApiError(404, 'Image not found');
     reply.header('Cache-Control', 'private, max-age=86400').type(row.mime);
     return Buffer.from(row.data);

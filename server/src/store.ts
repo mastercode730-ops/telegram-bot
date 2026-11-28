@@ -21,6 +21,8 @@ export async function upsertMember(q: Queryable, u: TgUser, bio?: string) {
        language_code = COALESCE(EXCLUDED.language_code, members.language_code),
        is_premium = COALESCE(EXCLUDED.is_premium, members.is_premium),
        bio = COALESCE(EXCLUDED.bio, members.bio),
+       deleted_at = NULL,
+       deleted_by_admin_id = NULL,
        updated_at = now()`,
     [u.id, u.first_name, u.last_name ?? null, u.username ?? null, u.language_code ?? null, u.is_premium ?? null, bio ?? null],
   );
@@ -30,7 +32,12 @@ export async function upsertGroup(q: Queryable, chat: { id: number; title?: stri
   await q.query(
     `INSERT INTO groups (chat_id, title, type, username) VALUES ($1, $2, $3, $4)
      ON CONFLICT (chat_id) DO UPDATE SET
-       title = EXCLUDED.title, type = EXCLUDED.type, username = EXCLUDED.username, updated_at = now()`,
+       title = EXCLUDED.title,
+       type = EXCLUDED.type,
+       username = EXCLUDED.username,
+       deleted_at = NULL,
+       deleted_by_admin_id = NULL,
+       updated_at = now()`,
     [chat.id, chat.title ?? String(chat.id), chat.type, chat.username ?? null],
   );
 }
@@ -76,8 +83,8 @@ export async function addLog(
 
 export async function markJoined(q: Queryable, chatId: number, telegramId: number) {
   await q.query(
-    `UPDATE memberships SET status = 'joined', joined_at = COALESCE(joined_at, now()), left_at = NULL, updated_at = now()
-     WHERE chat_id = $1 AND telegram_id = $2 AND status <> 'joined'`,
+    `UPDATE memberships SET status = 'joined', joined_at = COALESCE(joined_at, now()), left_at = NULL, deleted_at = NULL, updated_at = now()
+     WHERE chat_id = $1 AND telegram_id = $2 AND (status <> 'joined' OR deleted_at IS NOT NULL)`,
     [chatId, telegramId],
   );
 }

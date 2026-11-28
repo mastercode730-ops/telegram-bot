@@ -61,7 +61,7 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
          ON CONFLICT (chat_id, telegram_id) DO UPDATE SET
            status = 'pending', source = 'join_request', requested_at = EXCLUDED.requested_at,
            joined_at = NULL, left_at = NULL, invite_link = EXCLUDED.invite_link,
-           invite_link_name = EXCLUDED.invite_link_name, updated_at = now()`,
+           invite_link_name = EXCLUDED.invite_link_name, deleted_at = NULL, updated_at = now()`,
         [req.chat.id, req.from.id, requestedAt, req.invite_link?.invite_link ?? null, req.invite_link?.name ?? null],
       );
       // A newer request replaces any unfinished one from the same person.
@@ -99,7 +99,7 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
         `INSERT INTO memberships (chat_id, telegram_id, status, source, joined_at, invite_link, invite_link_name)
          VALUES ($1, $2, 'joined', $3, $4, $5, $6)
          ON CONFLICT (chat_id, telegram_id) DO UPDATE SET
-           status = 'joined', left_at = NULL, updated_at = now(),
+           status = 'joined', left_at = NULL, deleted_at = NULL, updated_at = now(),
            joined_at = CASE WHEN $7::boolean THEN COALESCE(memberships.joined_at, EXCLUDED.joined_at)
                             ELSE EXCLUDED.joined_at END,
            invite_link = COALESCE(memberships.invite_link, EXCLUDED.invite_link),
@@ -112,7 +112,7 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
       if (!was && status === 'left') return;
       await db.query(
         `INSERT INTO memberships (chat_id, telegram_id, status, source, left_at) VALUES ($1, $2, $3, 'direct', $4)
-         ON CONFLICT (chat_id, telegram_id) DO UPDATE SET status = $3, left_at = $4, updated_at = now()`,
+         ON CONFLICT (chat_id, telegram_id) DO UPDATE SET status = $3, left_at = $4, deleted_at = NULL, updated_at = now()`,
         [change.chat.id, user.id, status, when],
       );
     }
@@ -194,8 +194,10 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
     if (!id) return false;
     const row = await db.one<TemplateRow & { group_id: number | null; group_title: string | null }>(
       `SELECT t.*, l.chat_id AS group_id, g.title AS group_title FROM message_logs l
-       JOIN templates t ON t.id = l.template_id LEFT JOIN groups g ON g.chat_id = l.chat_id
+       JOIN templates t ON t.id = l.template_id AND t.deleted_at IS NULL
+       LEFT JOIN groups g ON g.chat_id = l.chat_id AND g.deleted_at IS NULL
        WHERE l.telegram_id = $1 AND l.template_id = $2 AND l.status = 'sent' AND l.kind IN ('welcome', 'test')
+         AND l.deleted_at IS NULL
        ORDER BY l.id DESC LIMIT 1`,
       [telegramId, id],
     );
@@ -244,7 +246,7 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
          ON CONFLICT (chat_id, telegram_id) DO NOTHING RETURNING id`,
         [msg.chat.id, user.id, joining.length ? 'direct' : 'activity', joining.length ? new Date(msg.date * 1000) : null],
       );
-      if (!inserted.length && joining.length) await markJoined(db, msg.chat.id, user.id);
+      if (!inserted.length) await markJoined(db, msg.chat.id, user.id);
     }
   }
 }

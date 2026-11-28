@@ -17,7 +17,19 @@ function problem(g: Group) {
   return null;
 }
 
-function GroupCard({ group, templates, index, canManage }: { group: Group; templates: Template[]; index: number; canManage: boolean }) {
+function GroupCard({
+  group,
+  templates,
+  index,
+  canManage,
+  canDelete,
+}: {
+  group: Group;
+  templates: Template[];
+  index: number;
+  canManage: boolean;
+  canDelete: boolean;
+}) {
   const toast = useToast();
   const client = useQueryClient();
   const refresh = () => client.invalidateQueries({ queryKey: ['groups'] });
@@ -67,6 +79,17 @@ function GroupCard({ group, templates, index, canManage }: { group: Group; templ
       </div>
 
       {issue && <p className="rounded-xl bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200">{issue}</p>}
+
+      {group.assigned_admins && group.assigned_admins.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="text-muted">Assigned admin{group.assigned_admins.length === 1 ? '' : 's'}:</span>
+          {group.assigned_admins.map((a) => (
+            <Badge key={a.id} tone="blue">
+              {a.username}
+            </Badge>
+          ))}
+        </div>
+      )}
 
       <div className="flex gap-6 text-sm">
         <Link to={`/members?groupId=${group.chat_id}&status=joined`} className="hover:text-accent">
@@ -147,25 +170,27 @@ function GroupCard({ group, templates, index, canManage }: { group: Group; templ
           <Button variant="secondary" size="sm" icon={RefreshCw} loading={action.isPending && action.variables === 'refresh'} onClick={() => action.mutate('refresh')}>
             Refresh
           </Button>
-          <ConfirmButton
-            size="sm"
-            className="ml-auto"
-            icon={Trash2}
-            aria-label="Remove group"
-            title="Remove this group?"
-            message={`This deletes the saved join history for “${group.title}” from the portal. Member profiles stay, and nothing changes in Telegram. The group reappears if the bot receives new activity from it.`}
-            confirmLabel="Remove group"
-            onConfirm={async () => {
-              try {
-                await api(base, { method: 'DELETE' });
-                toast.success('Group removed');
-                refresh();
-              } catch (err) {
-                toast.error(err);
-                throw err;
-              }
-            }}
-          />
+          {canDelete && (
+            <ConfirmButton
+              size="sm"
+              className="ml-auto"
+              icon={Trash2}
+              aria-label="Remove group"
+              title="Remove this group from the portal?"
+              message={`This removes “${group.title}” and its join history from the portal view. All records stay safely archived in the database, and nothing changes in Telegram.`}
+              confirmLabel="Remove group"
+              onConfirm={async () => {
+                try {
+                  await api(base, { method: 'DELETE' });
+                  toast.success('Group removed from portal');
+                  refresh();
+                } catch (err) {
+                  toast.error(err);
+                  throw err;
+                }
+              }}
+            />
+          )}
         </div>
       )}
     </motion.article>
@@ -176,12 +201,15 @@ export default function Groups() {
   const toast = useToast();
   const client = useQueryClient();
   const status = useStatus();
-  const { can } = useAuth();
+  const { user, isSuperAdmin, can } = useAuth();
   const canManage = can('groups:manage');
+  const canDelete = can('groups:delete');
   const groups = useQuery({ queryKey: ['groups'], queryFn: () => api<Group[]>('/groups'), refetchInterval: 8000 });
   const templates = useQuery({ queryKey: ['templates'], queryFn: () => api<Template[]>('/templates'), enabled: canManage });
   const [adding, setAdding] = useState(false);
   const [chat, setChat] = useState('');
+  const usedGroups = groups.data?.length ?? 0;
+  const atLimit = !isSuperAdmin && usedGroups >= user.maxGroups;
   const add = useMutation({
     mutationFn: () => api<Group>('/groups', { method: 'POST', body: { chat: chat.trim() } }),
     onSuccess: (g) => {
@@ -202,12 +230,24 @@ export default function Groups() {
     <>
       <PageHeader
         title="Groups"
-        subtitle={canManage ? 'Choose what happens when someone asks to join' : 'View connected groups and their current settings'}
+        subtitle={isSuperAdmin ? 'Choose what happens when someone asks to join' : 'Manage your assigned groups and welcome settings'}
         actions={
           canManage && (
-            <Button icon={Plus} onClick={() => setAdding(true)}>
-              Add group
-            </Button>
+            <>
+              {!isSuperAdmin && (
+                <Badge tone={atLimit ? 'amber' : 'blue'}>
+                  Groups: {usedGroups} / {user.maxGroups}
+                </Badge>
+              )}
+              <Button
+                icon={Plus}
+                disabled={atLimit}
+                title={atLimit ? `Group limit reached (${user.maxGroups}). Ask a Super Admin to increase your limit.` : undefined}
+                onClick={() => setAdding(true)}
+              >
+                Add group
+              </Button>
+            </>
           )
         }
       />
@@ -217,7 +257,8 @@ export default function Groups() {
           <summary className="cursor-pointer font-medium">How to connect a group</summary>
           <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-muted">
             <li>In Telegram, add {bot ? <b className="text-ink">@{bot}</b> : 'your bot'} to the group and make it an admin.</li>
-            <li>Give it the <b className="text-ink">Invite users via link</b> permission. The group then appears here automatically.</li>
+            <li>Give it the <b className="text-ink">Invite users via link</b> permission.</li>
+            <li>Use <b className="text-ink">Add group</b> with the group&apos;s chat ID or @username, or ask a Super Admin to assign it to your account.</li>
             <li>Turn on <b className="text-ink">Approve new members</b> in the group settings, or share a join link created here.</li>
             <li>Pick a welcome template and turn on the options you want.</li>
           </ol>
@@ -236,9 +277,13 @@ export default function Groups() {
         <EmptyState
           icon={UsersRound}
           title="No groups yet"
-          text={canManage ? 'Make your bot an admin of a group and it will show up here. You can also add it with its chat ID or @username.' : 'No groups are connected yet. A Super Admin can connect groups here.'}
+          text={
+            atLimit
+              ? 'Your group limit is currently 0. Ask a Super Admin to increase your limit or assign a group to your account.'
+              : 'Add your bot as an admin of a group, then connect it here with its chat ID or @username.'
+          }
           action={
-            canManage && (
+            canManage && !atLimit && (
               <Button icon={Plus} onClick={() => setAdding(true)}>
                 Add group
               </Button>
@@ -247,7 +292,9 @@ export default function Groups() {
         />
       )}
       <div className="grid gap-4 md:grid-cols-2">
-        {groups.data?.map((g, i) => <GroupCard key={g.chat_id} group={g} templates={templates.data ?? []} index={i} canManage={canManage} />)}
+        {groups.data?.map((g, i) => (
+          <GroupCard key={g.chat_id} group={g} templates={templates.data ?? []} index={i} canManage={canManage} canDelete={canDelete} />
+        ))}
       </div>
 
       {canManage && (

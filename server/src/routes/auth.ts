@@ -8,15 +8,16 @@ import {
   SESSION_DAYS,
   verifyPassword,
 } from '../auth.js';
-import { permissionsForRole, type Role } from '../rbac.js';
+import { permissionsForRole, type AuthAdmin, type Role } from '../rbac.js';
 import { ApiError, type Deps } from './common.js';
 
 export const SESSION_COOKIE = 'session';
 
-const authResponse = (user: { id: number; username: string; role: Role }) => ({
+const authResponse = (user: AuthAdmin) => ({
   id: user.id,
   username: user.username,
   role: user.role,
+  maxGroups: user.max_groups,
   permissions: permissionsForRole(user.role),
 });
 
@@ -28,8 +29,8 @@ export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
       const { username, password } = z
         .object({ username: z.string().max(100), password: z.string().max(200) })
         .parse(req.body);
-      const admin = await db.one<{ id: number; username: string; password_hash: string; role: Role }>(
-        'SELECT id, username, password_hash, role FROM admins WHERE username = $1',
+      const admin = await db.one<{ id: number; username: string; password_hash: string; role: Role; max_groups: number }>(
+        'SELECT id, username, password_hash, role, max_groups FROM admins WHERE username = $1 AND deleted_at IS NULL',
         [username],
       );
       // Hash even for unknown users so response time does not reveal which usernames exist.
@@ -60,20 +61,22 @@ export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
     '/auth/password',
     { config: { permission: 'settings:manage', rateLimit: { max: 5, timeWindow: '1 minute' } } },
     async (req) => {
-    const { currentPassword, newPassword } = z
-      .object({
-        currentPassword: z.string().max(200),
-        newPassword: z.string().min(8, 'The new password needs at least 8 characters').max(200),
-      })
-      .parse(req.body);
-    const row = await db.one<{ password_hash: string }>('SELECT password_hash FROM admins WHERE id = $1', [
-      req.admin!.id,
-    ]);
-    if (!row || !(await verifyPassword(currentPassword, row.password_hash))) {
-      throw new ApiError(400, 'The current password is wrong');
-    }
-    await db.query('UPDATE admins SET password_hash = $2 WHERE id = $1', [req.admin!.id, await hashPassword(newPassword)]);
-    await deleteOtherSessions(db, req.admin!.id, req.cookies[SESSION_COOKIE]!);
-    return { ok: true };
-  });
+      const { currentPassword, newPassword } = z
+        .object({
+          currentPassword: z.string().max(200),
+          newPassword: z.string().min(8, 'The new password needs at least 8 characters').max(200),
+        })
+        .parse(req.body);
+      const row = await db.one<{ password_hash: string }>(
+        'SELECT password_hash FROM admins WHERE id = $1 AND deleted_at IS NULL',
+        [req.admin!.id],
+      );
+      if (!row || !(await verifyPassword(currentPassword, row.password_hash))) {
+        throw new ApiError(400, 'The current password is wrong');
+      }
+      await db.query('UPDATE admins SET password_hash = $2 WHERE id = $1', [req.admin!.id, await hashPassword(newPassword)]);
+      await deleteOtherSessions(db, req.admin!.id, req.cookies[SESSION_COOKIE]!);
+      return { ok: true };
+    },
+  );
 }

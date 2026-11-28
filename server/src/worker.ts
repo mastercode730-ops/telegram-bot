@@ -87,7 +87,7 @@ export function createWorker(db: Db, bot: BotContext) {
     const job = await db.one<Job>(`SELECT * FROM join_jobs WHERE id = $1 AND state = 'queued'`, [id]);
     if (!job) return;
     const group = await db.one<JobGroup>(
-      'SELECT title, auto_send, auto_approve, template_id FROM groups WHERE chat_id = $1',
+      'SELECT title, auto_send, auto_approve, template_id FROM groups WHERE chat_id = $1 AND deleted_at IS NULL',
       [job.chat_id],
     );
     if (!group) return;
@@ -119,7 +119,7 @@ export function createWorker(db: Db, bot: BotContext) {
   /** Returns false when the send was rescheduled. */
   async function sendWelcome(job: Job, group: JobGroup) {
     const template = group.template_id
-      ? await db.one<TemplateRow>('SELECT * FROM templates WHERE id = $1', [group.template_id])
+      ? await db.one<TemplateRow>('SELECT * FROM templates WHERE id = $1 AND deleted_at IS NULL', [group.template_id])
       : undefined;
     const log = async (status: 'sent' | 'failed' | 'skipped', detail?: string) => {
       await addLog(db, { telegramId: job.telegram_id, chatId: job.chat_id, template, kind: 'welcome', status, detail });

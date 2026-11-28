@@ -53,6 +53,7 @@ export default function Templates() {
                 <p className="mt-2 line-clamp-3 flex-1 text-sm break-words whitespace-pre-line text-muted">{formatMessage(t.body)}</p>
                 <p className="mt-4 border-t border-line pt-3 text-xs text-muted">
                   {t.group_count} {t.group_count === 1 ? 'group' : 'groups'} · {t.sent_count} sent · edited {timeAgo(t.updated_at)}
+                  {t.created_by_username ? ` · by ${t.created_by_username}` : ''}
                 </p>
               </div>
             </Link>

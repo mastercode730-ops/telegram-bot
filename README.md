@@ -111,12 +111,17 @@ web/src/
 
 ## Roles & permissions (RBAC)
 
-- **Super Admin**: Full access to everything, including system settings, bot/group configuration, template and member data deletion, declining join requests, and managing portal user accounts (**Users & Roles**). The initial account created from `.env` (and any existing account upgraded from an earlier version) is automatically a **Super Admin**.
-- **Admin**: Restricted role created by a Super Admin with access only to:
-  1. **Template Management**: Add new templates and edit/update existing templates (cannot delete templates).
-  2. **Chat (Inbox)**: View private chats and send replies.
-  3. **Request Management**: View incoming join requests and approve them (cannot decline requests).
-  4. **Data Access**: Read-only access to dashboard metrics, groups, members, CSV export, and message logs.
+- **Super Admin**: Full access to everything, including system settings, bot/group configuration, portal removals, declining join requests, assigning groups/templates, setting per-admin group limits, and managing portal user accounts (**Users & Roles**). The initial account created from `.env` (and any existing account upgraded from an earlier version) is automatically a **Super Admin**.
+- **Admin**: Scoped role created by a Super Admin with a configurable **max groups limit** (defaults to `1`, editable by Super Admin) and access strictly limited to their assigned/added groups:
+  1. **Groups (up to limit)**: Can add/connect and manage only their own assigned groups up to their `max_groups` limit (cannot remove groups).
+  2. **Template Management**: Can add new templates and edit templates assigned to them or created by them (cannot delete templates or view other admins' templates).
+  3. **Chat (Inbox)**: Can view private chats and send replies only for members of their groups.
+  4. **Request Management**: Can view incoming join requests and approve them for their groups (cannot decline requests).
+  5. **Data Access**: Scoped dashboard metrics, groups, members, CSV export, and message logs for their groups only.
+
+## Soft deletion (DB preservation)
+
+All portal removal/delete actions (removing templates, groups, members, or portal user accounts) perform **soft deletes** (`deleted_at` + `deleted_by_admin_id`): items disappear from the portal while every record stays safely preserved in PostgreSQL.
 
 ## Known limits
 

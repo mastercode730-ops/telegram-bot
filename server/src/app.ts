@@ -9,7 +9,7 @@ import type { Update } from 'grammy/types';
 import { GrammyError, HttpError } from 'grammy';
 import { ZodError } from 'zod';
 import { findSession } from './auth.js';
-import { hasPermission, type Permission, type Role } from './rbac.js';
+import { hasPermission, type AuthAdmin, type Permission } from './rbac.js';
 import { authRoutes, SESSION_COOKIE } from './routes/auth.js';
 import { chatRoutes } from './routes/chats.js';
 import type { Deps } from './routes/common.js';
@@ -22,7 +22,7 @@ import { describeError } from './telegram.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
-    admin?: { id: number; username: string; role: Role };
+    admin?: AuthAdmin;
   }
   interface FastifyContextConfig {
     public?: boolean;

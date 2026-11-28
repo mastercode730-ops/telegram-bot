@@ -2,9 +2,12 @@
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS admins (
   id serial PRIMARY KEY,
-  username text NOT NULL UNIQUE,
+  username text NOT NULL,
   password_hash text NOT NULL,
   role text NOT NULL DEFAULT 'admin',
+  max_groups integer NOT NULL DEFAULT 1,
+  deleted_at timestamptz,
+  deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -21,6 +24,25 @@ BEGIN
   END IF;
 END $$;
 
+-- Per-admin group limit (defaults to 1) & soft-delete support on admins.
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS max_groups integer;
+UPDATE admins SET max_groups = 1 WHERE max_groups IS NULL;
+ALTER TABLE admins ALTER COLUMN max_groups SET DEFAULT 1;
+ALTER TABLE admins ALTER COLUMN max_groups SET NOT NULL;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'admins_max_groups_check') THEN
+    ALTER TABLE admins ADD CONSTRAINT admins_max_groups_check CHECK (max_groups >= 0);
+  END IF;
+END $$;
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
+
+-- Replace full UNIQUE(username) with a partial unique index on active accounts so soft-deleted
+-- admin records remain preserved in the database without blocking future usernames.
+ALTER TABLE admins DROP CONSTRAINT IF EXISTS admins_username_key;
+CREATE UNIQUE INDEX IF NOT EXISTS admins_username_active_idx ON admins (lower(username)) WHERE deleted_at IS NULL;
+
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash text PRIMARY KEY,
   admin_id integer NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
@@ -34,8 +56,12 @@ CREATE TABLE IF NOT EXISTS images (
   data bytea NOT NULL,
   telegram_file_id text,
   file_id_bot bigint,
+  created_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
+  deleted_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE images ADD COLUMN IF NOT EXISTS created_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
+ALTER TABLE images ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 
 CREATE TABLE IF NOT EXISTS templates (
   id serial PRIMARY KEY,
@@ -47,9 +73,15 @@ CREATE TABLE IF NOT EXISTS templates (
   start_button_text text NOT NULL DEFAULT '',
   start_reply text NOT NULL DEFAULT '',
   is_active boolean NOT NULL DEFAULT true,
+  created_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
+  deleted_at timestamptz,
+  deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE templates ADD COLUMN IF NOT EXISTS created_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
+ALTER TABLE templates ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE templates ADD COLUMN IF NOT EXISTS deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
 
 CREATE TABLE IF NOT EXISTS groups (
   chat_id bigint PRIMARY KEY,
@@ -62,8 +94,28 @@ CREATE TABLE IF NOT EXISTS groups (
   auto_send boolean NOT NULL DEFAULT true,
   auto_approve boolean NOT NULL DEFAULT false,
   invite_link text,
+  created_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
+  deleted_at timestamptz,
+  deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE groups ADD COLUMN IF NOT EXISTS created_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
+ALTER TABLE groups ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE groups ADD COLUMN IF NOT EXISTS deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
+
+CREATE TABLE IF NOT EXISTS admin_groups (
+  admin_id integer NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+  chat_id bigint NOT NULL REFERENCES groups(chat_id) ON UPDATE CASCADE ON DELETE CASCADE,
+  assigned_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (admin_id, chat_id)
+);
+
+CREATE TABLE IF NOT EXISTS admin_templates (
+  admin_id integer NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+  template_id integer NOT NULL REFERENCES templates(id) ON DELETE CASCADE,
+  assigned_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (admin_id, template_id)
 );
 
 CREATE TABLE IF NOT EXISTS members (
@@ -77,9 +129,13 @@ CREATE TABLE IF NOT EXISTS members (
   phone text,
   reachability text NOT NULL DEFAULT 'not_started',
   started_at timestamptz,
+  deleted_at timestamptz,
+  deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
   first_seen_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE members ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
 
 CREATE TABLE IF NOT EXISTS memberships (
   id serial PRIMARY KEY,
@@ -92,10 +148,12 @@ CREATE TABLE IF NOT EXISTS memberships (
   left_at timestamptz,
   invite_link text,
   invite_link_name text,
+  deleted_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (chat_id, telegram_id)
 );
+ALTER TABLE memberships ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 
 CREATE TABLE IF NOT EXISTS join_jobs (
   id serial PRIMARY KEY,
@@ -122,8 +180,10 @@ CREATE TABLE IF NOT EXISTS message_logs (
   kind text NOT NULL,
   status text NOT NULL,
   detail text,
+  deleted_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE message_logs ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 
 CREATE TABLE IF NOT EXISTS telegram_updates (
   update_id bigint PRIMARY KEY,
@@ -150,13 +210,17 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   original_text text,
   edited_at timestamptz,
   read_at timestamptz,
+  deleted_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (telegram_id, tg_message_id)
 );
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 
 CREATE INDEX IF NOT EXISTS chat_member_idx ON chat_messages (telegram_id, id DESC);
-CREATE INDEX IF NOT EXISTS chat_unread_idx ON chat_messages (telegram_id) WHERE direction = 'in' AND read_at IS NULL;
+CREATE INDEX IF NOT EXISTS chat_unread_idx ON chat_messages (telegram_id) WHERE direction = 'in' AND read_at IS NULL AND deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS memberships_member_idx ON memberships (telegram_id);
 CREATE INDEX IF NOT EXISTS join_jobs_queue_idx ON join_jobs (state, next_run_at);
 CREATE INDEX IF NOT EXISTS logs_created_idx ON message_logs (created_at DESC);
+CREATE INDEX IF NOT EXISTS admin_groups_chat_idx ON admin_groups (chat_id);
+CREATE INDEX IF NOT EXISTS admin_templates_template_idx ON admin_templates (template_id);
 `;

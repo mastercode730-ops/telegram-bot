@@ -144,13 +144,13 @@ function MemberPanel({ id, onClose }: { id: number | null; onClose: () => void }
               size="sm"
               icon={Trash2}
               className="text-rose-600"
-              title="Delete this person's data?"
-              message="This permanently deletes their profile, group history, chat messages and message logs from your database. It does not remove them from Telegram, and new activity will save them again."
-              confirmLabel="Delete data"
+              title="Remove this person from the portal?"
+              message="This hides their profile, group history, chat messages, and message logs from the portal view. All records stay safely archived in the database, and nothing changes in Telegram."
+              confirmLabel="Remove from portal"
               onConfirm={async () => {
                 try {
                   await api(`/members/${m.telegram_id}`, { method: 'DELETE' });
-                  toast.success('Member data deleted');
+                  toast.success('Member removed from portal');
                   onClose();
                   client.invalidateQueries({ queryKey: ['members'] });
                 } catch (err) {

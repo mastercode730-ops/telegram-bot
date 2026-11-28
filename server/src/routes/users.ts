@@ -9,7 +9,10 @@ interface AdminUserRow {
   id: number;
   username: string;
   role: Role;
+  max_groups: number;
   created_at: Date;
+  group_ids: number[];
+  template_ids: number[];
 }
 
 const usernameSchema = z
@@ -25,12 +28,34 @@ const passwordSchema = z
   .max(200, 'Password must be 200 characters or fewer');
 
 const roleSchema = z.enum(ROLES);
+const maxGroupsSchema = z.coerce.number().int().min(0, 'Group limit cannot be negative').max(1000, 'Group limit is too large');
+const idListSchema = z.array(z.coerce.number().int()).max(1000);
+
+const SELECT_USERS = `
+  SELECT a.id, a.username, a.role, a.max_groups, a.created_at,
+    COALESCE((
+      SELECT json_agg(ag.chat_id ORDER BY ag.assigned_at ASC)
+      FROM admin_groups ag JOIN groups g ON g.chat_id = ag.chat_id
+      WHERE ag.admin_id = a.id AND g.deleted_at IS NULL
+    ), '[]') AS group_ids,
+    COALESCE((
+      SELECT json_agg(at.template_id ORDER BY at.assigned_at ASC)
+      FROM admin_templates at JOIN templates t ON t.id = at.template_id
+      WHERE at.admin_id = a.id AND t.deleted_at IS NULL
+    ), '[]') AS template_ids
+  FROM admins a
+  WHERE a.deleted_at IS NULL
+`;
+
+const uniq = (ids: number[]) => [...new Set(ids)];
 
 export function userRoutes(app: FastifyInstance, { db }: Deps) {
+  const getUser = (id: number) =>
+    db.one<AdminUserRow>(`${SELECT_USERS} AND a.id = $1`, [id]);
+
   app.get('/users', { config: { permission: 'users:manage' } }, () =>
     db.query<AdminUserRow>(
-      `SELECT id, username, role, created_at FROM admins
-       ORDER BY CASE WHEN role = 'super_admin' THEN 0 ELSE 1 END, created_at ASC, id ASC`,
+      `${SELECT_USERS} ORDER BY CASE WHEN a.role = 'super_admin' THEN 0 ELSE 1 END, a.created_at ASC, a.id ASC`,
     ),
   );
 
@@ -40,20 +65,57 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         username: usernameSchema,
         password: passwordSchema,
         role: roleSchema.default('admin'),
+        maxGroups: maxGroupsSchema.default(1),
+        groupIds: idListSchema.default([]),
+        templateIds: idListSchema.default([]),
       })
       .parse(req.body);
 
-    const existing = await db.one('SELECT 1 FROM admins WHERE lower(username) = lower($1)', [body.username]);
+    const groupIds = uniq(body.groupIds);
+    const templateIds = uniq(body.templateIds);
+
+    if (body.role === 'admin' && groupIds.length > body.maxGroups) {
+      throw new ApiError(400, `Cannot assign ${groupIds.length} groups when the max groups limit is ${body.maxGroups}`);
+    }
+
+    const existing = await db.one('SELECT 1 FROM admins WHERE lower(username) = lower($1) AND deleted_at IS NULL', [
+      body.username,
+    ]);
     if (existing) throw new ApiError(409, 'That username is already in use');
 
     const passwordHash = await hashPassword(body.password);
+
     try {
-      const created = await db.one<AdminUserRow>(
-        `INSERT INTO admins (username, password_hash, role) VALUES ($1, $2, $3)
-         RETURNING id, username, role, created_at`,
-        [body.username, passwordHash, body.role],
-      );
-      return created;
+      const createdId = await db.tx(async (q) => {
+        for (const chatId of groupIds) {
+          const [g] = await q.query('SELECT 1 FROM groups WHERE chat_id = $1 AND deleted_at IS NULL', [chatId]);
+          if (!g) throw new ApiError(400, `Group ${chatId} was not found`);
+        }
+        for (const tplId of templateIds) {
+          const [t] = await q.query('SELECT 1 FROM templates WHERE id = $1 AND deleted_at IS NULL', [tplId]);
+          if (!t) throw new ApiError(400, `Template ${tplId} was not found`);
+        }
+
+        const [created] = await q.query<{ id: number }>(
+          `INSERT INTO admins (username, password_hash, role, max_groups) VALUES ($1, $2, $3, $4) RETURNING id`,
+          [body.username, passwordHash, body.role, body.maxGroups],
+        );
+
+        for (const chatId of groupIds) {
+          await q.query('INSERT INTO admin_groups (admin_id, chat_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [
+            created.id,
+            chatId,
+          ]);
+        }
+        for (const tplId of templateIds) {
+          await q.query('INSERT INTO admin_templates (admin_id, template_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [
+            created.id,
+            tplId,
+          ]);
+        }
+        return created.id;
+      });
+      return getUser(createdId);
     } catch (err: any) {
       if (err?.code === '23505') throw new ApiError(409, 'That username is already in use');
       throw err;
@@ -66,16 +128,30 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
       .object({
         role: roleSchema.optional(),
         password: passwordSchema.optional(),
+        maxGroups: maxGroupsSchema.optional(),
+        groupIds: idListSchema.optional(),
+        templateIds: idListSchema.optional(),
       })
-      .refine((v) => v.role !== undefined || v.password !== undefined, {
-        message: 'Provide a role or password to update',
-      })
+      .refine(
+        (v) =>
+          v.role !== undefined ||
+          v.password !== undefined ||
+          v.maxGroups !== undefined ||
+          v.groupIds !== undefined ||
+          v.templateIds !== undefined,
+        { message: 'Provide at least one field to update' },
+      )
       .parse(req.body);
 
     const passwordHash = body.password ? await hashPassword(body.password) : null;
+    const groupIds = body.groupIds !== undefined ? uniq(body.groupIds) : undefined;
+    const templateIds = body.templateIds !== undefined ? uniq(body.templateIds) : undefined;
 
-    const updated = await db.tx(async (q) => {
-      const [target] = await q.query<AdminUserRow>('SELECT id, username, role, created_at FROM admins WHERE id = $1', [id]);
+    await db.tx(async (q) => {
+      const [target] = await q.query<{ id: number; role: Role; max_groups: number }>(
+        'SELECT id, role, max_groups FROM admins WHERE id = $1 AND deleted_at IS NULL',
+        [id],
+      );
       if (!target) throw new ApiError(404, 'User not found');
 
       if (body.role !== undefined && body.role !== target.role) {
@@ -83,22 +159,77 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
           throw new ApiError(400, 'You cannot change your own role');
         }
         if (target.role === 'super_admin' && body.role !== 'super_admin') {
-          const [count] = await q.query<{ n: number }>(`SELECT count(*)::int AS n FROM admins WHERE role = 'super_admin'`);
+          const [count] = await q.query<{ n: number }>(
+            `SELECT count(*)::int AS n FROM admins WHERE role = 'super_admin' AND deleted_at IS NULL`,
+          );
           if ((count?.n ?? 0) <= 1) {
             throw new ApiError(400, 'At least one Super Admin account must remain');
           }
         }
       }
 
-      const [row] = await q.query<AdminUserRow>(
+      const nextRole = body.role ?? target.role;
+      const nextMaxGroups = body.maxGroups ?? target.max_groups;
+
+      if (nextRole === 'admin') {
+        const effectiveCount =
+          groupIds !== undefined
+            ? groupIds.length
+            : (
+                await q.query<{ n: number }>(
+                  `SELECT count(*)::int AS n FROM admin_groups ag JOIN groups g ON g.chat_id = ag.chat_id
+                   WHERE ag.admin_id = $1 AND g.deleted_at IS NULL`,
+                  [id],
+                )
+              )[0]?.n ?? 0;
+
+        if (effectiveCount > nextMaxGroups) {
+          throw new ApiError(
+            400,
+            `This admin has ${effectiveCount} assigned group${effectiveCount === 1 ? '' : 's'}, which exceeds the max groups limit (${nextMaxGroups})`,
+          );
+        }
+      }
+
+      if (groupIds !== undefined) {
+        for (const chatId of groupIds) {
+          const [g] = await q.query('SELECT 1 FROM groups WHERE chat_id = $1 AND deleted_at IS NULL', [chatId]);
+          if (!g) throw new ApiError(400, `Group ${chatId} was not found`);
+        }
+      }
+
+      if (templateIds !== undefined) {
+        for (const tplId of templateIds) {
+          const [t] = await q.query('SELECT 1 FROM templates WHERE id = $1 AND deleted_at IS NULL', [tplId]);
+          if (!t) throw new ApiError(400, `Template ${tplId} was not found`);
+        }
+      }
+
+      await q.query(
         `UPDATE admins SET
            role = COALESCE($2, role),
-           password_hash = COALESCE($3, password_hash)
-         WHERE id = $1
-         RETURNING id, username, role, created_at`,
-        [id, body.role ?? null, passwordHash],
+           password_hash = COALESCE($3, password_hash),
+           max_groups = COALESCE($4, max_groups)
+         WHERE id = $1`,
+        [id, body.role ?? null, passwordHash, body.maxGroups ?? null],
       );
-      return row;
+
+      if (groupIds !== undefined) {
+        await q.query('DELETE FROM admin_groups WHERE admin_id = $1', [id]);
+        for (const chatId of groupIds) {
+          await q.query('INSERT INTO admin_groups (admin_id, chat_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [id, chatId]);
+        }
+      }
+
+      if (templateIds !== undefined) {
+        await q.query('DELETE FROM admin_templates WHERE admin_id = $1', [id]);
+        for (const tplId of templateIds) {
+          await q.query('INSERT INTO admin_templates (admin_id, template_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [
+            id,
+            tplId,
+          ]);
+        }
+      }
     });
 
     if (passwordHash) {
@@ -109,9 +240,10 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
       }
     }
 
-    return updated;
+    return getUser(id);
   });
 
+  /** Soft-deletes a portal user so all records remain preserved in the database. */
   app.delete('/users/:id', { config: { permission: 'users:manage' } }, async (req) => {
     const { id } = idParam.parse(req.params);
     if (id === req.admin!.id) {
@@ -119,17 +251,23 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
     }
 
     await db.tx(async (q) => {
-      const [target] = await q.query<AdminUserRow>('SELECT id, role FROM admins WHERE id = $1', [id]);
+      const [target] = await q.query<{ id: number; role: Role }>(
+        'SELECT id, role FROM admins WHERE id = $1 AND deleted_at IS NULL',
+        [id],
+      );
       if (!target) throw new ApiError(404, 'User not found');
       if (target.role === 'super_admin') {
-        const [count] = await q.query<{ n: number }>(`SELECT count(*)::int AS n FROM admins WHERE role = 'super_admin'`);
+        const [count] = await q.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM admins WHERE role = 'super_admin' AND deleted_at IS NULL`,
+        );
         if ((count?.n ?? 0) <= 1) {
           throw new ApiError(400, 'Cannot delete the last Super Admin account');
         }
       }
-      await q.query('DELETE FROM admins WHERE id = $1', [id]);
+      await q.query('UPDATE admins SET deleted_at = now(), deleted_by_admin_id = $2 WHERE id = $1', [id, req.admin!.id]);
     });
 
+    await deleteUserSessions(db, id);
     return { ok: true };
   });
 }

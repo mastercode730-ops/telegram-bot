@@ -29,7 +29,7 @@ export default function App() {
         if (err instanceof ApiError && err.status === 401) return null;
         throw err;
       }),
-    staleTime: Infinity,
+    staleTime: 30_000,
   });
 
   // Removes cached private data whenever the session ends.

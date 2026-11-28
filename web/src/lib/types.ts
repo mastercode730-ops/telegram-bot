@@ -11,6 +11,7 @@ export type Permission =
   | 'requests:decline'
   | 'data:read'
   | 'groups:manage'
+  | 'groups:delete'
   | 'members:delete'
   | 'users:manage'
   | 'settings:manage';
@@ -19,6 +20,7 @@ export interface AuthUser {
   id: number;
   username: string;
   role: Role;
+  maxGroups: number;
   permissions: Permission[];
 }
 
@@ -26,6 +28,9 @@ export interface AdminAccount {
   id: number;
   username: string;
   role: Role;
+  max_groups: number;
+  group_ids: number[];
+  template_ids: number[];
   created_at: string;
 }
 
@@ -53,6 +58,7 @@ export interface Group {
   invite_link: string | null;
   joined_count: number;
   pending_count: number;
+  assigned_admins?: { id: number; username: string }[];
 }
 
 export interface Button_ {
@@ -73,6 +79,7 @@ export interface Template {
   updated_at: string;
   group_count: number;
   sent_count: number;
+  created_by_username?: string | null;
 }
 
 export interface Membership {

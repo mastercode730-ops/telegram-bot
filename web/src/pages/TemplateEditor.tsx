@@ -266,14 +266,14 @@ function Editor({ id, initial }: { id: number | null; initial: Form }) {
             {id && canDelete && (
               <ConfirmButton
                 icon={Trash2}
-                title="Delete this template?"
-                message="Groups using it will have no welcome message until you choose another. Message logs are kept."
-                confirmLabel="Delete"
+                title="Remove this template from the portal?"
+                message="Groups using it will have no welcome message until you choose another. The template, image, and message logs stay safely archived in the database."
+                confirmLabel="Remove"
                 onConfirm={async () => {
                   try {
                     await api(`/templates/${id}`, { method: 'DELETE' });
                     client.invalidateQueries({ queryKey: ['templates'] });
-                    toast.success('Template deleted');
+                    toast.success('Template removed from portal');
                     navigate('/templates');
                   } catch (err) {
                     toast.error(err);

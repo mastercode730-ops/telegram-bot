@@ -26,7 +26,7 @@ api.config.use(async (_prev, method, payload) => {
     sendPhoto: { message_id: ++sentId, photo: [{ file_id: 'FILE123' }] },
     sendMessage: { message_id: ++sentId },
     getFile: { file_id: 'x', file_path: 'documents/file_7.html' },
-    getChat: { id: -100500, type: 'supergroup', title: 'Added by ID' },
+    getChat: { id: typeof payload?.chat_id === 'number' ? payload.chat_id : -100500, type: 'supergroup', title: `Group ${payload?.chat_id ?? -100500}` },
     getChatMember: { status: 'administrator', can_invite_users: true },
     createChatInviteLink: { invite_link: 'https://t.me/+abc' },
   };
@@ -403,13 +403,21 @@ test('contacts, locations and unknown message types are kept', async () => {
   assert.equal(other.kind, 'other');
 });
 
-test('deleting a member also deletes their chat', async () => {
+test('deleting a member removes them from the portal while keeping all DB records safe', async () => {
   await request('DELETE', '/members/500');
-  const row = await db.one<{ n: number }>('SELECT count(*) AS n FROM chat_messages WHERE telegram_id = 500');
-  assert.equal(row!.n, 0);
+  assert.equal((await request('GET', '/members/500')).status, 404);
+  assert.equal((await request('GET', '/chats/500')).status, 404);
+  const activeMsgs = await db.one<{ n: number }>(
+    'SELECT count(*)::int AS n FROM chat_messages WHERE telegram_id = 500 AND deleted_at IS NULL',
+  );
+  assert.equal(activeMsgs!.n, 0);
+  const dbMember = await db.one<{ deleted_at: Date | null }>('SELECT deleted_at FROM members WHERE telegram_id = 500');
+  assert.ok(dbMember?.deleted_at, 'member row must stay preserved in DB with deleted_at');
+  const totalMsgs = await db.one<{ n: number }>('SELECT count(*)::int AS n FROM chat_messages WHERE telegram_id = 500');
+  assert.ok(totalMsgs!.n > 0, 'chat_messages rows must stay preserved in DB');
 });
 
-test('schema migration promotes existing pre-RBAC admin accounts to super_admin', async () => {
+test('schema migration promotes existing pre-RBAC admin accounts to super_admin with soft-delete columns', async () => {
   const lite = await PGlite.create();
   try {
     await lite.exec(`
@@ -426,19 +434,21 @@ test('schema migration promotes existing pre-RBAC admin accounts to super_admin'
     await lite.exec(SCHEMA);
     await lite.exec(SCHEMA); // idempotent on restart
 
-    const res = await lite.query<{ username: string; password_hash: string; role: string }>(
-      'SELECT username, password_hash, role FROM admins WHERE username = $1',
+    const res = await lite.query<{ username: string; password_hash: string; role: string; max_groups: number; deleted_at: Date | null }>(
+      'SELECT username, password_hash, role, max_groups, deleted_at FROM admins WHERE username = $1',
       ['admin'],
     );
     assert.equal(res.rows.length, 1);
     assert.equal(res.rows[0].role, 'super_admin');
+    assert.equal(res.rows[0].max_groups, 1);
+    assert.equal(res.rows[0].deleted_at, null);
     assert.equal(res.rows[0].password_hash, hash);
   } finally {
     await lite.close();
   }
 });
 
-test('RBAC: existing account is Super Admin and can create & manage restricted Admin accounts', async () => {
+test('RBAC: Super Admin creates scoped Admins with default max_groups=1 and manages assignments', async () => {
   const me = await request('GET', '/auth/me');
   assert.equal(me.status, 200);
   assert.equal(me.body.role, 'super_admin');
@@ -461,10 +471,47 @@ test('RBAC: existing account is Super Admin and can create & manage restricted A
   assert.equal((await request('PATCH', `/users/${superId}`, { role: 'admin' })).status, 400);
   assert.equal((await request('DELETE', `/users/${superId}`)).status, 400);
 
-  const created = await request('POST', '/users', { username: 'staff1', password: 'staffpassword123', role: 'admin' });
+  // Create a shared template as Super Admin to test template assignment.
+  const sharedTpl = await request('POST', '/templates', {
+    name: 'Shared Template',
+    body: 'Shared hello {first_name}!',
+    imageId: null,
+    buttons: [],
+    startButtonEnabled: false,
+    startButtonText: '',
+    startReply: '',
+    isActive: true,
+  });
+  assert.equal(sharedTpl.status, 200);
+
+  // Create staff1 assigned to GROUP (-100123) and sharedTpl, default max_groups = 1.
+  const created = await request('POST', '/users', {
+    username: 'staff1',
+    password: 'staffpassword123',
+    role: 'admin',
+    groupIds: [GROUP.id],
+    templateIds: [sharedTpl.body.id],
+  });
   assert.equal(created.status, 200, JSON.stringify(created.body));
   assert.equal(created.body.username, 'staff1');
   assert.equal(created.body.role, 'admin');
+  assert.equal(created.body.max_groups, 1);
+  assert.deepEqual(created.body.group_ids, [GROUP.id]);
+  assert.deepEqual(created.body.template_ids, [sharedTpl.body.id]);
+
+  // Cannot assign 2 groups when maxGroups is 1.
+  assert.equal(
+    (
+      await request('POST', '/users', {
+        username: 'overlimit',
+        password: 'password123',
+        role: 'admin',
+        maxGroups: 1,
+        groupIds: [GROUP.id, -100500],
+      })
+    ).status,
+    400,
+  );
 
   // Case-insensitive duplicate username is rejected.
   assert.equal(
@@ -473,10 +520,11 @@ test('RBAC: existing account is Super Admin and can create & manage restricted A
   );
 });
 
-test('RBAC: Admin role can perform allowed actions and is blocked from restricted controls', async () => {
+test('RBAC: Admin sees only their groups/templates/data, enforces max_groups limit, and cannot perform Super Admin actions', async () => {
   const login = await request('POST', '/auth/login', { username: 'staff1', password: 'staffpassword123' }, '');
   assert.equal(login.status, 200, JSON.stringify(login.body));
   assert.equal(login.body.role, 'admin');
+  assert.equal(login.body.maxGroups, 1);
   const adminCookie = String(login.res.headers['set-cookie']).split(';')[0];
 
   // Basic status hides system-level configuration from Admin.
@@ -487,15 +535,40 @@ test('RBAC: Admin role can perform allowed actions and is blocked from restricte
   assert.equal('database' in adminStatus.body, false);
   assert.equal('privacyText' in adminStatus.body, false);
 
-  // 1. Data Access: dashboard, groups (read), members, CSV export, logs.
-  assert.equal((await request('GET', '/dashboard', undefined, adminCookie)).status, 200);
-  assert.equal((await request('GET', '/groups', undefined, adminCookie)).status, 200);
-  assert.equal((await request('GET', '/members', undefined, adminCookie)).status, 200);
-  assert.equal((await request('GET', '/members/112', undefined, adminCookie)).status, 200);
-  assert.equal((await request('GET', '/members/export.csv', undefined, adminCookie)).status, 200);
-  assert.equal((await request('GET', '/logs', undefined, adminCookie)).status, 200);
+  // 1. Group scoping: staff1 sees ONLY GROUP (-100123), NOT -100500.
+  const staffGroups = await request('GET', '/groups', undefined, adminCookie);
+  assert.equal(staffGroups.status, 200);
+  assert.deepEqual(staffGroups.body.map((g: any) => g.chat_id), [GROUP.id]);
+  assert.equal((await request('PATCH', '/groups/-100500', { autoApprove: true }, adminCookie)).status, 403);
 
-  // 2. Template Management: add and edit templates + upload image, but CANNOT delete templates.
+  // staff1 is already at max_groups=1, so adding another group is rejected (403).
+  assert.equal((await request('POST', '/groups', { chat: '-100777' }, adminCookie)).status, 403);
+
+  // staff1 CAN manage their own assigned group (GROUP), but CANNOT remove it.
+  assert.equal((await request('POST', `/groups/${GROUP.id}/refresh`, undefined, adminCookie)).status, 200);
+  assert.equal((await request('POST', `/groups/${GROUP.id}/invite-link`, undefined, adminCookie)).status, 200);
+  assert.equal((await request('DELETE', `/groups/${GROUP.id}`, undefined, adminCookie)).status, 403);
+
+  // 2. Template scoping: staff1 sees shared template, can create/edit own template, CANNOT delete.
+  const beforeTpls = await request('GET', '/templates', undefined, adminCookie);
+  assert.equal(beforeTpls.status, 200);
+  assert.equal(beforeTpls.body.length, 1);
+  assert.equal(beforeTpls.body[0].name, 'Shared Template');
+
+  const superOnlyTpl = await request('POST', '/templates', {
+    name: 'Super Private Template',
+    body: 'Secret {first_name}',
+    imageId: null,
+    buttons: [],
+    startButtonEnabled: false,
+    startButtonText: '',
+    startReply: '',
+    isActive: true,
+  });
+  assert.equal(superOnlyTpl.status, 200);
+  assert.equal((await request('GET', `/templates/${superOnlyTpl.body.id}`, undefined, adminCookie)).status, 403);
+  assert.equal((await request('PATCH', `/groups/${GROUP.id}`, { templateId: superOnlyTpl.body.id }, adminCookie)).status, 400);
+
   const tplInput = {
     name: 'Staff Template',
     body: 'Hello {first_name}!',
@@ -513,14 +586,22 @@ test('RBAC: Admin role can perform allowed actions and is blocked from restricte
   const updatedTpl = await request('PUT', `/templates/${staffTplId}`, { ...tplInput, name: 'Staff Template v2' }, adminCookie);
   assert.equal(updatedTpl.status, 200);
   assert.equal(updatedTpl.body.name, 'Staff Template v2');
-
+  assert.equal((await request('PATCH', `/groups/${GROUP.id}`, { templateId: staffTplId }, adminCookie)).status, 200);
   assert.equal((await request('DELETE', `/templates/${staffTplId}`, undefined, adminCookie)).status, 403);
 
-  // 3. Chat: view chats, read thread, mark read, send reply.
+  // 3. Data & Chat isolation: user 600 has no membership in GROUP yet -> staff1 cannot access chat/member 600.
   await run(incoming(600, { text: '/start' }));
   await run(incoming(600, { text: 'Need assistance' }));
+  assert.equal((await request('GET', '/members/600', undefined, adminCookie)).status, 403);
+  assert.equal((await request('GET', '/chats/600', undefined, adminCookie)).status, 403);
+
+  // Once user 600 requests to join GROUP (staff1's group), staff1 CAN see member/chat 600 and reply.
+  await run(joinRequest(600));
+  assert.equal((await request('GET', '/members/600', undefined, adminCookie)).status, 200);
+  assert.equal((await request('GET', '/dashboard', undefined, adminCookie)).status, 200);
+  assert.equal((await request('GET', '/members/export.csv', undefined, adminCookie)).status, 200);
+  assert.equal((await request('GET', '/logs', undefined, adminCookie)).status, 200);
   assert.equal((await request('GET', '/chats/unread', undefined, adminCookie)).status, 200);
-  assert.equal((await request('GET', '/chats', undefined, adminCookie)).status, 200);
   const chatThread = await request('GET', '/chats/600', undefined, adminCookie);
   assert.equal(chatThread.status, 200);
   assert.equal((await request('POST', '/chats/600/read', { upTo: chatThread.body.messages.at(-1).id }, adminCookie)).status, 200);
@@ -529,7 +610,7 @@ test('RBAC: Admin role can perform allowed actions and is blocked from restricte
   const afterReply = await request('GET', '/chats/600', undefined, adminCookie);
   assert.equal(afterReply.body.messages.at(-1).admin_name, 'staff1');
 
-  // 4. Request Management: can view and approve pending requests, CANNOT decline.
+  // 4. Request Management: staff1 can approve in their group, CANNOT decline.
   await run(joinRequest(701));
   await run(joinRequest(702));
   const pending = await request('GET', '/members?status=pending', undefined, adminCookie);
@@ -539,21 +620,53 @@ test('RBAC: Admin role can perform allowed actions and is blocked from restricte
 
   assert.equal((await request('POST', `/memberships/${req701.id}/approve`, undefined, adminCookie)).status, 200);
   assert.equal((await request('POST', `/memberships/${req702.id}/decline`, undefined, adminCookie)).status, 403);
-  // Super Admin can still decline req702.
   assert.equal((await request('POST', `/memberships/${req702.id}/decline`)).status, 200);
 
-  // 5. Restrictions: groups management, member deletion, user/role management, and settings are all 403.
-  assert.equal((await request('POST', '/groups', { chat: '-100999' }, adminCookie)).status, 403);
-  assert.equal((await request('PATCH', `/groups/${GROUP.id}`, { autoApprove: true }, adminCookie)).status, 403);
-  assert.equal((await request('POST', `/groups/${GROUP.id}/refresh`, undefined, adminCookie)).status, 403);
-  assert.equal((await request('POST', `/groups/${GROUP.id}/invite-link`, undefined, adminCookie)).status, 403);
-  assert.equal((await request('DELETE', `/groups/${GROUP.id}`, undefined, adminCookie)).status, 403);
+  // 5. Second Admin (staff2, default max_groups=1) is completely isolated from staff1 & GROUP.
+  const staff2 = await request('POST', '/users', { username: 'staff2', password: 'staff2password123', role: 'admin' });
+  assert.equal(staff2.status, 200);
+  const login2 = await request('POST', '/auth/login', { username: 'staff2', password: 'staff2password123' }, '');
+  const admin2Cookie = String(login2.res.headers['set-cookie']).split(';')[0];
+
+  assert.equal((await request('GET', '/groups', undefined, admin2Cookie)).body.length, 0);
+  assert.equal((await request('GET', '/templates', undefined, admin2Cookie)).body.length, 0);
+  assert.equal((await request('GET', '/members', undefined, admin2Cookie)).body.total, 0);
+  assert.equal((await request('GET', '/chats', undefined, admin2Cookie)).body.total, 0);
+  assert.equal((await request('GET', '/logs', undefined, admin2Cookie)).body.total, 0);
+  assert.equal((await request('GET', '/dashboard', undefined, admin2Cookie)).body.totals.members, 0);
+  // staff2 cannot hijack GROUP (already assigned to staff1)
+  assert.equal((await request('POST', '/groups', { chat: String(GROUP.id) }, admin2Cookie)).status, 403);
+  // staff2 CAN add 1 brand-new group (-100777), then is blocked from adding a 2nd (-100888) until Super Admin increases limit!
+  const g777 = await request('POST', '/groups', { chat: '-100777' }, admin2Cookie);
+  assert.equal(g777.status, 200, JSON.stringify(g777.body));
+  assert.equal((await request('POST', '/groups', { chat: '-100888' }, admin2Cookie)).status, 403);
+
+  // Super Admin increases staff2 maxGroups to 2 -> staff2 can now add -100888!
+  assert.equal((await request('PATCH', `/users/${staff2.body.id}`, { maxGroups: 2 })).status, 200);
+  const g888 = await request('POST', '/groups', { chat: '-100888' }, admin2Cookie);
+  assert.equal(g888.status, 200, JSON.stringify(g888.body));
+  assert.equal((await request('GET', '/groups', undefined, admin2Cookie)).body.length, 2);
+  // staff1 still only sees GROUP, NOT -100777 or -100888!
+  assert.deepEqual((await request('GET', '/groups', undefined, adminCookie)).body.map((g: any) => g.chat_id), [GROUP.id]);
+
+  // 6. Restrictions: member deletion, user/role management, and settings are all 403 for Admin.
   assert.equal((await request('DELETE', '/members/600', undefined, adminCookie)).status, 403);
   assert.equal((await request('GET', '/users', undefined, adminCookie)).status, 403);
   assert.equal((await request('POST', '/users', { username: 'rogue', password: 'password123', role: 'super_admin' }, adminCookie)).status, 403);
   assert.equal((await request('POST', '/auth/password', { currentPassword: 'staffpassword123', newPassword: 'newpassword123' }, adminCookie)).status, 403);
 
-  // 6. Super Admin user lifecycle: role change takes effect immediately, password reset & deletion invalidate sessions.
+  // 7. Soft deletion keeps ALL portal-removed records safe in DB (templates, groups, users).
+  assert.equal((await request('DELETE', `/templates/${staffTplId}`)).status, 200);
+  assert.equal((await request('GET', `/templates/${staffTplId}`)).status, 404);
+  const softTpl = await db.one<{ deleted_at: Date | null }>('SELECT deleted_at FROM templates WHERE id = $1', [staffTplId]);
+  assert.ok(softTpl?.deleted_at, 'soft-deleted template must stay in DB');
+
+  assert.equal((await request('DELETE', '/groups/-100888')).status, 200);
+  assert.equal((await request('GET', '/groups', undefined, admin2Cookie)).body.length, 1);
+  const softGrp = await db.one<{ deleted_at: Date | null }>('SELECT deleted_at FROM groups WHERE chat_id = -100888');
+  assert.ok(softGrp?.deleted_at, 'soft-deleted group must stay in DB');
+
+  // 8. Super Admin user lifecycle + soft-delete user & recreate username.
   const usersList = (await request('GET', '/users')).body;
   const staff = usersList.find((u: any) => u.username === 'staff1');
 
@@ -573,4 +686,10 @@ test('RBAC: Admin role can perform allowed actions and is blocked from restricte
   assert.equal((await request('DELETE', `/users/${staff.id}`)).status, 200);
   assert.equal((await request('GET', '/auth/me', undefined, newAdminCookie)).status, 401);
   assert.equal((await request('POST', '/auth/login', { username: 'staff1', password: 'resetpassword456' }, '')).status, 401);
+  const softUser = await db.one<{ deleted_at: Date | null }>('SELECT deleted_at FROM admins WHERE id = $1', [staff.id]);
+  assert.ok(softUser?.deleted_at, 'soft-deleted admin must stay in DB');
+  // Because username uniqueness is partial on active rows, recreating "staff1" succeeds while keeping the archived row!
+  const recreated = await request('POST', '/users', { username: 'staff1', password: 'newstaffpassword123', role: 'admin' });
+  assert.equal(recreated.status, 200);
+  assert.notEqual(recreated.body.id, staff.id);
 });
