@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { buildVars, render, TEXT_LIMIT } from '../format.js';
-import { canAccessMember, canAccessTemplate, isSuperAdmin, type AuthAdmin } from '../rbac.js';
+import { canAccessMember, isSuperAdmin, resolveMemberTelegramId, type AuthAdmin } from '../rbac.js';
 import { addLog } from '../store.js';
 import { describeError, sendTemplate, type TemplateRow } from '../telegram.js';
 import { ApiError, connectedBot, idParam, type Deps } from './common.js';
@@ -76,7 +76,7 @@ export function templateRoutes(app: FastifyInstance, { db, bot }: Deps) {
     OR EXISTS (SELECT 1 FROM admin_templates at WHERE at.admin_id = ${paramRef} AND at.template_id = t.id)
     OR EXISTS (
       SELECT 1 FROM admin_groups ag JOIN groups g ON g.chat_id = ag.chat_id
-      WHERE ag.admin_id = ${paramRef} AND g.deleted_at IS NULL AND g.template_id = t.id
+      WHERE ag.admin_id = ${paramRef} AND g.deleted_at IS NULL AND g.is_approved = true AND g.template_id = t.id
     )
   )`;
 
@@ -181,9 +181,10 @@ export function templateRoutes(app: FastifyInstance, { db, bot }: Deps) {
 
   app.post('/templates/:id/test', { config: { permission: 'templates:write' } }, async (req) => {
     const { id } = idParam.parse(req.params);
-    const { telegramId } = z.object({ telegramId: z.number().int() }).parse(req.body);
+    const { telegramId: idOrRef } = z.object({ telegramId: z.number().int() }).parse(req.body);
     const template = await getTemplate(req.admin!, id);
-    if (!(await canAccessMember(db, req.admin!, telegramId))) {
+    const telegramId = await resolveMemberTelegramId(db, req.admin!, idOrRef);
+    if (!telegramId || !(await canAccessMember(db, req.admin!, telegramId))) {
       throw new ApiError(403, 'You do not have access to this member');
     }
     const member = await db.one(

@@ -1,0 +1,386 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { CalendarClock, Clock, Plus, Repeat, Trash2, Users, XCircle } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { useToast } from '../components/toast';
+import { Badge, Button, ConfirmButton, EmptyState, ErrorBox, Field, Modal, PageHeader, Skeleton, StatusBadge } from '../components/ui';
+import { api, query } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { dateTime } from '../lib/format';
+import type { Group, ScheduledMessage, Template } from '../lib/types';
+
+function toLocalDateTimeInput(date: Date) {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function defaultScheduleDate() {
+  const d = new Date(Date.now() + 15 * 60_000);
+  d.setSeconds(0, 0);
+  return toLocalDateTimeInput(d);
+}
+
+function nextOccurrenceAt(hour: number, minute = 0) {
+  const d = new Date();
+  d.setHours(hour, minute, 0, 0);
+  if (d.getTime() <= Date.now() + 60_000) d.setDate(d.getDate() + 1);
+  return toLocalDateTimeInput(d);
+}
+
+function CreateScheduleModal({
+  open,
+  onClose,
+  groups,
+  templates,
+}: {
+  open: boolean;
+  onClose: () => void;
+  groups: Group[];
+  templates: Template[];
+}) {
+  const toast = useToast();
+  const client = useQueryClient();
+  const approvedGroups = groups.filter((g) => g.is_approved);
+
+  const [chatId, setChatId] = useState<string>('');
+  const [mode, setMode] = useState<'template' | 'custom'>('template');
+  const [templateId, setTemplateId] = useState<string>('');
+  const [customText, setCustomText] = useState('');
+  const [scheduledLocal, setScheduledLocal] = useState(defaultScheduleDate);
+  const [repeatMode, setRepeatMode] = useState<'once' | 'daily'>('once');
+
+  useEffect(() => {
+    if (!open) return;
+    if (!chatId && approvedGroups.length) setChatId(String(approvedGroups[0].chat_id));
+    if (!templateId && templates.length) setTemplateId(String(templates[0].id));
+    setScheduledLocal(defaultScheduleDate());
+  }, [open, approvedGroups.length, templates.length]);
+
+  const audience = useQuery({
+    queryKey: ['schedule-audience', chatId],
+    queryFn: () => api<{ total: number; reachable: number }>(`/schedules/audience${query({ chatId })}`),
+    enabled: open && Boolean(chatId),
+  });
+
+  const create = useMutation({
+    mutationFn: () => {
+      const when = new Date(scheduledLocal);
+      if (Number.isNaN(when.getTime())) throw new Error('Choose a valid date and time');
+      return api<ScheduledMessage>('/schedules', {
+        method: 'POST',
+        body: {
+          chatId: Number(chatId),
+          templateId: mode === 'template' ? Number(templateId) : null,
+          customText: mode === 'custom' ? customText.trim() : '',
+          scheduledAt: when.toISOString(),
+          repeatMode,
+        },
+      });
+    },
+    onSuccess: () => {
+      toast.success('Message scheduled');
+      setCustomText('');
+      setRepeatMode('once');
+      client.invalidateQueries({ queryKey: ['schedules'] });
+      onClose();
+    },
+    onError: toast.error,
+  });
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    create.mutate();
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} title="Schedule group message">
+      <form onSubmit={submit} className="space-y-4">
+        <Field label="Target group" hint="All reachable members who joined this group will receive the message.">
+          <select className="field" aria-label="Target group" value={chatId} onChange={(e) => setChatId(e.target.value)} required>
+            <option value="">Choose a group…</option>
+            {approvedGroups.map((g) => (
+              <option key={g.chat_id} value={g.chat_id}>
+                {g.title}
+              </option>
+            ))}
+          </select>
+        </Field>
+
+        {chatId && audience.data && (
+          <div className="flex items-center gap-2.5 rounded-xl bg-subtle px-3.5 py-2.5 text-xs">
+            <Users className="size-4 shrink-0 text-accent" />
+            <span>
+              <b>{audience.data.reachable}</b> reachable member{audience.data.reachable === 1 ? '' : 's'} out of{' '}
+              <b>{audience.data.total}</b> joined will receive this message.
+            </span>
+          </div>
+        )}
+
+        <Field label="Message type">
+          <div className="flex gap-1 rounded-xl bg-subtle p-1">
+            <button
+              type="button"
+              onClick={() => setMode('template')}
+              className={`flex-1 rounded-lg py-1.5 text-xs font-medium ${mode === 'template' ? 'bg-surface text-ink shadow-sm' : 'text-muted hover:text-ink'}`}
+            >
+              Template
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('custom')}
+              className={`flex-1 rounded-lg py-1.5 text-xs font-medium ${mode === 'custom' ? 'bg-surface text-ink shadow-sm' : 'text-muted hover:text-ink'}`}
+            >
+              Custom message
+            </button>
+          </div>
+        </Field>
+
+        {mode === 'template' ? (
+          <Field label="Template">
+            <select
+              className="field"
+              aria-label="Template"
+              value={templateId}
+              onChange={(e) => setTemplateId(e.target.value)}
+              required
+            >
+              <option value="">Choose a template…</option>
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                  {t.is_active ? '' : ' (turned off)'}
+                </option>
+              ))}
+            </select>
+          </Field>
+        ) : (
+          <Field label="Message text" hint="Supports {first_name}, {full_name}, {group_name}, and basic HTML tags like <b>bold</b>.">
+            <textarea
+              className="field min-h-28 resize-y"
+              value={customText}
+              onChange={(e) => setCustomText(e.target.value)}
+              placeholder="Write the message to send to all reachable members of this group…"
+              required
+            />
+          </Field>
+        )}
+
+        <Field label="Date & time (your local time)">
+          <input
+            className="field"
+            type="datetime-local"
+            aria-label="Schedule date and time"
+            value={scheduledLocal}
+            onChange={(e) => setScheduledLocal(e.target.value)}
+            required
+          />
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => setScheduledLocal(defaultScheduleDate())}
+              className="rounded-lg border border-line bg-subtle/60 px-2.5 py-1 text-[11px] font-medium hover:border-accent"
+            >
+              In 15 min
+            </button>
+            <button
+              type="button"
+              onClick={() => setScheduledLocal(nextOccurrenceAt(13, 0))}
+              className="rounded-lg border border-line bg-subtle/60 px-2.5 py-1 text-[11px] font-medium hover:border-accent"
+            >
+              Next 1:00 PM
+            </button>
+            <button
+              type="button"
+              onClick={() => setScheduledLocal(nextOccurrenceAt(19, 0))}
+              className="rounded-lg border border-line bg-subtle/60 px-2.5 py-1 text-[11px] font-medium hover:border-accent"
+            >
+              Next 7:00 PM
+            </button>
+          </div>
+        </Field>
+
+        <Field label="Repeat">
+          <select
+            className="field"
+            aria-label="Repeat mode"
+            value={repeatMode}
+            onChange={(e) => setRepeatMode(e.target.value as 'once' | 'daily')}
+          >
+            <option value="once">Send once</option>
+            <option value="daily">Repeat daily at this time</option>
+          </select>
+        </Field>
+
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            icon={CalendarClock}
+            loading={create.isPending}
+            disabled={!chatId || (mode === 'template' ? !templateId : !customText.trim())}
+          >
+            Schedule message
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export default function Schedules() {
+  const { can } = useAuth();
+  const canWrite = can('schedules:write');
+  const canDelete = can('schedules:delete');
+  const toast = useToast();
+  const client = useQueryClient();
+  const [creating, setCreating] = useState(false);
+
+  const schedules = useQuery({
+    queryKey: ['schedules'],
+    queryFn: () => api<ScheduledMessage[]>('/schedules'),
+    refetchInterval: 6000,
+  });
+  const groups = useQuery({ queryKey: ['groups'], queryFn: () => api<Group[]>('/groups') });
+  const templates = useQuery({ queryKey: ['templates'], queryFn: () => api<Template[]>('/templates') });
+
+  const cancel = useMutation({
+    mutationFn: (id: number) => api(`/schedules/${id}/cancel`, { method: 'POST' }),
+    onSuccess: () => {
+      toast.success('Schedule cancelled');
+      client.invalidateQueries({ queryKey: ['schedules'] });
+    },
+    onError: toast.error,
+  });
+
+  const approvedGroups = (groups.data ?? []).filter((g) => g.is_approved);
+
+  return (
+    <>
+      <PageHeader
+        title="Scheduled messages"
+        subtitle="Send a template or message to all reachable members of a group at a scheduled time"
+        actions={
+          canWrite && (
+            <Button
+              icon={Plus}
+              disabled={approvedGroups.length === 0}
+              title={approvedGroups.length === 0 ? 'No approved groups available yet' : undefined}
+              onClick={() => setCreating(true)}
+            >
+              New schedule
+            </Button>
+          )
+        }
+      />
+
+      {!canWrite && (
+        <p className="card mb-5 px-4 py-3 text-sm text-muted">
+          Creating or cancelling scheduled messages is currently disabled for your account by a Super Admin.
+        </p>
+      )}
+
+      {schedules.error && !schedules.data && <ErrorBox error={schedules.error} onRetry={() => schedules.refetch()} />}
+      {schedules.isPending && (
+        <div className="space-y-2">
+          <Skeleton className="h-20" />
+          <Skeleton className="h-20" />
+        </div>
+      )}
+
+      {schedules.data?.length === 0 && (
+        <EmptyState
+          icon={CalendarClock}
+          title="No scheduled messages yet"
+          text="Pick a group, choose a template or write a message, and set a time (e.g. 1:00 PM). The bot will deliver it automatically to all reachable members of that group."
+          action={
+            canWrite && approvedGroups.length > 0 && (
+              <Button icon={Plus} onClick={() => setCreating(true)}>
+                Schedule your first message
+              </Button>
+            )
+          }
+        />
+      )}
+
+      {Boolean(schedules.data?.length) && (
+        <div className="card overflow-hidden">
+          <ul className="divide-y divide-line">
+            {schedules.data!.map((s) => (
+              <li key={s.id} className="flex flex-wrap items-start gap-3 px-4 py-3.5">
+                <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent">
+                  <Clock className="size-5" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate text-sm font-semibold">{s.group_title}</span>
+                    <StatusBadge value={s.status} />
+                    {s.repeat_mode === 'daily' && (
+                      <Badge tone="blue">
+                        <Repeat className="size-3" />
+                        Daily
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="mt-0.5 truncate text-sm text-muted">
+                    {s.template_name ? `Template: ${s.template_name}` : s.custom_text}
+                  </p>
+                  <p className="mt-1 text-xs text-muted">
+                    Scheduled for <b className="text-ink">{dateTime(s.scheduled_at)}</b>
+                    {s.created_by_username && ` · by ${s.created_by_username}`}
+                    {(s.status === 'running' || s.status === 'completed') &&
+                      ` · ${s.sent_count} / ${s.total_recipients} sent${s.failed_count ? `, ${s.failed_count} failed` : ''}`}
+                  </p>
+                  {s.error && <p className="mt-1 text-xs text-rose-600 dark:text-rose-300">{s.error}</p>}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  {canWrite && s.status === 'pending' && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon={XCircle}
+                      loading={cancel.isPending && cancel.variables === s.id}
+                      onClick={() => cancel.mutate(s.id)}
+                    >
+                      Cancel
+                    </Button>
+                  )}
+                  {canDelete && (
+                    <ConfirmButton
+                      size="sm"
+                      icon={Trash2}
+                      aria-label="Remove schedule"
+                      title="Remove this schedule from the portal?"
+                      message="This hides the schedule from the portal view and cancels it if still pending. All records and delivery logs stay safely archived in the database."
+                      confirmLabel="Remove"
+                      onConfirm={async () => {
+                        try {
+                          await api(`/schedules/${s.id}`, { method: 'DELETE' });
+                          toast.success('Schedule removed from portal');
+                          client.invalidateQueries({ queryKey: ['schedules'] });
+                        } catch (err) {
+                          toast.error(err);
+                          throw err;
+                        }
+                      }}
+                    />
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {canWrite && (
+        <CreateScheduleModal
+          open={creating}
+          onClose={() => setCreating(false)}
+          groups={groups.data ?? []}
+          templates={templates.data ?? []}
+        />
+      )}
+    </>
+  );
+}

@@ -102,7 +102,7 @@ function SetupGuide({ data, connected }: { data: Data; connected: boolean }) {
 
 export default function Dashboard() {
   const status = useStatus();
-  const { isSuperAdmin } = useAuth();
+  const { isSuperAdmin, canViewMemberDetails } = useAuth();
   const { data, error, refetch } = useQuery({
     queryKey: ['dashboard'],
     queryFn: () => api<Data>(`/dashboard${query({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone })}`),
@@ -146,7 +146,10 @@ export default function Dashboard() {
               <ul className="space-y-1">
                 {data.recent.map((r, i) => (
                   <motion.li key={r.id} initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }}>
-                    <Link to={`/members?open=${r.telegram_id}`} className="-mx-2 flex items-center gap-3 rounded-xl p-2 hover:bg-subtle">
+                    <Link
+                      to={canViewMemberDetails ? `/members?open=${r.telegram_id}` : `/inbox/${r.telegram_id}`}
+                      className="-mx-2 flex items-center gap-3 rounded-xl p-2 hover:bg-subtle"
+                    >
                       <Avatar name={fullName(r)} id={r.telegram_id} className="size-9" />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-medium">{fullName(r)}</span>

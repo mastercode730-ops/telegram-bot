@@ -7,6 +7,7 @@ import { ChatBubble, KIND_LABELS } from '../components/ChatMessage';
 import { useToast } from '../components/toast';
 import { Avatar, Button, cx, ErrorBox, Skeleton, StatusBadge } from '../components/ui';
 import { api, query } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { fullName } from '../lib/format';
 import type { ChatList, ChatThread } from '../lib/types';
 
@@ -183,6 +184,7 @@ function Composer({ id, reachability }: { id: number; reachability: string }) {
 function Thread({ id }: { id: number }) {
   const navigate = useNavigate();
   const client = useQueryClient();
+  const { canViewMemberDetails } = useAuth();
   const [limit, setLimit] = useState(60);
   const chat = useQuery({
     queryKey: ['chat', id, limit],
@@ -275,16 +277,22 @@ function Thread({ id }: { id: number }) {
         <Avatar name={fullName(member)} id={member.telegram_id} />
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-semibold">{fullName(member)}</p>
-          <p className="truncate text-xs text-muted">
-            {member.username ? `@${member.username} · ` : ''}ID {member.telegram_id}
-          </p>
+          {canViewMemberDetails ? (
+            <p className="truncate text-xs text-muted">
+              {member.username ? `@${member.username} · ` : ''}ID {member.telegram_id}
+            </p>
+          ) : (
+            <p className="truncate text-xs text-muted">Private bot conversation</p>
+          )}
         </div>
         <span className="hidden sm:block">
           <StatusBadge value={member.reachability} />
         </span>
-        <Link to={`/members?open=${member.telegram_id}`} aria-label="View profile" title="View profile" className="rounded-lg p-2 text-muted hover:bg-subtle hover:text-ink">
-          <UserRound className="size-5" />
-        </Link>
+        {canViewMemberDetails && (
+          <Link to={`/members?open=${member.telegram_id}`} aria-label="View profile" title="View profile" className="rounded-lg p-2 text-muted hover:bg-subtle hover:text-ink">
+            <UserRound className="size-5" />
+          </Link>
+        )}
       </header>
 
       <div className="relative min-h-0 flex-1">

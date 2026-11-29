@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { hasPermission, isSuperAdmin } from '../rbac.js';
+import { canViewMemberDetails, hasPermission, isSuperAdmin } from '../rbac.js';
 import { filters, pageQuery, type Deps } from './common.js';
 
 function validTimeZone(tz: string) {
@@ -34,6 +34,7 @@ export function dashboardRoutes(app: FastifyInstance, { db, bot, config }: Deps)
       .parse(req.query);
     const zone = validTimeZone(tz) ? tz : 'UTC';
     const admin = req.admin!;
+    const showDetails = canViewMemberDetails(admin);
 
     if (isSuperAdmin(admin)) {
       const totals = await db.one(`SELECT
@@ -82,46 +83,46 @@ export function dashboardRoutes(app: FastifyInstance, { db, bot, config }: Deps)
       return { totals, series, recent };
     }
 
-    // Scoped dashboard strictly for this Admin's assigned active groups & visible templates.
+    // Scoped dashboard strictly for this Admin's approved assigned groups & visible templates.
     const aid = admin.id;
     const totals = await db.one(
       `SELECT
         (SELECT count(*) FROM members m WHERE m.deleted_at IS NULL AND EXISTS (
           SELECT 1 FROM memberships x JOIN admin_groups ag ON ag.chat_id = x.chat_id JOIN groups g ON g.chat_id = x.chat_id
-          WHERE x.telegram_id = m.telegram_id AND x.deleted_at IS NULL AND g.deleted_at IS NULL AND ag.admin_id = $1
+          WHERE x.telegram_id = m.telegram_id AND x.deleted_at IS NULL AND g.deleted_at IS NULL AND g.is_approved = true AND ag.admin_id = $1
         )) AS members,
         (SELECT count(*) FROM members m WHERE m.deleted_at IS NULL AND m.reachability = 'reachable' AND EXISTS (
           SELECT 1 FROM memberships x JOIN admin_groups ag ON ag.chat_id = x.chat_id JOIN groups g ON g.chat_id = x.chat_id
-          WHERE x.telegram_id = m.telegram_id AND x.deleted_at IS NULL AND g.deleted_at IS NULL AND ag.admin_id = $1
+          WHERE x.telegram_id = m.telegram_id AND x.deleted_at IS NULL AND g.deleted_at IS NULL AND g.is_approved = true AND ag.admin_id = $1
         )) AS reachable,
         (SELECT count(*) FROM join_jobs j JOIN admin_groups ag ON ag.chat_id = j.chat_id JOIN groups g ON g.chat_id = j.chat_id
-         WHERE ag.admin_id = $1 AND g.deleted_at IS NULL) AS requests,
+         WHERE ag.admin_id = $1 AND g.deleted_at IS NULL AND g.is_approved = true) AS requests,
         (SELECT count(*) FROM memberships x JOIN admin_groups ag ON ag.chat_id = x.chat_id
-         JOIN groups g ON g.chat_id = x.chat_id AND g.deleted_at IS NULL
+         JOIN groups g ON g.chat_id = x.chat_id AND g.deleted_at IS NULL AND g.is_approved = true
          JOIN members m ON m.telegram_id = x.telegram_id AND m.deleted_at IS NULL
          WHERE ag.admin_id = $1 AND x.status = 'pending' AND x.deleted_at IS NULL) AS pending,
         (SELECT count(*) FROM memberships x JOIN admin_groups ag ON ag.chat_id = x.chat_id
-         JOIN groups g ON g.chat_id = x.chat_id AND g.deleted_at IS NULL
+         JOIN groups g ON g.chat_id = x.chat_id AND g.deleted_at IS NULL AND g.is_approved = true
          JOIN members m ON m.telegram_id = x.telegram_id AND m.deleted_at IS NULL
          WHERE ag.admin_id = $1 AND x.status = 'joined' AND x.deleted_at IS NULL) AS joined,
         (SELECT count(*) FROM message_logs l JOIN admin_groups ag ON ag.chat_id = l.chat_id
-         JOIN groups g ON g.chat_id = l.chat_id AND g.deleted_at IS NULL
+         JOIN groups g ON g.chat_id = l.chat_id AND g.deleted_at IS NULL AND g.is_approved = true
          JOIN members m ON m.telegram_id = l.telegram_id AND m.deleted_at IS NULL
          WHERE ag.admin_id = $1 AND l.status = 'sent' AND l.deleted_at IS NULL) AS sent,
         (SELECT count(*) FROM message_logs l JOIN admin_groups ag ON ag.chat_id = l.chat_id
-         JOIN groups g ON g.chat_id = l.chat_id AND g.deleted_at IS NULL
+         JOIN groups g ON g.chat_id = l.chat_id AND g.deleted_at IS NULL AND g.is_approved = true
          JOIN members m ON m.telegram_id = l.telegram_id AND m.deleted_at IS NULL
          WHERE ag.admin_id = $1 AND l.status = 'failed' AND l.deleted_at IS NULL) AS failed,
         (SELECT count(*) FROM admin_groups ag JOIN groups g ON g.chat_id = ag.chat_id
-         WHERE ag.admin_id = $1 AND g.deleted_at IS NULL) AS groups,
+         WHERE ag.admin_id = $1 AND g.deleted_at IS NULL AND g.is_approved = true) AS groups,
         (SELECT count(*) FROM admin_groups ag JOIN groups g ON g.chat_id = ag.chat_id
          JOIN templates t ON t.id = g.template_id AND t.deleted_at IS NULL
-         WHERE ag.admin_id = $1 AND g.deleted_at IS NULL) AS groups_with_template,
+         WHERE ag.admin_id = $1 AND g.deleted_at IS NULL AND g.is_approved = true) AS groups_with_template,
         (SELECT count(*) FROM templates t WHERE t.deleted_at IS NULL AND (
           t.created_by_admin_id = $1
           OR EXISTS (SELECT 1 FROM admin_templates at WHERE at.admin_id = $1 AND at.template_id = t.id)
           OR EXISTS (SELECT 1 FROM admin_groups ag JOIN groups g ON g.chat_id = ag.chat_id
-                     WHERE ag.admin_id = $1 AND g.deleted_at IS NULL AND g.template_id = t.id)
+                     WHERE ag.admin_id = $1 AND g.deleted_at IS NULL AND g.is_approved = true AND g.template_id = t.id)
         )) AS templates`,
       [aid],
     );
@@ -132,13 +133,13 @@ export function dashboardRoutes(app: FastifyInstance, { db, bot, config }: Deps)
        )
        SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
          (SELECT count(*) FROM join_jobs j JOIN admin_groups ag ON ag.chat_id = j.chat_id JOIN groups g ON g.chat_id = j.chat_id
-          WHERE ag.admin_id = $3 AND g.deleted_at IS NULL AND (j.requested_at AT TIME ZONE $1)::date = d.day) AS requests,
+          WHERE ag.admin_id = $3 AND g.deleted_at IS NULL AND g.is_approved = true AND (j.requested_at AT TIME ZONE $1)::date = d.day) AS requests,
          (SELECT count(*) FROM message_logs l JOIN admin_groups ag ON ag.chat_id = l.chat_id
-          JOIN groups g ON g.chat_id = l.chat_id AND g.deleted_at IS NULL
+          JOIN groups g ON g.chat_id = l.chat_id AND g.deleted_at IS NULL AND g.is_approved = true
           JOIN members m ON m.telegram_id = l.telegram_id AND m.deleted_at IS NULL
           WHERE ag.admin_id = $3 AND l.status = 'sent' AND l.deleted_at IS NULL AND (l.created_at AT TIME ZONE $1)::date = d.day) AS sent,
          (SELECT count(*) FROM message_logs l JOIN admin_groups ag ON ag.chat_id = l.chat_id
-          JOIN groups g ON g.chat_id = l.chat_id AND g.deleted_at IS NULL
+          JOIN groups g ON g.chat_id = l.chat_id AND g.deleted_at IS NULL AND g.is_approved = true
           JOIN members m ON m.telegram_id = l.telegram_id AND m.deleted_at IS NULL
           WHERE ag.admin_id = $3 AND l.status = 'failed' AND l.deleted_at IS NULL AND (l.created_at AT TIME ZONE $1)::date = d.day) AS failed
        FROM d ORDER BY d.day`,
@@ -146,11 +147,13 @@ export function dashboardRoutes(app: FastifyInstance, { db, bot, config }: Deps)
     );
 
     const recent = await db.query(
-      `SELECT x.id, x.status, x.updated_at, x.telegram_id, m.first_name, m.last_name, m.username, g.title AS group_title
+      `SELECT x.id, x.status, x.updated_at,
+         ${showDetails ? 'x.telegram_id, m.first_name, m.last_name, m.username' : 'm.ref_id AS telegram_id, m.first_name, NULL::text AS last_name, NULL::text AS username'},
+         g.title AS group_title
        FROM memberships x
        JOIN admin_groups ag ON ag.chat_id = x.chat_id AND ag.admin_id = $1
        JOIN members m ON m.telegram_id = x.telegram_id AND m.deleted_at IS NULL
-       JOIN groups g ON g.chat_id = x.chat_id AND g.deleted_at IS NULL
+       JOIN groups g ON g.chat_id = x.chat_id AND g.deleted_at IS NULL AND g.is_approved = true
        WHERE x.deleted_at IS NULL
        ORDER BY x.updated_at DESC, x.id DESC LIMIT 8`,
       [aid],
@@ -161,11 +164,12 @@ export function dashboardRoutes(app: FastifyInstance, { db, bot, config }: Deps)
 
   app.get('/logs', { config: { permission: 'data:read' } }, async (req) => {
     const admin = req.admin!;
+    const showDetails = canViewMemberDetails(admin);
     const q = z
       .object({
         ...pageQuery,
         status: z.enum(['sent', 'failed', 'skipped']).optional(),
-        kind: z.enum(['welcome', 'start_reply', 'test']).optional(),
+        kind: z.enum(['welcome', 'start_reply', 'test', 'scheduled']).optional(),
       })
       .parse(req.query);
     const f = filters();
@@ -174,12 +178,12 @@ export function dashboardRoutes(app: FastifyInstance, { db, bot, config }: Deps)
       f.add(
         `(EXISTS (
             SELECT 1 FROM admin_groups ag JOIN groups gx ON gx.chat_id = ag.chat_id
-            WHERE ag.admin_id = ? AND ag.chat_id = l.chat_id AND gx.deleted_at IS NULL
+            WHERE ag.admin_id = ? AND ag.chat_id = l.chat_id AND gx.deleted_at IS NULL AND gx.is_approved = true
           ) OR (
             l.chat_id IS NULL AND l.kind = 'test'
             AND EXISTS (
               SELECT 1 FROM memberships mx JOIN admin_groups ag ON ag.chat_id = mx.chat_id JOIN groups gx ON gx.chat_id = mx.chat_id
-              WHERE mx.telegram_id = l.telegram_id AND mx.deleted_at IS NULL AND gx.deleted_at IS NULL AND ag.admin_id = ?
+              WHERE mx.telegram_id = l.telegram_id AND mx.deleted_at IS NULL AND gx.deleted_at IS NULL AND gx.is_approved = true AND ag.admin_id = ?
             )
             AND EXISTS (
               SELECT 1 FROM templates t WHERE t.id = l.template_id AND t.deleted_at IS NULL AND (
@@ -198,7 +202,9 @@ export function dashboardRoutes(app: FastifyInstance, { db, bot, config }: Deps)
       f.params,
     );
     const items = await db.query(
-      `SELECT l.*, m.first_name, m.last_name, m.username, g.title AS group_title
+      `SELECT l.id,
+         ${showDetails ? 'l.telegram_id, m.first_name, m.last_name, m.username' : 'm.ref_id AS telegram_id, m.first_name, NULL::text AS last_name, NULL::text AS username'},
+         l.chat_id, l.template_id, l.template_name, l.kind, l.status, l.detail, l.created_at, g.title AS group_title
        FROM message_logs l
        JOIN members m ON m.telegram_id = l.telegram_id
        LEFT JOIN groups g ON g.chat_id = l.chat_id AND g.deleted_at IS NULL

@@ -6,6 +6,8 @@ CREATE TABLE IF NOT EXISTS admins (
   password_hash text NOT NULL,
   role text NOT NULL DEFAULT 'admin',
   max_groups integer NOT NULL DEFAULT 1,
+  can_view_member_details boolean NOT NULL DEFAULT false,
+  can_schedule_messages boolean NOT NULL DEFAULT true,
   deleted_at timestamptz,
   deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now()
@@ -24,7 +26,7 @@ BEGIN
   END IF;
 END $$;
 
--- Per-admin group limit (defaults to 1) & soft-delete support on admins.
+-- Per-admin group limit (defaults to 1), privacy & scheduling toggles, and soft-delete support.
 ALTER TABLE admins ADD COLUMN IF NOT EXISTS max_groups integer;
 UPDATE admins SET max_groups = 1 WHERE max_groups IS NULL;
 ALTER TABLE admins ALTER COLUMN max_groups SET DEFAULT 1;
@@ -35,6 +37,17 @@ BEGIN
     ALTER TABLE admins ADD CONSTRAINT admins_max_groups_check CHECK (max_groups >= 0);
   END IF;
 END $$;
+
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS can_view_member_details boolean;
+UPDATE admins SET can_view_member_details = (role = 'super_admin') WHERE can_view_member_details IS NULL;
+ALTER TABLE admins ALTER COLUMN can_view_member_details SET DEFAULT false;
+ALTER TABLE admins ALTER COLUMN can_view_member_details SET NOT NULL;
+
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS can_schedule_messages boolean;
+UPDATE admins SET can_schedule_messages = true WHERE can_schedule_messages IS NULL;
+ALTER TABLE admins ALTER COLUMN can_schedule_messages SET DEFAULT true;
+ALTER TABLE admins ALTER COLUMN can_schedule_messages SET NOT NULL;
+
 ALTER TABLE admins ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 ALTER TABLE admins ADD COLUMN IF NOT EXISTS deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
 
@@ -94,12 +107,18 @@ CREATE TABLE IF NOT EXISTS groups (
   auto_send boolean NOT NULL DEFAULT true,
   auto_approve boolean NOT NULL DEFAULT false,
   invite_link text,
+  is_approved boolean NOT NULL DEFAULT false,
   created_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
   deleted_at timestamptz,
   deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+-- Existing groups in an upgraded database are marked approved; brand-new Telegram-discovered groups default to false.
+ALTER TABLE groups ADD COLUMN IF NOT EXISTS is_approved boolean;
+UPDATE groups SET is_approved = true WHERE is_approved IS NULL;
+ALTER TABLE groups ALTER COLUMN is_approved SET DEFAULT false;
+ALTER TABLE groups ALTER COLUMN is_approved SET NOT NULL;
 ALTER TABLE groups ADD COLUMN IF NOT EXISTS created_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
 ALTER TABLE groups ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 ALTER TABLE groups ADD COLUMN IF NOT EXISTS deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
@@ -120,6 +139,7 @@ CREATE TABLE IF NOT EXISTS admin_templates (
 
 CREATE TABLE IF NOT EXISTS members (
   telegram_id bigint PRIMARY KEY,
+  ref_id serial,
   first_name text NOT NULL DEFAULT '',
   last_name text,
   username text,
@@ -134,6 +154,8 @@ CREATE TABLE IF NOT EXISTS members (
   first_seen_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE members ADD COLUMN IF NOT EXISTS ref_id serial;
+CREATE UNIQUE INDEX IF NOT EXISTS members_ref_id_idx ON members (ref_id);
 ALTER TABLE members ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 ALTER TABLE members ADD COLUMN IF NOT EXISTS deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
 
@@ -216,6 +238,36 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 );
 ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 
+CREATE TABLE IF NOT EXISTS scheduled_messages (
+  id serial PRIMARY KEY,
+  chat_id bigint NOT NULL REFERENCES groups(chat_id) ON UPDATE CASCADE ON DELETE CASCADE,
+  template_id integer REFERENCES templates(id) ON DELETE SET NULL,
+  custom_text text NOT NULL DEFAULT '',
+  scheduled_at timestamptz NOT NULL,
+  repeat_mode text NOT NULL DEFAULT 'once' CHECK (repeat_mode IN ('once', 'daily')),
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'completed', 'cancelled', 'failed')),
+  total_recipients integer NOT NULL DEFAULT 0,
+  sent_count integer NOT NULL DEFAULT 0,
+  failed_count integer NOT NULL DEFAULT 0,
+  error text,
+  created_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
+  started_at timestamptz,
+  completed_at timestamptz,
+  deleted_at timestamptz,
+  deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS scheduled_deliveries (
+  schedule_id integer NOT NULL REFERENCES scheduled_messages(id) ON DELETE CASCADE,
+  telegram_id bigint NOT NULL REFERENCES members(telegram_id) ON DELETE CASCADE,
+  status text NOT NULL,
+  detail text,
+  sent_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (schedule_id, telegram_id)
+);
+
 CREATE INDEX IF NOT EXISTS chat_member_idx ON chat_messages (telegram_id, id DESC);
 CREATE INDEX IF NOT EXISTS chat_unread_idx ON chat_messages (telegram_id) WHERE direction = 'in' AND read_at IS NULL AND deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS memberships_member_idx ON memberships (telegram_id);
@@ -223,4 +275,5 @@ CREATE INDEX IF NOT EXISTS join_jobs_queue_idx ON join_jobs (state, next_run_at)
 CREATE INDEX IF NOT EXISTS logs_created_idx ON message_logs (created_at DESC);
 CREATE INDEX IF NOT EXISTS admin_groups_chat_idx ON admin_groups (chat_id);
 CREATE INDEX IF NOT EXISTS admin_templates_template_idx ON admin_templates (template_id);
+CREATE INDEX IF NOT EXISTS schedules_due_idx ON scheduled_messages (status, scheduled_at) WHERE deleted_at IS NULL;
 `;

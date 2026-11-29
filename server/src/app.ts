@@ -9,13 +9,14 @@ import type { Update } from 'grammy/types';
 import { GrammyError, HttpError } from 'grammy';
 import { ZodError } from 'zod';
 import { findSession } from './auth.js';
-import { hasPermission, type AuthAdmin, type Permission } from './rbac.js';
+import { adminHasPermission, type AuthAdmin, type Permission } from './rbac.js';
 import { authRoutes, SESSION_COOKIE } from './routes/auth.js';
 import { chatRoutes } from './routes/chats.js';
 import type { Deps } from './routes/common.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { groupRoutes } from './routes/groups.js';
 import { memberRoutes } from './routes/members.js';
+import { scheduleRoutes } from './routes/schedules.js';
 import { templateRoutes } from './routes/templates.js';
 import { userRoutes } from './routes/users.js';
 import { describeError } from './telegram.js';
@@ -97,7 +98,7 @@ export async function buildApp(deps: Deps, handleUpdate: (u: Update) => Promise<
         req.admin = token ? await findSession(db, token) : undefined;
         if (!req.admin) return reply.status(401).send({ error: 'Please sign in' });
         if (cfg.permission) {
-          if (!hasPermission(req.admin.role, cfg.permission)) {
+          if (!adminHasPermission(req.admin, cfg.permission)) {
             return reply.status(403).send({ error: 'You do not have permission to perform this action' });
           }
         } else if (!cfg.authenticated && req.admin.role !== 'super_admin') {
@@ -111,6 +112,7 @@ export async function buildApp(deps: Deps, handleUpdate: (u: Update) => Promise<
       templateRoutes(api, deps);
       memberRoutes(api, deps);
       chatRoutes(api, deps);
+      scheduleRoutes(api, deps);
     },
     { prefix: '/api' },
   );

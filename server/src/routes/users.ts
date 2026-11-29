@@ -10,6 +10,8 @@ interface AdminUserRow {
   username: string;
   role: Role;
   max_groups: number;
+  can_view_member_details: boolean;
+  can_schedule_messages: boolean;
   created_at: Date;
   group_ids: number[];
   template_ids: number[];
@@ -32,7 +34,7 @@ const maxGroupsSchema = z.coerce.number().int().min(0, 'Group limit cannot be ne
 const idListSchema = z.array(z.coerce.number().int()).max(1000);
 
 const SELECT_USERS = `
-  SELECT a.id, a.username, a.role, a.max_groups, a.created_at,
+  SELECT a.id, a.username, a.role, a.max_groups, a.can_view_member_details, a.can_schedule_messages, a.created_at,
     COALESCE((
       SELECT json_agg(ag.chat_id ORDER BY ag.assigned_at ASC)
       FROM admin_groups ag JOIN groups g ON g.chat_id = ag.chat_id
@@ -50,8 +52,7 @@ const SELECT_USERS = `
 const uniq = (ids: number[]) => [...new Set(ids)];
 
 export function userRoutes(app: FastifyInstance, { db }: Deps) {
-  const getUser = (id: number) =>
-    db.one<AdminUserRow>(`${SELECT_USERS} AND a.id = $1`, [id]);
+  const getUser = (id: number) => db.one<AdminUserRow>(`${SELECT_USERS} AND a.id = $1`, [id]);
 
   app.get('/users', { config: { permission: 'users:manage' } }, () =>
     db.query<AdminUserRow>(
@@ -66,6 +67,8 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         password: passwordSchema,
         role: roleSchema.default('admin'),
         maxGroups: maxGroupsSchema.default(1),
+        canViewMemberDetails: z.boolean().default(false),
+        canScheduleMessages: z.boolean().default(true),
         groupIds: idListSchema.default([]),
         templateIds: idListSchema.default([]),
       })
@@ -88,7 +91,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
     try {
       const createdId = await db.tx(async (q) => {
         for (const chatId of groupIds) {
-          const [g] = await q.query('SELECT 1 FROM groups WHERE chat_id = $1 AND deleted_at IS NULL', [chatId]);
+          const [g] = await q.query('SELECT is_approved FROM groups WHERE chat_id = $1 AND deleted_at IS NULL', [chatId]);
           if (!g) throw new ApiError(400, `Group ${chatId} was not found`);
         }
         for (const tplId of templateIds) {
@@ -97,8 +100,16 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         }
 
         const [created] = await q.query<{ id: number }>(
-          `INSERT INTO admins (username, password_hash, role, max_groups) VALUES ($1, $2, $3, $4) RETURNING id`,
-          [body.username, passwordHash, body.role, body.maxGroups],
+          `INSERT INTO admins (username, password_hash, role, max_groups, can_view_member_details, can_schedule_messages)
+           VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+          [
+            body.username,
+            passwordHash,
+            body.role,
+            body.maxGroups,
+            body.role === 'super_admin' ? true : body.canViewMemberDetails,
+            body.role === 'super_admin' ? true : body.canScheduleMessages,
+          ],
         );
 
         for (const chatId of groupIds) {
@@ -129,6 +140,8 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         role: roleSchema.optional(),
         password: passwordSchema.optional(),
         maxGroups: maxGroupsSchema.optional(),
+        canViewMemberDetails: z.boolean().optional(),
+        canScheduleMessages: z.boolean().optional(),
         groupIds: idListSchema.optional(),
         templateIds: idListSchema.optional(),
       })
@@ -137,6 +150,8 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
           v.role !== undefined ||
           v.password !== undefined ||
           v.maxGroups !== undefined ||
+          v.canViewMemberDetails !== undefined ||
+          v.canScheduleMessages !== undefined ||
           v.groupIds !== undefined ||
           v.templateIds !== undefined,
         { message: 'Provide at least one field to update' },
@@ -209,9 +224,18 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         `UPDATE admins SET
            role = COALESCE($2, role),
            password_hash = COALESCE($3, password_hash),
-           max_groups = COALESCE($4, max_groups)
+           max_groups = COALESCE($4, max_groups),
+           can_view_member_details = COALESCE($5, can_view_member_details),
+           can_schedule_messages = COALESCE($6, can_schedule_messages)
          WHERE id = $1`,
-        [id, body.role ?? null, passwordHash, body.maxGroups ?? null],
+        [
+          id,
+          body.role ?? null,
+          passwordHash,
+          body.maxGroups ?? null,
+          body.canViewMemberDetails ?? null,
+          body.canScheduleMessages ?? null,
+        ],
       );
 
       if (groupIds !== undefined) {

@@ -195,8 +195,8 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
     const row = await db.one<TemplateRow & { group_id: number | null; group_title: string | null }>(
       `SELECT t.*, l.chat_id AS group_id, g.title AS group_title FROM message_logs l
        JOIN templates t ON t.id = l.template_id AND t.deleted_at IS NULL
-       LEFT JOIN groups g ON g.chat_id = l.chat_id AND g.deleted_at IS NULL
-       WHERE l.telegram_id = $1 AND l.template_id = $2 AND l.status = 'sent' AND l.kind IN ('welcome', 'test')
+       LEFT JOIN groups g ON g.chat_id = l.chat_id AND g.deleted_at IS NULL AND g.is_approved = true
+       WHERE l.telegram_id = $1 AND l.template_id = $2 AND l.status = 'sent' AND l.kind IN ('welcome', 'test', 'scheduled')
          AND l.deleted_at IS NULL
        ORDER BY l.id DESC LIMIT 1`,
       [telegramId, id],

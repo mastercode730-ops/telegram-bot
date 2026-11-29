@@ -4,6 +4,7 @@ import { motion } from 'motion/react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Avatar, Badge, cx, EmptyState, ErrorBox, PageHeader, Pagination, Skeleton, StatusBadge } from '../components/ui';
 import { api, query } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { dateTime, fullName } from '../lib/format';
 import type { Log, Page } from '../lib/types';
 
@@ -13,9 +14,10 @@ const TABS = [
   ['failed', 'Failed'],
   ['skipped', 'Skipped'],
 ] as const;
-const KINDS = { welcome: 'Welcome', start_reply: 'Follow-up', test: 'Test' };
+const KINDS = { welcome: 'Welcome', start_reply: 'Follow-up', test: 'Test', scheduled: 'Scheduled' };
 
 export default function Logs() {
+  const { canViewMemberDetails } = useAuth();
   const [params, setParams] = useSearchParams();
   const status = params.get('status') ?? '';
   const kind = params.get('kind') ?? '';
@@ -64,7 +66,10 @@ export default function Logs() {
                 <Avatar name={fullName(l)} id={l.telegram_id} />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Link to={`/members?open=${l.telegram_id}`} className="truncate text-sm font-medium hover:text-accent">
+                    <Link
+                      to={canViewMemberDetails ? `/members?open=${l.telegram_id}` : `/inbox/${l.telegram_id}`}
+                      className="truncate text-sm font-medium hover:text-accent"
+                    >
                       {fullName(l)}
                     </Link>
                     <Badge tone="blue">{KINDS[l.kind]}</Badge>

@@ -13,6 +13,7 @@ import Inbox from './pages/Inbox';
 import Login from './pages/Login';
 import Logs from './pages/Logs';
 import Members from './pages/Members';
+import Schedules from './pages/Schedules';
 import Settings from './pages/Settings';
 import TemplateEditor from './pages/TemplateEditor';
 import Templates from './pages/Templates';
@@ -71,6 +72,7 @@ export default function App() {
           <Route path="groups" element={<Groups />} />
           <Route path="templates" element={<Templates />} />
           <Route path="templates/:id" element={<TemplateEditor />} />
+          <Route path="schedules" element={<Schedules />} />
           <Route path="members" element={<Members />} />
           <Route path="logs" element={<Logs />} />
           <Route

@@ -1,0 +1,142 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { buildVars, render, TEXT_LIMIT } from '../format.js';
+import { canAccessGroup, canAccessTemplate, isSuperAdmin } from '../rbac.js';
+import { ApiError, idParam, type Deps } from './common.js';
+
+const createScheduleSchema = z
+  .object({
+    chatId: z.coerce.number().int(),
+    templateId: z.number().int().nullable().default(null),
+    customText: z.string().trim().max(8000).default(''),
+    scheduledAt: z.string().datetime({ offset: true, message: 'Pick a valid date and time' }),
+    repeatMode: z.enum(['once', 'daily']).default('once'),
+  })
+  .superRefine((v, ctx) => {
+    if (v.templateId === null && !v.customText.trim()) {
+      ctx.addIssue({ code: 'custom', message: 'Choose a template or write a message' });
+    }
+    if (v.templateId === null && v.customText.trim()) {
+      const longest = buildVars({ first_name: 'x'.repeat(64), last_name: 'x'.repeat(64) }, 'x'.repeat(128));
+      const out = render(v.customText, longest);
+      if (out.error) ctx.addIssue({ code: 'custom', message: out.error });
+      else if (out.length > TEXT_LIMIT) {
+        ctx.addIssue({ code: 'custom', message: `Message can be too long: Telegram allows ${TEXT_LIMIT} characters.` });
+      }
+    }
+  });
+
+export function scheduleRoutes(app: FastifyInstance, { db }: Deps) {
+  const select = `
+    SELECT s.*, g.title AS group_title, t.name AS template_name, a.username AS created_by_username
+    FROM scheduled_messages s
+    JOIN groups g ON g.chat_id = s.chat_id AND g.deleted_at IS NULL
+    LEFT JOIN templates t ON t.id = s.template_id AND t.deleted_at IS NULL
+    LEFT JOIN admins a ON a.id = s.created_by_admin_id
+  `;
+
+  app.get('/schedules', { config: { permission: 'schedules:read' } }, (req) => {
+    const admin = req.admin!;
+    if (isSuperAdmin(admin)) {
+      return db.query(`${select} WHERE s.deleted_at IS NULL ORDER BY s.scheduled_at DESC, s.id DESC LIMIT 200`);
+    }
+    return db.query(
+      `${select}
+       WHERE s.deleted_at IS NULL
+         AND g.is_approved = true
+         AND EXISTS (SELECT 1 FROM admin_groups ag WHERE ag.admin_id = $1 AND ag.chat_id = s.chat_id)
+       ORDER BY s.scheduled_at DESC, s.id DESC LIMIT 200`,
+      [admin.id],
+    );
+  });
+
+  app.get('/schedules/audience', { config: { permission: 'schedules:read' } }, async (req) => {
+    const { chatId } = z.object({ chatId: z.coerce.number().int() }).parse(req.query);
+    if (!(await canAccessGroup(db, req.admin!, chatId))) {
+      throw new ApiError(403, 'You do not have access to this group');
+    }
+    const row = await db.one<{ total: number; reachable: number }>(
+      `SELECT
+         count(*)::int AS total,
+         count(*) FILTER (WHERE m.reachability = 'reachable')::int AS reachable
+       FROM memberships x
+       JOIN members m ON m.telegram_id = x.telegram_id AND m.deleted_at IS NULL
+       WHERE x.chat_id = $1 AND x.status = 'joined' AND x.deleted_at IS NULL`,
+      [chatId],
+    );
+    return row ?? { total: 0, reachable: 0 };
+  });
+
+  app.post('/schedules', { config: { permission: 'schedules:write' } }, async (req) => {
+    const body = createScheduleSchema.parse(req.body);
+    const admin = req.admin!;
+
+    if (!(await canAccessGroup(db, admin, body.chatId))) {
+      throw new ApiError(403, 'You do not have access to schedule messages for this group');
+    }
+    const group = await db.one<{ is_approved: boolean }>(
+      'SELECT is_approved FROM groups WHERE chat_id = $1 AND deleted_at IS NULL',
+      [body.chatId],
+    );
+    if (!group?.is_approved) {
+      throw new ApiError(400, 'Approve this group first before scheduling messages for it');
+    }
+
+    if (body.templateId !== null) {
+      if (!(await canAccessTemplate(db, admin, body.templateId))) {
+        throw new ApiError(400, 'That template is not available for your account');
+      }
+    }
+
+    const scheduledDate = new Date(body.scheduledAt);
+    if (Number.isNaN(scheduledDate.getTime())) {
+      throw new ApiError(400, 'Invalid schedule date and time');
+    }
+
+    const created = await db.one<{ id: number }>(
+      `INSERT INTO scheduled_messages (chat_id, template_id, custom_text, scheduled_at, repeat_mode, created_by_admin_id)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+      [
+        body.chatId,
+        body.templateId,
+        body.templateId !== null ? '' : body.customText,
+        scheduledDate,
+        body.repeatMode,
+        admin.id,
+      ],
+    );
+
+    return db.one(`${select} WHERE s.id = $1`, [created!.id]);
+  });
+
+  app.post('/schedules/:id/cancel', { config: { permission: 'schedules:write' } }, async (req) => {
+    const { id } = idParam.parse(req.params);
+    const row = await db.one<{ chat_id: number; status: string }>(
+      'SELECT chat_id, status FROM scheduled_messages WHERE id = $1 AND deleted_at IS NULL',
+      [id],
+    );
+    if (!row) throw new ApiError(404, 'Scheduled message not found');
+    if (!(await canAccessGroup(db, req.admin!, row.chat_id))) {
+      throw new ApiError(403, 'You do not have access to this scheduled message');
+    }
+    if (row.status !== 'pending') {
+      throw new ApiError(409, 'Only pending scheduled messages can be cancelled');
+    }
+    await db.query(`UPDATE scheduled_messages SET status = 'cancelled', updated_at = now() WHERE id = $1`, [id]);
+    return db.one(`${select} WHERE s.id = $1`, [id]);
+  });
+
+  /** Soft-deletes a scheduled message from the portal while keeping all records & delivery history safe in DB. */
+  app.delete('/schedules/:id', { config: { permission: 'schedules:delete' } }, async (req) => {
+    const { id } = idParam.parse(req.params);
+    await db.query(
+      `UPDATE scheduled_messages
+       SET deleted_at = now(), deleted_by_admin_id = $2,
+           status = CASE WHEN status = 'pending' THEN 'cancelled' ELSE status END,
+           updated_at = now()
+       WHERE id = $1 AND deleted_at IS NULL`,
+      [id, req.admin!.id],
+    );
+    return { ok: true };
+  });
+}

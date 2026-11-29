@@ -11,6 +11,7 @@ const SOURCES: Record<Message['source'], string> = {
   auto: 'Automatic reply',
   test: 'Test message',
   reply: 'Reply',
+  scheduled: 'Scheduled broadcast',
 };
 
 export const KIND_LABELS: Record<string, string> = {

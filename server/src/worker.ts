@@ -25,6 +25,7 @@ interface JobGroup {
   title: string;
   auto_send: boolean;
   auto_approve: boolean;
+  is_approved: boolean;
   template_id: number | null;
 }
 
@@ -87,10 +88,22 @@ export function createWorker(db: Db, bot: BotContext) {
     const job = await db.one<Job>(`SELECT * FROM join_jobs WHERE id = $1 AND state = 'queued'`, [id]);
     if (!job) return;
     const group = await db.one<JobGroup>(
-      'SELECT title, auto_send, auto_approve, template_id FROM groups WHERE chat_id = $1 AND deleted_at IS NULL',
+      'SELECT title, auto_send, auto_approve, is_approved, template_id FROM groups WHERE chat_id = $1 AND deleted_at IS NULL',
       [job.chat_id],
     );
     if (!group) return;
+    // Never send welcomes or approve joins for a group until a Super Admin approves it.
+    if (!group.is_approved) {
+      await addLog(db, {
+        telegramId: job.telegram_id,
+        chatId: job.chat_id,
+        kind: 'welcome',
+        status: 'skipped',
+        detail: 'Group is awaiting Super Admin approval',
+      });
+      await db.query(`UPDATE join_jobs SET welcome_status = 'skipped' WHERE id = $1`, [job.id]);
+      return finish(job.id, 'waiting_approval');
+    }
 
     if (job.welcome_status === 'pending') {
       if (!(await sendWelcome(job, group))) return;

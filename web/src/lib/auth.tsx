@@ -12,6 +12,8 @@ export const ROLE_LABELS: Record<Role, string> = {
 interface AuthContextValue {
   user: AuthUser;
   isSuperAdmin: boolean;
+  canViewMemberDetails: boolean;
+  canScheduleMessages: boolean;
   can: (permission: Permission) => boolean;
 }
 
@@ -22,6 +24,8 @@ export function AuthProvider({ user, children }: { user: AuthUser; children: Rea
     () => ({
       user,
       isSuperAdmin: user.role === 'super_admin',
+      canViewMemberDetails: user.role === 'super_admin' || user.canViewMemberDetails,
+      canScheduleMessages: user.role === 'super_admin' || user.canScheduleMessages,
       can: (permission) => user.permissions.includes(permission),
     }),
     [user],

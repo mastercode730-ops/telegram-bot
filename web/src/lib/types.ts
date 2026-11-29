@@ -13,6 +13,9 @@ export type Permission =
   | 'groups:manage'
   | 'groups:delete'
   | 'members:delete'
+  | 'schedules:read'
+  | 'schedules:write'
+  | 'schedules:delete'
   | 'users:manage'
   | 'settings:manage';
 
@@ -21,6 +24,8 @@ export interface AuthUser {
   username: string;
   role: Role;
   maxGroups: number;
+  canViewMemberDetails: boolean;
+  canScheduleMessages: boolean;
   permissions: Permission[];
 }
 
@@ -29,6 +34,8 @@ export interface AdminAccount {
   username: string;
   role: Role;
   max_groups: number;
+  can_view_member_details: boolean;
+  can_schedule_messages: boolean;
   group_ids: number[];
   template_ids: number[];
   created_at: string;
@@ -56,6 +63,7 @@ export interface Group {
   auto_send: boolean;
   auto_approve: boolean;
   invite_link: string | null;
+  is_approved: boolean;
   joined_count: number;
   pending_count: number;
   assigned_admins?: { id: number; username: string }[];
@@ -118,7 +126,7 @@ export interface Log {
   username?: string | null;
   group_title: string | null;
   template_name: string | null;
-  kind: 'welcome' | 'start_reply' | 'test';
+  kind: 'welcome' | 'start_reply' | 'test' | 'scheduled';
   status: 'sent' | 'failed' | 'skipped';
   detail: string | null;
   created_at: string;
@@ -177,7 +185,7 @@ export interface ChatEntity {
 export interface ChatMessage {
   id: number;
   direction: 'in' | 'out';
-  source: 'user' | 'welcome' | 'start_reply' | 'auto' | 'test' | 'reply';
+  source: 'user' | 'welcome' | 'start_reply' | 'auto' | 'test' | 'reply' | 'scheduled';
   tg_message_id: number | null;
   kind: string;
   text: string;
@@ -218,4 +226,24 @@ export interface ChatThread {
   member: Pick<Member, 'telegram_id' | 'first_name' | 'last_name' | 'username' | 'reachability'>;
   messages: ChatMessage[];
   total: number;
+}
+
+export interface ScheduledMessage {
+  id: number;
+  chat_id: number;
+  group_title: string;
+  template_id: number | null;
+  template_name: string | null;
+  custom_text: string;
+  scheduled_at: string;
+  repeat_mode: 'once' | 'daily';
+  status: 'pending' | 'running' | 'completed' | 'cancelled' | 'failed';
+  total_recipients: number;
+  sent_count: number;
+  failed_count: number;
+  error: string | null;
+  created_by_username: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  created_at: string;
 }

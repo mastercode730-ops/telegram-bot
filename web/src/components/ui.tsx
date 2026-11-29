@@ -70,6 +70,9 @@ const STATUS: Record<string, [Tone, string]> = {
   sent: ['green', 'Sent'],
   failed: ['red', 'Failed'],
   skipped: ['gray', 'Skipped'],
+  running: ['blue', 'Sending'],
+  completed: ['green', 'Completed'],
+  cancelled: ['gray', 'Cancelled'],
 };
 
 export function StatusBadge({ value }: { value: string }) {

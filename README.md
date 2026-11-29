@@ -111,21 +111,20 @@ web/src/
 
 ## Roles & permissions (RBAC)
 
-- **Super Admin**: Full access to everything, including system settings, bot/group configuration, portal removals, declining join requests, assigning groups/templates, setting per-admin group limits, and managing portal user accounts (**Users & Roles**). The initial account created from `.env` (and any existing account upgraded from an earlier version) is automatically a **Super Admin**.
-- **Admin**: Scoped role created by a Super Admin with a configurable **max groups limit** (defaults to `1`, editable by Super Admin) and access strictly limited to their assigned/added groups:
-  1. **Groups (up to limit)**: Can add/connect and manage only their own assigned groups up to their `max_groups` limit (cannot remove groups).
-  2. **Template Management**: Can add new templates and edit templates assigned to them or created by them (cannot delete templates or view other admins' templates).
-  3. **Chat (Inbox)**: Can view private chats and send replies only for members of their groups.
-  4. **Request Management**: Can view incoming join requests and approve them for their groups (cannot decline requests).
-  5. **Data Access**: Scoped dashboard metrics, groups, members, CSV export, and message logs for their groups only.
+- **Super Admin (Owner)**: Full control over everything—approves or leaves Telegram groups, configures bot/group settings, assigns groups & templates, sets per-Admin group limits (`max_groups`), controls per-Admin **Show user personal details** and **Allow message scheduling** switches, manages portal accounts (**Users & Roles**), and accesses system settings.
+- **Admin (Client)**: Strictly restricted to Super-Admin-granted access:
+  1. **Groups (read-only)**: Can only view groups approved and assigned by a Super Admin (up to `max_groups`, default `1`). Cannot add, configure, or remove groups.
+  2. **Template Management**: Can add new templates and edit templates assigned to them or created by them (cannot delete templates).
+  3. **Chat (Inbox)**: Can view and reply to private chats for members of their assigned groups. When **Show user personal details** is off (default), Telegram User IDs, `@username`, bio, phone, profile drawer, and CSV export are stripped/blocked on both API and UI.
+  4. **Request Management**: Can view and approve incoming join requests for their assigned groups (cannot decline requests).
+  5. **Scheduled Broadcasts**: Can schedule one-time or daily group broadcasts (templates or custom messages) to reachable members of their assigned groups when enabled by Super Admin.
 
 ## Soft deletion (DB preservation)
 
-All portal removal/delete actions (removing templates, groups, members, or portal user accounts) perform **soft deletes** (`deleted_at` + `deleted_by_admin_id`): items disappear from the portal while every record stays safely preserved in PostgreSQL.
+All portal removal/delete actions (removing templates, groups, members, scheduled messages, or portal user accounts) perform **soft deletes** (`deleted_at` + `deleted_by_admin_id`): items disappear from the portal while every record stays safely preserved in PostgreSQL.
 
 ## Known limits
 
-- No broadcasts or scheduled follow-ups yet.
 - Member counts include only people the bot has seen since it was added.
 - If the server stops between sending a message and recording it, that message can be sent twice.
   A network error during sending can also cause this when the send is retried.

@@ -27,8 +27,12 @@ export function groupRoutes(app: FastifyInstance, { db, bot }: Deps) {
        LEFT JOIN templates t ON t.id = g.template_id AND t.deleted_at IS NULL
        WHERE g.deleted_at IS NULL
          AND ($1::bigint IS NULL OR g.chat_id = $1::bigint)
-         ${superAdmin ? '' : 'AND EXISTS (SELECT 1 FROM admin_groups ag WHERE ag.admin_id = $2 AND ag.chat_id = g.chat_id)'}
-       ORDER BY g.created_at DESC`,
+         ${
+           superAdmin
+             ? ''
+             : 'AND g.is_approved = true AND EXISTS (SELECT 1 FROM admin_groups ag WHERE ag.admin_id = $2 AND ag.chat_id = g.chat_id)'
+         }
+       ORDER BY g.is_approved ASC, g.created_at DESC`,
       superAdmin ? [chatId] : [chatId, admin.id],
     );
   };
@@ -43,75 +47,26 @@ export function groupRoutes(app: FastifyInstance, { db, bot }: Deps) {
     return group;
   };
 
-  /** Reads the group's current details and the bot's permissions from Telegram. */
-  async function sync(admin: AuthAdmin, ref: number | string, claiming = false) {
+  /** Reads the group's current details and the bot's permissions from Telegram. Super Admin only. */
+  async function sync(admin: AuthAdmin, ref: number | string, approve = false) {
     const { api, info } = connectedBot(bot);
     const chat = await api.getChat(ref);
     if (chat.type === 'private') throw new ApiError(400, 'That is a private chat, not a group or channel');
-
-    if (claiming && !isSuperAdmin(admin)) {
-      const existing = await db.one<{
-        chat_id: number;
-        deleted_at: Date | null;
-        created_by_admin_id: number | null;
-        template_id: number | null;
-      }>('SELECT chat_id, deleted_at, created_by_admin_id, template_id FROM groups WHERE chat_id = $1', [chat.id]);
-
-      const alreadyMine = Boolean(
-        await db.one('SELECT 1 FROM admin_groups WHERE admin_id = $1 AND chat_id = $2', [admin.id, chat.id]),
-      );
-
-      if (!alreadyMine || existing?.deleted_at) {
-        const used = await db.one<{ n: number }>(
-          `SELECT count(*)::int AS n FROM admin_groups ag JOIN groups g ON g.chat_id = ag.chat_id
-           WHERE ag.admin_id = $1 AND g.deleted_at IS NULL`,
-          [admin.id],
-        );
-        if ((used?.n ?? 0) >= admin.max_groups) {
-          throw new ApiError(
-            403,
-            `You have reached your group limit (${admin.max_groups}). Ask a Super Admin to increase your limit.`,
-          );
-        }
-
-        if (existing && !existing.deleted_at) {
-          const otherAdmin = await db.one(
-            `SELECT 1 FROM admin_groups ag JOIN admins a ON a.id = ag.admin_id
-             WHERE ag.chat_id = $1 AND ag.admin_id <> $2 AND a.deleted_at IS NULL`,
-            [chat.id, admin.id],
-          );
-          if (otherAdmin) {
-            throw new ApiError(403, 'This group is already assigned to another admin');
-          }
-          if (existing.created_by_admin_id !== null || existing.template_id !== null) {
-            throw new ApiError(403, 'This group is already managed in the portal. Ask a Super Admin to assign it to you.');
-          }
-        }
-      }
-    }
-
     const me = await api.getChatMember(chat.id, info.id);
     await upsertGroup(db, chat);
     await setBotMembership(db, chat.id, me as { status: string; can_invite_users?: boolean });
-
-    if (claiming) {
+    if (approve) {
       await db.query(
-        'UPDATE groups SET created_by_admin_id = COALESCE(created_by_admin_id, $2) WHERE chat_id = $1',
+        'UPDATE groups SET is_approved = true, created_by_admin_id = COALESCE(created_by_admin_id, $2), updated_at = now() WHERE chat_id = $1',
         [chat.id, admin.id],
       );
-      if (!isSuperAdmin(admin)) {
-        await db.query('INSERT INTO admin_groups (admin_id, chat_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [
-          admin.id,
-          chat.id,
-        ]);
-      }
     }
-
     return getGroup(admin, chat.id);
   }
 
   app.get('/groups', { config: { permission: 'data:read' } }, (req) => list(req.admin!));
 
+  // Super Admin ONLY: connect/add a group (automatically marked approved).
   app.post('/groups', { config: { permission: 'groups:manage' } }, async (req) => {
     const { chat } = z.object({ chat: z.string().trim().min(2).max(100) }).parse(req.body);
     if (!/^(-\d+|@\w+)$/.test(chat)) {
@@ -120,6 +75,7 @@ export function groupRoutes(app: FastifyInstance, { db, bot }: Deps) {
     return sync(req.admin!, chat.startsWith('@') ? chat : Number(chat), true);
   });
 
+  // Super Admin ONLY: update group settings (template, auto-send, auto-approve).
   app.patch('/groups/:id', { config: { permission: 'groups:manage' } }, async (req) => {
     const { id } = idParam.parse(req.params);
     const body = z
@@ -132,7 +88,7 @@ export function groupRoutes(app: FastifyInstance, { db, bot }: Deps) {
     await getGroup(req.admin!, id);
     if (body.templateId) {
       const ok = await canAccessTemplate(db, req.admin!, body.templateId);
-      if (!ok) throw new ApiError(400, 'That template is not available for your account');
+      if (!ok) throw new ApiError(400, 'That template no longer exists');
     }
     await db.query(
       `UPDATE groups SET
@@ -146,12 +102,49 @@ export function groupRoutes(app: FastifyInstance, { db, bot }: Deps) {
     return getGroup(req.admin!, id);
   });
 
+  // Super Admin ONLY: approve a group that was discovered in Telegram.
+  app.post('/groups/:id/approve', { config: { permission: 'groups:manage' } }, async (req) => {
+    const { id } = idParam.parse(req.params);
+    await getGroup(req.admin!, id);
+    await db.query('UPDATE groups SET is_approved = true, updated_at = now() WHERE chat_id = $1 AND deleted_at IS NULL', [id]);
+    return getGroup(req.admin!, id);
+  });
+
+  // Super Admin ONLY: make the bot leave an unauthorized Telegram group and soft-delete it from the portal.
+  app.post('/groups/:id/leave', { config: { permission: 'groups:manage' } }, async (req) => {
+    const { id } = idParam.parse(req.params);
+    await getGroup(req.admin!, id);
+    const { api } = connectedBot(bot);
+    try {
+      await api.leaveChat(id);
+    } catch (err) {
+      // Ignore if the bot already left or was kicked.
+      if (!(err instanceof GrammyError && /not a member|kicked|chat not found/i.test(err.description))) {
+        throw err;
+      }
+    }
+    await db.tx(async (q) => {
+      await q.query(
+        `UPDATE groups SET bot_status = 'left', can_invite_users = false, is_approved = false,
+           deleted_at = now(), deleted_by_admin_id = $2, updated_at = now()
+         WHERE chat_id = $1 AND deleted_at IS NULL`,
+        [id, req.admin!.id],
+      );
+      await q.query('UPDATE memberships SET deleted_at = now(), updated_at = now() WHERE chat_id = $1 AND deleted_at IS NULL', [
+        id,
+      ]);
+    });
+    return { ok: true };
+  });
+
+  // Super Admin ONLY: refresh group from Telegram.
   app.post('/groups/:id/refresh', { config: { permission: 'groups:manage' } }, async (req) => {
     const { id } = idParam.parse(req.params);
     await getGroup(req.admin!, id);
-    return sync(req.admin!, id);
+    return sync(req.admin!, id, false);
   });
 
+  // Super Admin ONLY: create invite link.
   app.post('/groups/:id/invite-link', { config: { permission: 'groups:manage' } }, async (req) => {
     const { id } = idParam.parse(req.params);
     await getGroup(req.admin!, id);
@@ -180,8 +173,8 @@ export function groupRoutes(app: FastifyInstance, { db, bot }: Deps) {
   app.post('/memberships/:id/:action', { config: { authenticated: true } }, async (req) => {
     const { id, action } = idParam.extend({ action: z.enum(['approve', 'decline']) }).parse(req.params);
     requirePermission(req, action === 'approve' ? 'requests:approve' : 'requests:decline');
-    const m = await db.one<{ chat_id: number; telegram_id: number; status: string }>(
-      `SELECT x.chat_id, x.telegram_id, x.status
+    const m = await db.one<{ chat_id: number; telegram_id: number; status: string; is_approved: boolean }>(
+      `SELECT x.chat_id, x.telegram_id, x.status, g.is_approved
        FROM memberships x
        JOIN groups g ON g.chat_id = x.chat_id AND g.deleted_at IS NULL
        JOIN members mb ON mb.telegram_id = x.telegram_id AND mb.deleted_at IS NULL
@@ -191,6 +184,9 @@ export function groupRoutes(app: FastifyInstance, { db, bot }: Deps) {
     if (!m) throw new ApiError(409, 'This request is no longer pending');
     if (!(await canAccessGroup(db, req.admin!, m.chat_id))) {
       throw new ApiError(403, 'You do not have access to this group');
+    }
+    if (!m.is_approved) {
+      throw new ApiError(403, 'This group must be approved by a Super Admin first');
     }
     if (m.status !== 'pending') throw new ApiError(409, 'This request is no longer pending');
     if (

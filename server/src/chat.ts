@@ -1,8 +1,8 @@
 /** Stores the private conversation between each person and the bot. */
 import type { Queryable } from './db.js';
 
-/** Who produced a message: the person, an automatic bot message, or an admin typing in the portal. */
-export type ChatSource = 'user' | 'welcome' | 'start_reply' | 'auto' | 'test' | 'reply';
+/** Who produced a message: the person, an automatic bot message, a scheduled broadcast, or an admin typing in the portal. */
+export type ChatSource = 'user' | 'welcome' | 'start_reply' | 'auto' | 'test' | 'reply' | 'scheduled';
 
 export interface Entity {
   type: string;

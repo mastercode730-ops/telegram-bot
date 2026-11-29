@@ -8,7 +8,7 @@ import {
   SESSION_DAYS,
   verifyPassword,
 } from '../auth.js';
-import { permissionsForRole, type AuthAdmin, type Role } from '../rbac.js';
+import { canViewMemberDetails, permissionsForAdmin, type AuthAdmin } from '../rbac.js';
 import { ApiError, type Deps } from './common.js';
 
 export const SESSION_COOKIE = 'session';
@@ -18,7 +18,9 @@ const authResponse = (user: AuthAdmin) => ({
   username: user.username,
   role: user.role,
   maxGroups: user.max_groups,
-  permissions: permissionsForRole(user.role),
+  canViewMemberDetails: canViewMemberDetails(user),
+  canScheduleMessages: user.role === 'super_admin' || user.can_schedule_messages,
+  permissions: permissionsForAdmin(user),
 });
 
 export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
@@ -29,8 +31,9 @@ export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
       const { username, password } = z
         .object({ username: z.string().max(100), password: z.string().max(200) })
         .parse(req.body);
-      const admin = await db.one<{ id: number; username: string; password_hash: string; role: Role; max_groups: number }>(
-        'SELECT id, username, password_hash, role, max_groups FROM admins WHERE username = $1 AND deleted_at IS NULL',
+      const admin = await db.one<AuthAdmin & { password_hash: string }>(
+        `SELECT id, username, password_hash, role, max_groups, can_view_member_details, can_schedule_messages
+         FROM admins WHERE username = $1 AND deleted_at IS NULL`,
         [username],
       );
       // Hash even for unknown users so response time does not reveal which usernames exist.

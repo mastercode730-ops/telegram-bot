@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CircleCheck, Copy, Link2, Plus, RefreshCw, Trash2, TriangleAlert, UsersRound } from 'lucide-react';
+import { Check, CircleCheck, Copy, Link2, LogOut, Plus, RefreshCw, ShieldAlert, Trash2, TriangleAlert, UsersRound } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
@@ -42,8 +42,15 @@ function GroupCard({
     onSettled: refresh,
   });
   const action = useMutation({
-    mutationFn: (name: 'refresh' | 'invite-link') => api(`${base}/${name}`, { method: 'POST' }),
-    onSuccess: (_d, name) => toast.success(name === 'refresh' ? 'Group updated from Telegram' : 'Invite link created'),
+    mutationFn: (name: 'refresh' | 'invite-link' | 'approve') => api(`${base}/${name}`, { method: 'POST' }),
+    onSuccess: (_d, name) =>
+      toast.success(
+        name === 'refresh'
+          ? 'Group updated from Telegram'
+          : name === 'approve'
+            ? 'Group approved — bot is now active here'
+            : 'Invite link created',
+      ),
     onError: toast.error,
     onSettled: refresh,
   });
@@ -72,11 +79,51 @@ function GroupCard({
             {group.chat_id}
           </p>
         </div>
-        <Badge tone={issue ? 'amber' : 'green'}>
-          {issue ? <TriangleAlert className="size-3.5" /> : <CircleCheck className="size-3.5" />}
-          {issue ? 'Needs attention' : 'Ready'}
-        </Badge>
+        {!group.is_approved ? (
+          <Badge tone="amber">
+            <ShieldAlert className="size-3.5" />
+            Awaiting approval
+          </Badge>
+        ) : (
+          <Badge tone={issue ? 'amber' : 'green'}>
+            {issue ? <TriangleAlert className="size-3.5" /> : <CircleCheck className="size-3.5" />}
+            {issue ? 'Needs attention' : 'Ready'}
+          </Badge>
+        )}
       </div>
+
+      {!group.is_approved && canManage && (
+        <div className="space-y-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200">
+          <p>
+            This group was added in Telegram without Super Admin approval. The bot will <b>not</b> send welcome messages or approve joins until you approve it.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" icon={Check} loading={action.isPending && action.variables === 'approve'} onClick={() => action.mutate('approve')}>
+              Approve group
+            </Button>
+            <ConfirmButton
+              size="sm"
+              variant="secondary"
+              icon={LogOut}
+              title="Leave this Telegram group?"
+              message={`The bot will immediately leave “${group.title}” in Telegram and hide it from the portal (records remain archived in the database).`}
+              confirmLabel="Leave group"
+              onConfirm={async () => {
+                try {
+                  await api(`${base}/leave`, { method: 'POST' });
+                  toast.success('Bot left the group');
+                  refresh();
+                } catch (err) {
+                  toast.error(err);
+                  throw err;
+                }
+              }}
+            >
+              Leave Telegram group
+            </ConfirmButton>
+          </div>
+        </div>
+      )}
 
       {issue && <p className="rounded-xl bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200">{issue}</p>}
 
@@ -230,24 +277,16 @@ export default function Groups() {
     <>
       <PageHeader
         title="Groups"
-        subtitle={isSuperAdmin ? 'Choose what happens when someone asks to join' : 'Manage your assigned groups and welcome settings'}
+        subtitle={isSuperAdmin ? 'Approve groups, assign templates, and control what happens when someone joins' : 'View your Super-Admin-assigned groups'}
         actions={
-          canManage && (
-            <>
-              {!isSuperAdmin && (
-                <Badge tone={atLimit ? 'amber' : 'blue'}>
-                  Groups: {usedGroups} / {user.maxGroups}
-                </Badge>
-              )}
-              <Button
-                icon={Plus}
-                disabled={atLimit}
-                title={atLimit ? `Group limit reached (${user.maxGroups}). Ask a Super Admin to increase your limit.` : undefined}
-                onClick={() => setAdding(true)}
-              >
-                Add group
-              </Button>
-            </>
+          canManage ? (
+            <Button icon={Plus} onClick={() => setAdding(true)}>
+              Add group
+            </Button>
+          ) : (
+            <Badge tone={atLimit ? 'amber' : 'blue'}>
+              Assigned: {usedGroups} / {user.maxGroups}
+            </Badge>
           )
         }
       />
@@ -278,12 +317,12 @@ export default function Groups() {
           icon={UsersRound}
           title="No groups yet"
           text={
-            atLimit
-              ? 'Your group limit is currently 0. Ask a Super Admin to increase your limit or assign a group to your account.'
-              : 'Add your bot as an admin of a group, then connect it here with its chat ID or @username.'
+            canManage
+              ? 'Make your bot an admin of a group and approve it here, or add it with its chat ID or @username.'
+              : 'No groups have been assigned to your account yet. Contact a Super Admin to assign a group.'
           }
           action={
-            canManage && !atLimit && (
+            canManage && (
               <Button icon={Plus} onClick={() => setAdding(true)}>
                 Add group
               </Button>

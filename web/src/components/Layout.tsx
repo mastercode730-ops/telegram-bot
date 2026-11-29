@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Inbox, LayoutDashboard, LogOut, Menu, MessageSquareText, Moon, ScrollText, Send, Settings, ShieldCheck, Sun, Users, UsersRound } from 'lucide-react';
+import { CalendarClock, Inbox, LayoutDashboard, LogOut, Menu, MessageSquareText, Moon, ScrollText, Send, Settings, ShieldCheck, Sun, Users, UsersRound } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useState } from 'react';
 import { NavLink, useLocation, useOutlet } from 'react-router-dom';
@@ -13,6 +13,7 @@ const NAV: { to: string; label: string; icon: typeof LayoutDashboard; permission
   { to: '/inbox', label: 'Inbox', icon: Inbox, permission: 'chat:access' },
   { to: '/groups', label: 'Groups', icon: UsersRound, permission: 'data:read' },
   { to: '/templates', label: 'Templates', icon: MessageSquareText, permission: 'templates:read' },
+  { to: '/schedules', label: 'Schedules', icon: CalendarClock, permission: 'schedules:read' },
   { to: '/members', label: 'Members', icon: Users, permission: 'data:read' },
   { to: '/logs', label: 'Message logs', icon: ScrollText, permission: 'data:read' },
   { to: '/users', label: 'Users & Roles', icon: ShieldCheck, permission: 'users:manage' },

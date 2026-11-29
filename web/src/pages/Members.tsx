@@ -169,6 +169,7 @@ function MemberPanel({ id, onClose }: { id: number | null; onClose: () => void }
 }
 
 export default function Members() {
+  const { canViewMemberDetails } = useAuth();
   const [params, setParams] = useSearchParams();
   const get = (k: string) => params.get(k) ?? '';
   const set = (changes: Record<string, string>) =>
@@ -198,7 +199,7 @@ export default function Members() {
     refetchInterval: 8000,
   });
   const groups = useQuery({ queryKey: ['groups'], queryFn: () => api<Group[]>('/groups') });
-  const openId = get('open') ? Number(get('open')) : null;
+  const openId = canViewMemberDetails && get('open') ? Number(get('open')) : null;
   const filtered = Object.values(filters).some(Boolean);
 
   const select = (key: string, label: string, options: [string, string][]) => (
@@ -216,19 +217,32 @@ export default function Members() {
     <>
       <PageHeader
         title="Members"
-        subtitle="Everyone your bot has seen"
+        subtitle={canViewMemberDetails ? 'Everyone your bot has seen' : 'Incoming requests and members in your assigned groups'}
         actions={
-          <a href={`/api/members/export.csv${query(filters)}`} download tabIndex={-1}>
-            <Button variant="secondary" icon={Download}>
-              Export CSV
-            </Button>
-          </a>
+          canViewMemberDetails && (
+            <a href={`/api/members/export.csv${query(filters)}`} download tabIndex={-1}>
+              <Button variant="secondary" icon={Download}>
+                Export CSV
+              </Button>
+            </a>
+          )
         }
       />
+      {!canViewMemberDetails && (
+        <p className="card mb-4 px-4 py-3 text-xs text-muted">
+          Personal details (Telegram ID, @username, bio, phone, and CSV export) are hidden by Super Admin. Open any conversation in <b>Inbox</b> to chat.
+        </p>
+      )}
       <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
         <div className="relative min-w-52 flex-1">
           <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" />
-          <input className="field pl-9" placeholder="Search name, username or Telegram ID" aria-label="Search members" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <input
+            className="field pl-9"
+            placeholder={canViewMemberDetails ? 'Search name, username or Telegram ID' : 'Search by first name'}
+            aria-label="Search members"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
         </div>
         {select('groupId', 'All groups', (groups.data ?? []).map((g) => [String(g.chat_id), g.title]))}
         {select('status', 'Any status', [['pending', 'Pending'], ['joined', 'Joined'], ['declined', 'Declined'], ['left', 'Left'], ['removed', 'Removed'], ['closed', 'Closed']])}
@@ -263,16 +277,26 @@ export default function Members() {
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: Math.min(i, 12) * 0.025 }}
-                  className="flex cursor-pointer flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3 transition-colors hover:bg-subtle/70"
-                  onClick={() => set({ open: String(m.telegram_id) })}
+                  className={`flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3 transition-colors ${canViewMemberDetails ? 'cursor-pointer hover:bg-subtle/70' : ''}`}
+                  onClick={() => canViewMemberDetails && set({ open: String(m.telegram_id) })}
                 >
                   <Avatar name={fullName(m)} id={m.telegram_id} />
-                  <button className="min-w-0 flex-1 text-left">
+                  <div className="min-w-0 flex-1 text-left">
                     <span className="block truncate text-sm font-medium">{fullName(m)}</span>
-                    <span className="block truncate text-xs text-muted">
-                      {m.username ? `@${m.username} · ` : ''}ID {m.telegram_id}
-                    </span>
-                  </button>
+                    {canViewMemberDetails ? (
+                      <span className="block truncate text-xs text-muted">
+                        {m.username ? `@${m.username} · ` : ''}ID {m.telegram_id}
+                      </span>
+                    ) : (
+                      <Link
+                        to={`/inbox/${m.telegram_id}`}
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex items-center gap-1 text-xs text-accent hover:underline"
+                      >
+                        <MessagesSquare className="size-3" /> Open chat
+                      </Link>
+                    )}
+                  </div>
                   <div className="hidden w-48 min-w-0 md:block">
                     <p className="truncate text-sm">{latest?.groupTitle ?? 'No group'}</p>
                     <p className="text-xs text-muted">

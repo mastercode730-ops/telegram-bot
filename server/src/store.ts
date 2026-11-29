@@ -61,7 +61,7 @@ export async function addLog(
     telegramId: number;
     chatId?: number | null;
     template?: { id: number; name: string } | null;
-    kind: 'welcome' | 'start_reply' | 'test';
+    kind: 'welcome' | 'start_reply' | 'test' | 'scheduled';
     status: 'sent' | 'failed' | 'skipped';
     detail?: string;
   },

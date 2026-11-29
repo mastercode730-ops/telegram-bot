@@ -2,29 +2,33 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Eye, EyeOff, KeyRound, Shield, ShieldCheck, SlidersHorizontal, Trash2, UserPlus, X } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useToast } from '../components/toast';
-import { Avatar, Badge, Button, ConfirmButton, cx, ErrorBox, Field, Modal, PageHeader, Skeleton } from '../components/ui';
+import { Avatar, Badge, Button, ConfirmButton, cx, ErrorBox, Field, Modal, PageHeader, Skeleton, Switch } from '../components/ui';
 import { api } from '../lib/api';
 import { ROLE_LABELS, useAuth } from '../lib/auth';
 import { dateTime } from '../lib/format';
 import type { AdminAccount, Group, Role, Template } from '../lib/types';
 
 const ADMIN_ALLOWED = [
-  'Add & manage their own groups up to their max groups limit',
+  'View & reply to Inbox chats for their Super-Admin-assigned groups',
   'Add new templates and edit templates assigned to or created by them',
-  'View & reply to chats and approve requests for their groups only',
-  'View scoped dashboard metrics, members, and logs for their groups',
+  'View & approve pending requests for their assigned groups',
+  'Schedule group messages (only when enabled by Super Admin)',
 ];
 
 const ADMIN_RESTRICTED = [
-  'Cannot view other admins’ groups, members, chats, logs, or templates',
-  'Cannot exceed the group limit set by Super Admin (default: 1)',
-  'Cannot remove groups, templates, or member data from the portal',
-  'Cannot decline requests, change settings, or manage users/roles',
+  'Cannot add, modify, or remove groups — all bot & group control is Super Admin only',
+  'Cannot view user personal details (ID, @username, bio, phone, CSV) unless enabled',
+  'Cannot see other admins’ groups, templates, chats, logs, or schedules',
+  'Cannot decline requests, delete records, access settings, or manage users',
 ];
 
 function AssignmentPickers({
   maxGroups,
   onMaxGroupsChange,
+  canViewMemberDetails,
+  onCanViewMemberDetailsChange,
+  canScheduleMessages,
+  onCanScheduleMessagesChange,
   groups,
   templates,
   selectedGroups,
@@ -34,6 +38,10 @@ function AssignmentPickers({
 }: {
   maxGroups: number;
   onMaxGroupsChange: (n: number) => void;
+  canViewMemberDetails: boolean;
+  onCanViewMemberDetailsChange: (v: boolean) => void;
+  canScheduleMessages: boolean;
+  onCanScheduleMessagesChange: (v: boolean) => void;
   groups: Group[];
   templates: Template[];
   selectedGroups: number[];
@@ -43,9 +51,24 @@ function AssignmentPickers({
 }) {
   return (
     <div className="space-y-4">
+      <div className="space-y-3 rounded-xl border border-line bg-subtle/40 p-3.5">
+        <Switch
+          label="Show user personal details"
+          hint="Off (default): Admin only sees Inbox conversations. Telegram User ID, @username, bio, phone, profile panel, and CSV export stay hidden."
+          checked={canViewMemberDetails}
+          onChange={onCanViewMemberDetailsChange}
+        />
+        <Switch
+          label="Allow message scheduling"
+          hint="Let this Admin schedule broadcasts to their assigned groups."
+          checked={canScheduleMessages}
+          onChange={onCanScheduleMessagesChange}
+        />
+      </div>
+
       <Field
         label="Max groups limit"
-        hint="Maximum number of groups this Admin can add or be assigned (default: 1)."
+        hint="Maximum number of groups that can be assigned to this Admin (default: 1)."
       >
         <input
           className="field"
@@ -66,11 +89,11 @@ function AssignmentPickers({
             {selectedGroups.length} / {maxGroups} selected
           </span>
         }
-        hint="This Admin will only see these groups (and any groups they connect within their limit) and their data."
+        hint="Only Super Admin can connect/approve groups and assign them here."
       >
         {groups.length === 0 ? (
           <p className="rounded-xl border border-line bg-subtle/50 px-3 py-2.5 text-xs text-muted">
-            No groups connected yet. You can assign groups later or let this Admin add up to {maxGroups} group{maxGroups === 1 ? '' : 's'}.
+            No groups connected yet. Connect and approve a group in Groups first, then assign it here.
           </p>
         ) : (
           <div className="max-h-36 space-y-1 overflow-y-auto rounded-xl border border-line p-2">
@@ -93,7 +116,7 @@ function AssignmentPickers({
                     className="size-4 accent-blue-600"
                   />
                   <span className="min-w-0 flex-1 truncate">{g.title}</span>
-                  <span className="shrink-0 font-mono text-[11px] text-muted">{g.chat_id}</span>
+                  {!g.is_approved && <Badge tone="amber">Unapproved</Badge>}
                 </label>
               );
             })}
@@ -149,6 +172,8 @@ function CreateUserModal({
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<Role>('admin');
   const [maxGroups, setMaxGroups] = useState(1);
+  const [canViewMemberDetails, setCanViewMemberDetails] = useState(false);
+  const [canScheduleMessages, setCanScheduleMessages] = useState(true);
   const [groupIds, setGroupIds] = useState<number[]>([]);
   const [templateIds, setTemplateIds] = useState<number[]>([]);
   const [show, setShow] = useState(false);
@@ -164,6 +189,8 @@ function CreateUserModal({
           password,
           role,
           maxGroups: role === 'admin' ? maxGroups : 1,
+          canViewMemberDetails: role === 'admin' ? canViewMemberDetails : true,
+          canScheduleMessages: role === 'admin' ? canScheduleMessages : true,
           groupIds: role === 'admin' ? groupIds : [],
           templateIds: role === 'admin' ? templateIds : [],
         },
@@ -174,6 +201,8 @@ function CreateUserModal({
       setPassword('');
       setRole('admin');
       setMaxGroups(1);
+      setCanViewMemberDetails(false);
+      setCanScheduleMessages(true);
       setGroupIds([]);
       setTemplateIds([]);
       setShow(false);
@@ -197,7 +226,7 @@ function CreateUserModal({
             className="field"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
-            placeholder="e.g. operator1"
+            placeholder="e.g. client1"
             aria-label="Username"
             minLength={2}
             maxLength={50}
@@ -230,12 +259,12 @@ function CreateUserModal({
           label="Role"
           hint={
             role === 'admin'
-              ? 'Scoped only to their assigned/added groups and assigned/own templates.'
-              : 'Full access to all groups, templates, data, settings, and user management.'
+              ? 'Client role: strictly limited to Super-Admin-assigned groups, permissions, and privacy settings.'
+              : 'Full owner access to all groups, templates, data, settings, and user management.'
           }
         >
           <select className="field" aria-label="Role" value={role} onChange={(e) => setRole(e.target.value as Role)}>
-            <option value="admin">Admin (scoped & limited)</option>
+            <option value="admin">Admin (client — restricted)</option>
             <option value="super_admin">Super Admin (full access)</option>
           </select>
         </Field>
@@ -244,6 +273,10 @@ function CreateUserModal({
           <AssignmentPickers
             maxGroups={maxGroups}
             onMaxGroupsChange={setMaxGroups}
+            canViewMemberDetails={canViewMemberDetails}
+            onCanViewMemberDetailsChange={setCanViewMemberDetails}
+            canScheduleMessages={canScheduleMessages}
+            onCanScheduleMessagesChange={setCanScheduleMessages}
             groups={groups}
             templates={templates}
             selectedGroups={groupIds}
@@ -280,12 +313,16 @@ function AccessModal({
   const toast = useToast();
   const client = useQueryClient();
   const [maxGroups, setMaxGroups] = useState(1);
+  const [canViewMemberDetails, setCanViewMemberDetails] = useState(false);
+  const [canScheduleMessages, setCanScheduleMessages] = useState(true);
   const [groupIds, setGroupIds] = useState<number[]>([]);
   const [templateIds, setTemplateIds] = useState<number[]>([]);
 
   useEffect(() => {
     if (!target) return;
     setMaxGroups(target.max_groups);
+    setCanViewMemberDetails(target.can_view_member_details);
+    setCanScheduleMessages(target.can_schedule_messages);
     setGroupIds(target.group_ids ?? []);
     setTemplateIds(target.template_ids ?? []);
   }, [target]);
@@ -296,10 +333,10 @@ function AccessModal({
     mutationFn: () =>
       api<AdminAccount>(`/users/${target!.id}`, {
         method: 'PATCH',
-        body: { maxGroups, groupIds, templateIds },
+        body: { maxGroups, canViewMemberDetails, canScheduleMessages, groupIds, templateIds },
       }),
     onSuccess: (updated) => {
-      toast.success(`Updated access & group limit for “${updated.username}”`);
+      toast.success(`Updated permissions & access for “${updated.username}”`);
       client.invalidateQueries({ queryKey: ['users'] });
       client.invalidateQueries({ queryKey: ['groups'] });
       onClose();
@@ -313,11 +350,15 @@ function AccessModal({
   };
 
   return (
-    <Modal open={target !== null} onClose={onClose} title={target ? `Access & limits · ${target.username}` : 'Access & limits'}>
+    <Modal open={target !== null} onClose={onClose} title={target ? `Permissions & access · ${target.username}` : 'Permissions & access'}>
       <form onSubmit={submit} className="space-y-4">
         <AssignmentPickers
           maxGroups={maxGroups}
           onMaxGroupsChange={setMaxGroups}
+          canViewMemberDetails={canViewMemberDetails}
+          onCanViewMemberDetailsChange={setCanViewMemberDetails}
+          canScheduleMessages={canScheduleMessages}
+          onCanScheduleMessagesChange={setCanScheduleMessages}
           groups={groups}
           templates={templates}
           selectedGroups={groupIds}
@@ -335,7 +376,7 @@ function AccessModal({
             Cancel
           </Button>
           <Button type="submit" loading={save.isPending} disabled={groupIds.length > maxGroups}>
-            Save access
+            Save permissions
           </Button>
         </div>
       </form>
@@ -431,7 +472,7 @@ export default function Users() {
     <>
       <PageHeader
         title="Users & Roles"
-        subtitle="Manage Super Admin and scoped Admin accounts, group limits, and template assignments"
+        subtitle="Control Super Admin and client Admin accounts, privacy visibility, scheduling, and group limits"
         actions={
           <Button icon={UserPlus} onClick={() => setCreating(true)}>
             Add user
@@ -446,12 +487,12 @@ export default function Users() {
               <ShieldCheck className="size-4.5" />
             </span>
             <div>
-              <h2 className="text-sm font-semibold">Super Admin</h2>
-              <p className="text-xs text-muted">Full system and administrative control</p>
+              <h2 className="text-sm font-semibold">Super Admin (Owner)</h2>
+              <p className="text-xs text-muted">Full bot, group, privacy, and portal control</p>
             </div>
           </div>
           <p className="text-sm text-muted">
-            Sees and controls everything across all groups, templates, chats, members, logs, settings, and user accounts. Portal removals hide items from the UI while keeping all records safely archived in the database.
+            Controls everything: approves/connects Telegram groups, assigns groups &amp; templates, controls per-Admin user personal detail visibility, scheduling access, and group limits. Portal removals archive records safely in PostgreSQL.
           </p>
         </section>
 
@@ -461,8 +502,8 @@ export default function Users() {
               <Shield className="size-4.5" />
             </span>
             <div>
-              <h2 className="text-sm font-semibold">Admin</h2>
-              <p className="text-xs text-muted">Scoped to assigned/added groups & configurable group limit</p>
+              <h2 className="text-sm font-semibold">Admin (Client)</h2>
+              <p className="text-xs text-muted">Restricted strictly to Super-Admin-granted access</p>
             </div>
           </div>
           <div className="grid gap-3 text-xs sm:grid-cols-2">
@@ -516,9 +557,17 @@ export default function Users() {
                       <Badge tone={account.role === 'super_admin' ? 'blue' : 'gray'}>{ROLE_LABELS[account.role]}</Badge>
                       {isSelf && <Badge tone="green">You</Badge>}
                       {account.role === 'admin' && (
-                        <Badge tone={(account.group_ids?.length ?? 0) >= account.max_groups ? 'amber' : 'gray'}>
-                          Groups: {account.group_ids?.length ?? 0} / {account.max_groups}
-                        </Badge>
+                        <>
+                          <Badge tone={(account.group_ids?.length ?? 0) >= account.max_groups ? 'amber' : 'gray'}>
+                            Groups: {account.group_ids?.length ?? 0} / {account.max_groups}
+                          </Badge>
+                          <Badge tone={account.can_view_member_details ? 'green' : 'gray'}>
+                            {account.can_view_member_details ? 'Details visible' : 'Details hidden'}
+                          </Badge>
+                          <Badge tone={account.can_schedule_messages ? 'blue' : 'gray'}>
+                            {account.can_schedule_messages ? 'Scheduling on' : 'Scheduling off'}
+                          </Badge>
+                        </>
                       )}
                     </div>
                     <p className="mt-0.5 text-xs text-muted">
@@ -537,7 +586,7 @@ export default function Users() {
                   <div className="flex flex-wrap items-center gap-2">
                     {account.role === 'admin' && (
                       <Button variant="secondary" size="sm" icon={SlidersHorizontal} onClick={() => setAccessTarget(account)}>
-                        Access & limits
+                        Permissions & access
                       </Button>
                     )}
 

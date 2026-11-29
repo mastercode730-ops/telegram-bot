@@ -8,6 +8,7 @@ import { loadConfig } from '../src/config.js';
 import { openDb, type Db } from '../src/db.js';
 import { buildVars, render } from '../src/format.js';
 import { csvCell } from '../src/routes/members.js';
+import { createScheduler, type Scheduler } from '../src/scheduler.js';
 import { SCHEMA } from '../src/schema.js';
 import { createApi, type BotContext } from '../src/telegram.js';
 import { createUpdateHandler } from '../src/updates.js';
@@ -43,6 +44,7 @@ const bot: BotContext = {
 const config = loadConfig({ BOT_MODE: 'webhook', BOT_TOKEN: '1:test', PUBLIC_URL: 'https://example.com', WEBHOOK_SECRET: 'a'.repeat(32) });
 let db: Db;
 let worker: Worker;
+let scheduler: Scheduler;
 let app: Awaited<ReturnType<typeof buildApp>>;
 let handle: (u: Update) => Promise<void>;
 let cookie = '';
@@ -100,11 +102,13 @@ before(async () => {
   db = await openDb();
   await ensureAdmin(db, 'admin', 'password123');
   worker = createWorker(db, bot);
+  scheduler = createScheduler(db, bot);
   handle = createUpdateHandler(db, bot, worker, 'Privacy text');
   app = await buildApp({ config, db, bot }, handle);
 });
 
 after(async () => {
+  await scheduler.stop();
   await worker.stop();
   await app.close();
   await db.close();
@@ -178,7 +182,7 @@ test('image upload is checked and attached to the template', async () => {
   assert.equal(updated.status, 200, JSON.stringify(updated.body));
 });
 
-test('join request: sends the welcome BEFORE approving, and saves the member', async () => {
+test('join request: unapproved Telegram group is quarantined until Super Admin approves, then sends welcome BEFORE approving', async () => {
   await handle({
     update_id: ++updateId,
     my_chat_member: {
@@ -186,9 +190,18 @@ test('join request: sends the welcome BEFORE approving, and saves the member', a
       old_chat_member: { status: 'left' }, new_chat_member: { status: 'administrator', can_invite_users: true },
     },
   } as unknown as Update);
-  const patched = await request('PATCH', `/groups/${GROUP.id}`, { templateId, autoApprove: true });
-  assert.equal(patched.status, 200, JSON.stringify(patched.body));
-  assert.equal(patched.body.can_invite_users, true);
+
+  // Before Super Admin approves the group, the bot must NOT send welcomes or auto-approve joins.
+  const preGroup = (await request('GET', '/groups')).body.find((g: any) => g.chat_id === GROUP.id);
+  assert.equal(preGroup.is_approved, false);
+  await request('PATCH', `/groups/${GROUP.id}`, { templateId, autoApprove: true });
+  assert.deepEqual(await run(joinRequest(110)), [], 'unapproved group must not send welcome or approve');
+
+  // Super Admin approves the group; now welcome + auto-approve works normally.
+  const approved = await request('POST', `/groups/${GROUP.id}/approve`);
+  assert.equal(approved.status, 200);
+  assert.equal(approved.body.is_approved, true);
+  assert.equal(approved.body.can_invite_users, true);
 
   const update = joinRequest(111);
   assert.deepEqual(await run(update), ['sendPhoto', 'approveChatJoinRequest']);
@@ -244,9 +257,10 @@ test('manual approval mode sends the welcome and waits for the admin', async () 
   await request('PATCH', `/groups/${GROUP.id}`, { autoApprove: false });
   assert.deepEqual(await run(joinRequest(116)), ['sendPhoto']);
   const list = (await request('GET', '/members?status=pending')).body;
-  assert.equal(list.total, 1);
+  const req116 = list.items.find((m: any) => m.telegram_id === 116).memberships.find((x: any) => x.status === 'pending');
+  assert.ok(req116);
   calls.length = 0;
-  const res = await request('POST', `/memberships/${list.items[0].memberships[0].id}/approve`);
+  const res = await request('POST', `/memberships/${req116.id}/approve`);
   assert.equal(res.status, 200, JSON.stringify(res.body));
   assert.deepEqual(calls.map((c) => c.method), ['approveChatJoinRequest']);
 });
@@ -273,7 +287,7 @@ test('dashboard, search, filters, export, group tools and deletion work', async 
   const dash = await request('GET', '/dashboard?tz=Asia/Kolkata');
   assert.equal(dash.status, 200, JSON.stringify(dash.body));
   assert.equal(dash.body.series.length, 14);
-  assert.equal(dash.body.totals.requests, 6);
+  assert.equal(dash.body.totals.requests, 7);
   assert.equal((await request('GET', '/members?search=%40user112')).body.total, 1);
   assert.equal((await request('GET', `/members?groupId=${GROUP.id}&status=left`)).body.total, 1);
   const csv = await request('GET', '/members/export.csv');
@@ -520,11 +534,13 @@ test('RBAC: Super Admin creates scoped Admins with default max_groups=1 and mana
   );
 });
 
-test('RBAC: Admin sees only their groups/templates/data, enforces max_groups limit, and cannot perform Super Admin actions', async () => {
+test('RBAC: Admin sees only assigned groups/templates, personal details stay hidden unless enabled, and all bot/group controls remain Super Admin only', async () => {
   const login = await request('POST', '/auth/login', { username: 'staff1', password: 'staffpassword123' }, '');
   assert.equal(login.status, 200, JSON.stringify(login.body));
   assert.equal(login.body.role, 'admin');
   assert.equal(login.body.maxGroups, 1);
+  assert.equal(login.body.canViewMemberDetails, false);
+  assert.equal(login.body.canScheduleMessages, true);
   const adminCookie = String(login.res.headers['set-cookie']).split(';')[0];
 
   // Basic status hides system-level configuration from Admin.
@@ -535,21 +551,19 @@ test('RBAC: Admin sees only their groups/templates/data, enforces max_groups lim
   assert.equal('database' in adminStatus.body, false);
   assert.equal('privacyText' in adminStatus.body, false);
 
-  // 1. Group scoping: staff1 sees ONLY GROUP (-100123), NOT -100500.
+  // 1. Group scoping & Super Admin lock: staff1 sees ONLY GROUP (-100123), and CANNOT add/modify/link/approve/leave/delete ANY group.
   const staffGroups = await request('GET', '/groups', undefined, adminCookie);
   assert.equal(staffGroups.status, 200);
   assert.deepEqual(staffGroups.body.map((g: any) => g.chat_id), [GROUP.id]);
-  assert.equal((await request('PATCH', '/groups/-100500', { autoApprove: true }, adminCookie)).status, 403);
-
-  // staff1 is already at max_groups=1, so adding another group is rejected (403).
   assert.equal((await request('POST', '/groups', { chat: '-100777' }, adminCookie)).status, 403);
-
-  // staff1 CAN manage their own assigned group (GROUP), but CANNOT remove it.
-  assert.equal((await request('POST', `/groups/${GROUP.id}/refresh`, undefined, adminCookie)).status, 200);
-  assert.equal((await request('POST', `/groups/${GROUP.id}/invite-link`, undefined, adminCookie)).status, 200);
+  assert.equal((await request('PATCH', `/groups/${GROUP.id}`, { autoApprove: true }, adminCookie)).status, 403);
+  assert.equal((await request('POST', `/groups/${GROUP.id}/refresh`, undefined, adminCookie)).status, 403);
+  assert.equal((await request('POST', `/groups/${GROUP.id}/invite-link`, undefined, adminCookie)).status, 403);
+  assert.equal((await request('POST', `/groups/${GROUP.id}/approve`, undefined, adminCookie)).status, 403);
+  assert.equal((await request('POST', `/groups/${GROUP.id}/leave`, undefined, adminCookie)).status, 403);
   assert.equal((await request('DELETE', `/groups/${GROUP.id}`, undefined, adminCookie)).status, 403);
 
-  // 2. Template scoping: staff1 sees shared template, can create/edit own template, CANNOT delete.
+  // 2. Template scoping: staff1 sees shared template, can create/edit own template, CANNOT delete or see Super Admin private templates.
   const beforeTpls = await request('GET', '/templates', undefined, adminCookie);
   assert.equal(beforeTpls.status, 200);
   assert.equal(beforeTpls.body.length, 1);
@@ -567,7 +581,6 @@ test('RBAC: Admin sees only their groups/templates/data, enforces max_groups lim
   });
   assert.equal(superOnlyTpl.status, 200);
   assert.equal((await request('GET', `/templates/${superOnlyTpl.body.id}`, undefined, adminCookie)).status, 403);
-  assert.equal((await request('PATCH', `/groups/${GROUP.id}`, { templateId: superOnlyTpl.body.id }, adminCookie)).status, 400);
 
   const tplInput = {
     name: 'Staff Template',
@@ -586,29 +599,54 @@ test('RBAC: Admin sees only their groups/templates/data, enforces max_groups lim
   const updatedTpl = await request('PUT', `/templates/${staffTplId}`, { ...tplInput, name: 'Staff Template v2' }, adminCookie);
   assert.equal(updatedTpl.status, 200);
   assert.equal(updatedTpl.body.name, 'Staff Template v2');
-  assert.equal((await request('PATCH', `/groups/${GROUP.id}`, { templateId: staffTplId }, adminCookie)).status, 200);
   assert.equal((await request('DELETE', `/templates/${staffTplId}`, undefined, adminCookie)).status, 403);
 
-  // 3. Data & Chat isolation: user 600 has no membership in GROUP yet -> staff1 cannot access chat/member 600.
+  // 3. Privacy mode (can_view_member_details = false by default):
+  // User 600 chats with bot AND joins GROUP.
   await run(incoming(600, { text: '/start' }));
   await run(incoming(600, { text: 'Need assistance' }));
+  await run(joinRequest(600));
+  const m600 = (await request('GET', '/members/600')).body;
+  const req600 = m600.memberships.find((x: any) => x.status === 'pending');
+  assert.equal((await request('POST', `/memberships/${req600.id}/approve`, undefined, adminCookie)).status, 200);
+
+  // Personal details endpoints are strictly blocked (403) while can_view_member_details = false.
   assert.equal((await request('GET', '/members/600', undefined, adminCookie)).status, 403);
+  assert.equal((await request('GET', '/members/export.csv', undefined, adminCookie)).status, 403);
+  // Real telegram_id 600 cannot be used directly in /chats/600 when details are hidden!
   assert.equal((await request('GET', '/chats/600', undefined, adminCookie)).status, 403);
 
-  // Once user 600 requests to join GROUP (staff1's group), staff1 CAN see member/chat 600 and reply.
-  await run(joinRequest(600));
-  assert.equal((await request('GET', '/members/600', undefined, adminCookie)).status, 200);
-  assert.equal((await request('GET', '/dashboard', undefined, adminCookie)).status, 200);
-  assert.equal((await request('GET', '/members/export.csv', undefined, adminCookie)).status, 200);
-  assert.equal((await request('GET', '/logs', undefined, adminCookie)).status, 200);
-  assert.equal((await request('GET', '/chats/unread', undefined, adminCookie)).status, 200);
-  const chatThread = await request('GET', '/chats/600', undefined, adminCookie);
+  // Inbox list hides real telegram_id, username, and last_name — exposes only opaque ref_id & messages!
+  const maskedChats = await request('GET', '/chats', undefined, adminCookie);
+  assert.equal(maskedChats.status, 200);
+  const chat600Item = maskedChats.body.items.find((c: any) => c.last_text === 'Need assistance');
+  assert.ok(chat600Item);
+  assert.notEqual(chat600Item.telegram_id, 600, 'real Telegram ID must NOT be exposed when details are hidden');
+  assert.equal(chat600Item.username, null);
+  assert.equal(chat600Item.last_name, null);
+
+  // Admin CAN open the Inbox thread and reply using the opaque ref_id!
+  const opaqueRef = chat600Item.telegram_id;
+  const chatThread = await request('GET', `/chats/${opaqueRef}`, undefined, adminCookie);
   assert.equal(chatThread.status, 200);
-  assert.equal((await request('POST', '/chats/600/read', { upTo: chatThread.body.messages.at(-1).id }, adminCookie)).status, 200);
-  const replyRes = await request('POST', '/chats/600/messages', { text: 'Happy to help!' }, adminCookie);
+  assert.equal(chatThread.body.member.telegram_id, opaqueRef);
+  assert.equal(chatThread.body.member.username, null);
+  assert.equal((await request('POST', `/chats/${opaqueRef}/read`, { upTo: chatThread.body.messages.at(-1).id }, adminCookie)).status, 200);
+  const replyRes = await request('POST', `/chats/${opaqueRef}/messages`, { text: 'Happy to help!' }, adminCookie);
   assert.equal(replyRes.status, 200, JSON.stringify(replyRes.body));
-  const afterReply = await request('GET', '/chats/600', undefined, adminCookie);
+  const afterReply = await request('GET', `/chats/${opaqueRef}`, undefined, adminCookie);
   assert.equal(afterReply.body.messages.at(-1).admin_name, 'staff1');
+
+  // Masked /members list hides bio, username, real telegram_id, phone.
+  const maskedMembers = await request('GET', '/members', undefined, adminCookie);
+  assert.equal(maskedMembers.status, 200);
+  assert.ok(maskedMembers.body.items.every((m: any) => m.bio === null && m.username === null && m.phone === null && m.telegram_id !== 600));
+
+  // Super Admin enables canViewMemberDetails for staff1 -> now staff1 can view details & export CSV for GROUP!
+  const staffRow = (await request('GET', '/users')).body.find((u: any) => u.username === 'staff1');
+  assert.equal((await request('PATCH', `/users/${staffRow.id}`, { canViewMemberDetails: true })).status, 200);
+  assert.equal((await request('GET', '/members/600', undefined, adminCookie)).status, 200);
+  assert.equal((await request('GET', '/members/export.csv', undefined, adminCookie)).status, 200);
 
   // 4. Request Management: staff1 can approve in their group, CANNOT decline.
   await run(joinRequest(701));
@@ -622,7 +660,77 @@ test('RBAC: Admin sees only their groups/templates/data, enforces max_groups lim
   assert.equal((await request('POST', `/memberships/${req702.id}/decline`, undefined, adminCookie)).status, 403);
   assert.equal((await request('POST', `/memberships/${req702.id}/decline`)).status, 200);
 
-  // 5. Second Admin (staff2, default max_groups=1) is completely isolated from staff1 & GROUP.
+  // 5. Scheduled group broadcasts:
+  const audience = await request('GET', `/schedules/audience?chatId=${GROUP.id}`, undefined, adminCookie);
+  assert.equal(audience.status, 200);
+  assert.ok(audience.body.reachable >= 1, 'user 600 is joined & reachable in GROUP');
+
+  // Admin cannot schedule for unassigned group -100500 or Super Admin's private template.
+  const pastIso = new Date(Date.now() - 1000).toISOString();
+  assert.equal(
+    (await request('POST', '/schedules', { chatId: -100500, templateId: staffTplId, scheduledAt: pastIso }, adminCookie)).status,
+    403,
+  );
+  assert.equal(
+    (await request('POST', '/schedules', { chatId: GROUP.id, templateId: superOnlyTpl.body.id, scheduledAt: pastIso }, adminCookie)).status,
+    400,
+  );
+
+  // Admin schedules a daily template broadcast for GROUP due immediately -> scheduler delivers to reachable members & queues next day!
+  calls.length = 0;
+  const schedRes = await request(
+    'POST',
+    '/schedules',
+    { chatId: GROUP.id, templateId: staffTplId, scheduledAt: pastIso, repeatMode: 'daily' },
+    adminCookie,
+  );
+  assert.equal(schedRes.status, 200, JSON.stringify(schedRes.body));
+  await scheduler.drain();
+
+  const allScheds = (await request('GET', '/schedules', undefined, adminCookie)).body;
+  const doneSched = allScheds.find((s: any) => s.id === schedRes.body.id);
+  assert.equal(doneSched.status, 'completed');
+  assert.ok(doneSched.sent_count >= 1);
+  assert.equal(doneSched.failed_count, 0);
+  // Daily repeat automatically created the next pending schedule!
+  const nextDaily = allScheds.find((s: any) => s.id !== schedRes.body.id && s.status === 'pending' && s.repeat_mode === 'daily');
+  assert.ok(nextDaily, 'daily schedule must auto-queue next day occurrence');
+  assert.equal((await request('POST', `/schedules/${nextDaily.id}/cancel`, undefined, adminCookie)).status, 200);
+
+  // Admin cannot delete schedule (Super Admin only), and when Super Admin disables scheduling, POST /schedules returns 403.
+  assert.equal((await request('DELETE', `/schedules/${doneSched.id}`, undefined, adminCookie)).status, 403);
+  assert.equal((await request('PATCH', `/users/${staffRow.id}`, { canScheduleMessages: false })).status, 200);
+  assert.equal(
+    (await request('POST', '/schedules', { chatId: GROUP.id, templateId: staffTplId, scheduledAt: pastIso }, adminCookie)).status,
+    403,
+  );
+
+  // Super Admin soft-deletes schedule -> hidden from API, preserved in DB.
+  assert.equal((await request('DELETE', `/schedules/${doneSched.id}`)).status, 200);
+  const softSched = await db.one<{ deleted_at: Date | null }>('SELECT deleted_at FROM scheduled_messages WHERE id = $1', [doneSched.id]);
+  assert.ok(softSched?.deleted_at, 'soft-deleted schedule must stay in DB');
+
+  // 6. Super Admin can leave an unauthorized Telegram group and soft-delete it.
+  await handle({
+    update_id: ++updateId,
+    my_chat_member: {
+      chat: { id: -100999, type: 'supergroup', title: 'Unauthorized Group' },
+      from: { id: 9, is_bot: false, first_name: 'Stranger' },
+      date: now(),
+      old_chat_member: { status: 'left' },
+      new_chat_member: { status: 'member' },
+    },
+  } as unknown as Update);
+  calls.length = 0;
+  assert.equal((await request('POST', '/groups/-100999/leave')).status, 200);
+  assert.ok(calls.some((c) => c.method === 'leaveChat' && c.payload.chat_id === -100999));
+  const leftGrp = await db.one<{ deleted_at: Date | null; is_approved: boolean }>(
+    'SELECT deleted_at, is_approved FROM groups WHERE chat_id = -100999',
+  );
+  assert.ok(leftGrp?.deleted_at);
+  assert.equal(leftGrp?.is_approved, false);
+
+  // 7. Second Admin (staff2) is completely isolated from staff1 & GROUP.
   const staff2 = await request('POST', '/users', { username: 'staff2', password: 'staff2password123', role: 'admin' });
   assert.equal(staff2.status, 200);
   const login2 = await request('POST', '/auth/login', { username: 'staff2', password: 'staff2password123' }, '');
@@ -632,64 +740,46 @@ test('RBAC: Admin sees only their groups/templates/data, enforces max_groups lim
   assert.equal((await request('GET', '/templates', undefined, admin2Cookie)).body.length, 0);
   assert.equal((await request('GET', '/members', undefined, admin2Cookie)).body.total, 0);
   assert.equal((await request('GET', '/chats', undefined, admin2Cookie)).body.total, 0);
+  assert.equal((await request('GET', '/schedules', undefined, admin2Cookie)).body.length, 0);
   assert.equal((await request('GET', '/logs', undefined, admin2Cookie)).body.total, 0);
   assert.equal((await request('GET', '/dashboard', undefined, admin2Cookie)).body.totals.members, 0);
-  // staff2 cannot hijack GROUP (already assigned to staff1)
-  assert.equal((await request('POST', '/groups', { chat: String(GROUP.id) }, admin2Cookie)).status, 403);
-  // staff2 CAN add 1 brand-new group (-100777), then is blocked from adding a 2nd (-100888) until Super Admin increases limit!
-  const g777 = await request('POST', '/groups', { chat: '-100777' }, admin2Cookie);
-  assert.equal(g777.status, 200, JSON.stringify(g777.body));
-  assert.equal((await request('POST', '/groups', { chat: '-100888' }, admin2Cookie)).status, 403);
 
-  // Super Admin increases staff2 maxGroups to 2 -> staff2 can now add -100888!
-  assert.equal((await request('PATCH', `/users/${staff2.body.id}`, { maxGroups: 2 })).status, 200);
-  const g888 = await request('POST', '/groups', { chat: '-100888' }, admin2Cookie);
-  assert.equal(g888.status, 200, JSON.stringify(g888.body));
-  assert.equal((await request('GET', '/groups', undefined, admin2Cookie)).body.length, 2);
-  // staff1 still only sees GROUP, NOT -100777 or -100888!
-  assert.deepEqual((await request('GET', '/groups', undefined, adminCookie)).body.map((g: any) => g.chat_id), [GROUP.id]);
-
-  // 6. Restrictions: member deletion, user/role management, and settings are all 403 for Admin.
+  // 8. Restrictions: member deletion, user/role management, and settings are all 403 for Admin.
   assert.equal((await request('DELETE', '/members/600', undefined, adminCookie)).status, 403);
   assert.equal((await request('GET', '/users', undefined, adminCookie)).status, 403);
   assert.equal((await request('POST', '/users', { username: 'rogue', password: 'password123', role: 'super_admin' }, adminCookie)).status, 403);
   assert.equal((await request('POST', '/auth/password', { currentPassword: 'staffpassword123', newPassword: 'newpassword123' }, adminCookie)).status, 403);
 
-  // 7. Soft deletion keeps ALL portal-removed records safe in DB (templates, groups, users).
+  // 9. Soft deletion keeps ALL portal-removed records safe in DB (templates, groups, users).
   assert.equal((await request('DELETE', `/templates/${staffTplId}`)).status, 200);
   assert.equal((await request('GET', `/templates/${staffTplId}`)).status, 404);
   const softTpl = await db.one<{ deleted_at: Date | null }>('SELECT deleted_at FROM templates WHERE id = $1', [staffTplId]);
   assert.ok(softTpl?.deleted_at, 'soft-deleted template must stay in DB');
 
-  assert.equal((await request('DELETE', '/groups/-100888')).status, 200);
-  assert.equal((await request('GET', '/groups', undefined, admin2Cookie)).body.length, 1);
-  const softGrp = await db.one<{ deleted_at: Date | null }>('SELECT deleted_at FROM groups WHERE chat_id = -100888');
+  assert.equal((await request('DELETE', '/groups/-100500')).status, 200);
+  const softGrp = await db.one<{ deleted_at: Date | null }>('SELECT deleted_at FROM groups WHERE chat_id = -100500');
   assert.ok(softGrp?.deleted_at, 'soft-deleted group must stay in DB');
 
-  // 8. Super Admin user lifecycle + soft-delete user & recreate username.
-  const usersList = (await request('GET', '/users')).body;
-  const staff = usersList.find((u: any) => u.username === 'staff1');
-
-  assert.equal((await request('PATCH', `/users/${staff.id}`, { role: 'super_admin' })).status, 200);
+  // 10. Super Admin user lifecycle + soft-delete user & recreate username.
+  assert.equal((await request('PATCH', `/users/${staffRow.id}`, { role: 'super_admin' })).status, 200);
   assert.equal((await request('GET', '/users', undefined, adminCookie)).status, 200);
 
-  assert.equal((await request('PATCH', `/users/${staff.id}`, { role: 'admin' })).status, 200);
+  assert.equal((await request('PATCH', `/users/${staffRow.id}`, { role: 'admin' })).status, 200);
   assert.equal((await request('GET', '/users', undefined, adminCookie)).status, 403);
 
-  assert.equal((await request('PATCH', `/users/${staff.id}`, { password: 'resetpassword456' })).status, 200);
+  assert.equal((await request('PATCH', `/users/${staffRow.id}`, { password: 'resetpassword456' })).status, 200);
   assert.equal((await request('GET', '/auth/me', undefined, adminCookie)).status, 401);
 
   const relogin = await request('POST', '/auth/login', { username: 'staff1', password: 'resetpassword456' }, '');
   assert.equal(relogin.status, 200);
   const newAdminCookie = String(relogin.res.headers['set-cookie']).split(';')[0];
 
-  assert.equal((await request('DELETE', `/users/${staff.id}`)).status, 200);
+  assert.equal((await request('DELETE', `/users/${staffRow.id}`)).status, 200);
   assert.equal((await request('GET', '/auth/me', undefined, newAdminCookie)).status, 401);
   assert.equal((await request('POST', '/auth/login', { username: 'staff1', password: 'resetpassword456' }, '')).status, 401);
-  const softUser = await db.one<{ deleted_at: Date | null }>('SELECT deleted_at FROM admins WHERE id = $1', [staff.id]);
+  const softUser = await db.one<{ deleted_at: Date | null }>('SELECT deleted_at FROM admins WHERE id = $1', [staffRow.id]);
   assert.ok(softUser?.deleted_at, 'soft-deleted admin must stay in DB');
-  // Because username uniqueness is partial on active rows, recreating "staff1" succeeds while keeping the archived row!
   const recreated = await request('POST', '/users', { username: 'staff1', password: 'newstaffpassword123', role: 'admin' });
   assert.equal(recreated.status, 200);
-  assert.notEqual(recreated.body.id, staff.id);
+  assert.notEqual(recreated.body.id, staffRow.id);
 });
