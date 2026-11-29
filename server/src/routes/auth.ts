@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { recordAudit } from '../audit.js';
 import {
   createSession,
   deleteOtherSessions,
@@ -46,7 +47,19 @@ export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
       const ok = admin
         ? await verifyPassword(password, admin.password_hash)
         : (await hashPassword(password), false);
-      if (!admin || !ok) throw new ApiError(401, 'Wrong username or password');
+      if (!admin || !ok) {
+        await recordAudit(db, req, {
+          action: 'auth.login_failed',
+          category: 'auth',
+          summary: `Failed sign-in attempt for "${username || '(empty)'}"`,
+          targetType: 'admin',
+          targetId: admin?.id ?? null,
+          targetLabel: username || '(empty)',
+          meta: { username, userExists: Boolean(admin) },
+          actor: { id: admin?.id ?? null, username: username || 'unknown', role: admin?.role ?? 'anonymous' },
+        });
+        throw new ApiError(401, 'Wrong username or password');
+      }
 
       // Revoke any previous session cookie present on this browser before issuing a fresh one.
       const prevToken = req.cookies[SESSION_COOKIE];
@@ -55,6 +68,15 @@ export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
       // Browser session cookie (omits maxAge so closing the browser ends the session),
       // backed by server-side absolute (SESSION_HOURS) and idle (SESSION_IDLE_MINUTES) expiry.
       reply.setCookie(SESSION_COOKIE, await createSession(db, admin.id, config.SESSION_HOURS), cookieOpts);
+      await recordAudit(db, req, {
+        action: 'auth.login',
+        category: 'auth',
+        summary: `Signed in to the portal`,
+        targetType: 'admin',
+        targetId: admin.id,
+        targetLabel: admin.username,
+        actor: { id: admin.id, username: admin.username, role: admin.role },
+      });
       return authResponse(admin);
     },
   );
@@ -63,6 +85,14 @@ export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
     const token = req.cookies[SESSION_COOKIE];
     if (token) await deleteSession(db, token);
     reply.clearCookie(SESSION_COOKIE, cookieOpts);
+    await recordAudit(db, req, {
+      action: 'auth.logout',
+      category: 'auth',
+      summary: `Signed out of the portal`,
+      targetType: 'admin',
+      targetId: req.admin!.id,
+      targetLabel: req.admin!.username,
+    });
     return { ok: true };
   });
 
@@ -87,6 +117,14 @@ export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
       }
       await db.query('UPDATE admins SET password_hash = $2 WHERE id = $1', [req.admin!.id, await hashPassword(newPassword)]);
       await deleteOtherSessions(db, req.admin!.id, req.cookies[SESSION_COOKIE]!);
+      await recordAudit(db, req, {
+        action: 'auth.password_changed',
+        category: 'auth',
+        summary: `Changed own account password and revoked other sessions`,
+        targetType: 'admin',
+        targetId: req.admin!.id,
+        targetLabel: req.admin!.username,
+      });
       return { ok: true };
     },
   );

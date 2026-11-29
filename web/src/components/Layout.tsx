@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
   Bot,
   CalendarClock,
+  History,
   Inbox,
   LayoutDashboard,
   LogOut,
@@ -34,6 +35,7 @@ const NAV: { to: string; label: string; icon: typeof LayoutDashboard; permission
   { to: '/logs', label: 'Message logs', icon: ScrollText, permission: 'data:read' },
   { to: '/bots', label: 'Bots', icon: Bot, permission: 'bots:manage' },
   { to: '/users', label: 'Users & Roles', icon: ShieldCheck, permission: 'users:manage' },
+  { to: '/audit-logs', label: 'Audit logs', icon: History, permission: 'audit:read' },
   { to: '/settings', label: 'Settings', icon: Settings, permission: 'settings:manage' },
 ];
 
@@ -123,7 +125,7 @@ function Sidebar({ onNavigate, onLogout, id }: { onNavigate?: () => void; onLogo
   const { user, isSuperAdmin, can } = useAuth();
   const unread = Number(useUnread().data?.messages ?? 0);
   const items = NAV.filter((item) => !item.permission || can(item.permission));
-  const row = 'flex w-full items-center gap-2.5 rounded-xl px-3 py-1.5 text-[13.5px] font-medium transition-colors';
+  const row = 'flex w-full items-center gap-2.5 rounded-xl px-3 py-1.5 text-[13px] font-medium transition-colors';
   return (
     <div className="flex h-full flex-col gap-2.5 p-3">
       <div className="px-2 pt-1 pb-0.5">

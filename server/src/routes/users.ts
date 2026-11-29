@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { recordAudit } from '../audit.js';
 import { deleteOtherSessions, deleteUserSessions, hashPassword } from '../auth.js';
 import { ROLES, type Role } from '../rbac.js';
 import { SESSION_COOKIE } from './auth.js';
@@ -126,7 +127,24 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         }
         return created.id;
       });
-      return getUser(createdId);
+      const createdUser = await getUser(createdId);
+      await recordAudit(db, req, {
+        action: 'user.created',
+        category: 'users',
+        summary: `Created ${body.role === 'super_admin' ? 'Super Admin' : 'Admin'} account "${body.username}"`,
+        targetType: 'admin',
+        targetId: createdId,
+        targetLabel: body.username,
+        meta: {
+          role: body.role,
+          maxGroups: body.maxGroups,
+          canViewMemberDetails: body.role === 'super_admin' ? true : body.canViewMemberDetails,
+          canScheduleMessages: body.role === 'super_admin' ? true : body.canScheduleMessages,
+          groupIds,
+          templateIds,
+        },
+      });
+      return createdUser;
     } catch (err: any) {
       if (err?.code === '23505') throw new ApiError(409, 'That username is already in use');
       throw err;
@@ -264,7 +282,33 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
       }
     }
 
-    return getUser(id);
+    const updatedUser = await getUser(id);
+    const changes: string[] = [];
+    if (body.role !== undefined) changes.push(`role=${body.role}`);
+    if (body.password !== undefined) changes.push('password reset');
+    if (body.maxGroups !== undefined) changes.push(`maxGroups=${body.maxGroups}`);
+    if (body.canViewMemberDetails !== undefined) changes.push(`details=${body.canViewMemberDetails ? 'on' : 'off'}`);
+    if (body.canScheduleMessages !== undefined) changes.push(`scheduling=${body.canScheduleMessages ? 'on' : 'off'}`);
+    if (groupIds !== undefined) changes.push(`${groupIds.length} group(s)`);
+    if (templateIds !== undefined) changes.push(`${templateIds.length} template(s)`);
+    await recordAudit(db, req, {
+      action: 'user.updated',
+      category: 'users',
+      summary: `Updated account "${updatedUser?.username ?? id}" (${changes.join(', ')})`,
+      targetType: 'admin',
+      targetId: id,
+      targetLabel: updatedUser?.username ?? String(id),
+      meta: {
+        role: body.role,
+        passwordReset: body.password !== undefined,
+        maxGroups: body.maxGroups,
+        canViewMemberDetails: body.canViewMemberDetails,
+        canScheduleMessages: body.canScheduleMessages,
+        groupIds,
+        templateIds,
+      },
+    });
+    return updatedUser;
   });
 
   /** Soft-deletes a portal user so all records remain preserved in the database. */
@@ -274,9 +318,9 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
       throw new ApiError(400, 'You cannot delete your own account');
     }
 
-    await db.tx(async (q) => {
-      const [target] = await q.query<{ id: number; role: Role }>(
-        'SELECT id, role FROM admins WHERE id = $1 AND deleted_at IS NULL',
+    const deleted = await db.tx(async (q) => {
+      const [target] = await q.query<{ id: number; username: string; role: Role }>(
+        'SELECT id, username, role FROM admins WHERE id = $1 AND deleted_at IS NULL',
         [id],
       );
       if (!target) throw new ApiError(404, 'User not found');
@@ -289,9 +333,19 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         }
       }
       await q.query('UPDATE admins SET deleted_at = now(), deleted_by_admin_id = $2 WHERE id = $1', [id, req.admin!.id]);
+      return target;
     });
 
     await deleteUserSessions(db, id);
+    await recordAudit(db, req, {
+      action: 'user.deleted',
+      category: 'users',
+      summary: `Removed ${deleted.role === 'super_admin' ? 'Super Admin' : 'Admin'} account "${deleted.username}" from portal`,
+      targetType: 'admin',
+      targetId: id,
+      targetLabel: deleted.username,
+      meta: { role: deleted.role },
+    });
     return { ok: true };
   });
 }

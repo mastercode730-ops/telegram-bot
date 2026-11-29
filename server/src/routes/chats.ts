@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { GrammyError } from 'grammy';
 import { z } from 'zod';
+import { recordAudit } from '../audit.js';
 import { TEXT_LIMIT } from '../format.js';
 import {
   canAccessMember,
@@ -269,8 +270,8 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
       })
       .parse(req.body);
     const { telegramId, botId } = await resolveChatContext(req.admin!, id, bodyBotId);
-    const member = await db.one<{ reachability: string }>(
-      `SELECT COALESCE(mb.reachability, m.reachability) AS reachability
+    const member = await db.one<{ first_name: string; reachability: string }>(
+      `SELECT m.first_name, COALESCE(mb.reachability, m.reachability) AS reachability
        FROM members m
        LEFT JOIN member_bots mb ON mb.bot_id = $2 AND mb.telegram_id = m.telegram_id
        WHERE m.telegram_id = $1 AND m.deleted_at IS NULL`,
@@ -281,7 +282,7 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
     if (member.reachability !== 'reachable') {
       throw new ApiError(409, 'You can reply after this person presses Start or sends the bot a message');
     }
-    const { api } = connectedBot(bots, botId);
+    const { api, info } = connectedBot(bots, botId);
     try {
       await sendReply(db, botId, api, telegramId, text, req.admin!.username);
     } catch (err) {
@@ -291,6 +292,16 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
       }
       throw err;
     }
+    const preview = text.length > 100 ? `${text.slice(0, 100)}…` : text;
+    await recordAudit(db, req, {
+      action: 'chat.replied',
+      category: 'chats',
+      summary: `Replied to ${member.first_name} via @${info.username}: "${preview}"`,
+      targetType: 'member',
+      targetId: telegramId,
+      targetLabel: member.first_name,
+      meta: { botId, botUsername: info.username, messageLength: text.length, preview },
+    });
     return { ok: true };
   });
 

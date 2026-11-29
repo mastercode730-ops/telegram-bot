@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { recordAudit } from '../audit.js';
 import { canAccessMember, canViewMemberDetails, isSuperAdmin, type AuthAdmin } from '../rbac.js';
 import { ApiError, filters, idParam, pageQuery, type Deps } from './common.js';
 
@@ -143,7 +144,8 @@ export function memberRoutes(app: FastifyInstance, { db }: Deps) {
     if (!canViewMemberDetails(admin)) {
       throw new ApiError(403, 'Viewing or exporting personal member details is disabled for your account');
     }
-    const f = memberFilters(memberQuery.parse(req.query), admin);
+    const parsedQuery = memberQuery.parse(req.query);
+    const f = memberFilters(parsedQuery, admin);
     const rows = await db.query(
       `SELECT m.*, g.title AS group_title, x.chat_id, x.status, x.source, x.requested_at, x.joined_at, x.left_at, x.invite_link
        FROM members m
@@ -158,6 +160,21 @@ export function memberRoutes(app: FastifyInstance, { db }: Deps) {
        ${f.where()} ORDER BY m.first_seen_at DESC, m.telegram_id`,
       f.params,
     );
+    await recordAudit(db, req, {
+      action: 'member.exported_csv',
+      category: 'members',
+      summary: `Exported ${rows.length} member row${rows.length === 1 ? '' : 's'} to CSV`,
+      targetType: 'export',
+      targetLabel: 'members.csv',
+      meta: {
+        rowCount: rows.length,
+        groupId: parsedQuery.groupId ?? null,
+        botId: parsedQuery.botId ?? null,
+        status: parsedQuery.status ?? null,
+        reachability: parsedQuery.reachability ?? null,
+        search: parsedQuery.search ?? null,
+      },
+    });
     const columns = [
       'telegram_id', 'first_name', 'last_name', 'username', 'language_code', 'is_premium', 'bio', 'phone',
       'reachability', 'first_seen_at', 'group_title', 'chat_id', 'status', 'source', 'requested_at', 'joined_at',
@@ -213,6 +230,10 @@ export function memberRoutes(app: FastifyInstance, { db }: Deps) {
   /** Soft-deletes a member's data from the portal while keeping all records preserved in the database. */
   app.delete('/members/:id', { config: { permission: 'members:delete' } }, async (req) => {
     const { id } = idParam.parse(req.params);
+    const existing = await db.one<{ first_name: string; username: string | null }>(
+      'SELECT first_name, username FROM members WHERE telegram_id = $1 AND deleted_at IS NULL',
+      [id],
+    );
     await db.tx(async (q) => {
       await q.query(
         'UPDATE members SET deleted_at = now(), deleted_by_admin_id = $2, updated_at = now() WHERE telegram_id = $1 AND deleted_at IS NULL',
@@ -224,6 +245,14 @@ export function memberRoutes(app: FastifyInstance, { db }: Deps) {
       );
       await q.query('UPDATE chat_messages SET deleted_at = now() WHERE telegram_id = $1 AND deleted_at IS NULL', [id]);
       await q.query('UPDATE message_logs SET deleted_at = now() WHERE telegram_id = $1 AND deleted_at IS NULL', [id]);
+    });
+    await recordAudit(db, req, {
+      action: 'member.deleted',
+      category: 'members',
+      summary: `Removed member "${existing?.first_name ?? id}" from portal (records preserved in DB)`,
+      targetType: 'member',
+      targetId: id,
+      targetLabel: existing ? (existing.username ? `${existing.first_name} (@${existing.username})` : existing.first_name) : String(id),
     });
     return { ok: true };
   });

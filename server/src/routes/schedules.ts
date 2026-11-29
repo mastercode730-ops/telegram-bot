@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { recordAudit } from '../audit.js';
 import { buildVars, render, TEXT_LIMIT } from '../format.js';
 import { canAccessGroup, canAccessTemplate, isSuperAdmin } from '../rbac.js';
 import { ApiError, idParam, type Deps } from './common.js';
@@ -120,7 +121,24 @@ export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
       ],
     );
 
-    return db.one(`${select} WHERE s.id = $1`, [created!.id]);
+    const row = await db.one(`${select} WHERE s.id = $1`, [created!.id]);
+    await recordAudit(db, req, {
+      action: 'schedule.created',
+      category: 'schedules',
+      summary: `Scheduled ${body.repeatMode} ${row?.template_name ? `template "${row.template_name}"` : 'custom message'} for "${row?.group_title ?? body.chatId}"`,
+      targetType: 'schedule',
+      targetId: created!.id,
+      targetLabel: row?.group_title ?? String(body.chatId),
+      meta: {
+        chatId: body.chatId,
+        botId,
+        templateId: body.templateId,
+        templateName: row?.template_name ?? null,
+        scheduledAt: scheduledDate.toISOString(),
+        repeatMode: body.repeatMode,
+      },
+    });
+    return row;
   });
 
   app.post('/schedules/:id/cancel', { config: { permission: 'schedules:write' } }, async (req) => {
@@ -137,12 +155,25 @@ export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
       throw new ApiError(409, 'Only pending scheduled messages can be cancelled');
     }
     await db.query(`UPDATE scheduled_messages SET status = 'cancelled', updated_at = now() WHERE id = $1`, [id]);
-    return db.one(`${select} WHERE s.id = $1`, [id]);
+    const updated = await db.one(`${select} WHERE s.id = $1`, [id]);
+    await recordAudit(db, req, {
+      action: 'schedule.cancelled',
+      category: 'schedules',
+      summary: `Cancelled scheduled message #${id} for "${updated?.group_title ?? row.chat_id}"`,
+      targetType: 'schedule',
+      targetId: id,
+      targetLabel: updated?.group_title ?? String(row.chat_id),
+    });
+    return updated;
   });
 
   /** Soft-deletes a scheduled message from the portal while keeping all records & delivery history safe in DB. */
   app.delete('/schedules/:id', { config: { permission: 'schedules:delete' } }, async (req) => {
     const { id } = idParam.parse(req.params);
+    const existing = await db.one<{ group_title: string | null }>(
+      `SELECT g.title AS group_title FROM scheduled_messages s LEFT JOIN groups g ON g.chat_id = s.chat_id WHERE s.id = $1`,
+      [id],
+    );
     await db.query(
       `UPDATE scheduled_messages
        SET deleted_at = now(), deleted_by_admin_id = $2,
@@ -151,6 +182,14 @@ export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
        WHERE id = $1 AND deleted_at IS NULL`,
       [id, req.admin!.id],
     );
+    await recordAudit(db, req, {
+      action: 'schedule.deleted',
+      category: 'schedules',
+      summary: `Removed scheduled message #${id}${existing?.group_title ? ` (${existing.group_title})` : ''} from portal`,
+      targetType: 'schedule',
+      targetId: id,
+      targetLabel: existing?.group_title ?? `Schedule #${id}`,
+    });
     return { ok: true };
   });
 }

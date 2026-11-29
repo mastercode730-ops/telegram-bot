@@ -346,4 +346,25 @@ CREATE INDEX IF NOT EXISTS admin_groups_chat_idx ON admin_groups (chat_id);
 CREATE INDEX IF NOT EXISTS admin_templates_template_idx ON admin_templates (template_id);
 CREATE INDEX IF NOT EXISTS schedules_due_idx ON scheduled_messages (status, scheduled_at) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS groups_bot_idx ON groups (bot_id) WHERE deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id serial PRIMARY KEY,
+  actor_id integer REFERENCES admins(id) ON DELETE SET NULL,
+  actor_username text NOT NULL,
+  actor_role text NOT NULL,
+  action text NOT NULL,
+  category text NOT NULL,
+  target_type text,
+  target_id text,
+  target_label text,
+  summary text NOT NULL,
+  meta jsonb NOT NULL DEFAULT '{}'::jsonb,
+  ip_address text,
+  user_agent text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS audit_logs_created_idx ON audit_logs (created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS audit_logs_actor_idx ON audit_logs (actor_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS audit_logs_category_idx ON audit_logs (category, created_at DESC);
+CREATE INDEX IF NOT EXISTS audit_logs_action_idx ON audit_logs (action, created_at DESC);
 `;

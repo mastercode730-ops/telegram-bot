@@ -18,6 +18,7 @@ export type Permission =
   | 'schedules:delete'
   | 'bots:manage'
   | 'users:manage'
+  | 'audit:read'
   | 'settings:manage';
 
 export interface AuthUser {
@@ -278,4 +279,27 @@ export interface ScheduledMessage {
   started_at: string | null;
   completed_at: string | null;
   created_at: string;
+}
+
+export type AuditCategory = 'auth' | 'bots' | 'groups' | 'templates' | 'members' | 'chats' | 'schedules' | 'users';
+
+export interface AuditLog {
+  id: number;
+  actor_id: number | null;
+  actor_username: string;
+  actor_role: Role | 'anonymous';
+  action: string;
+  category: AuditCategory;
+  target_type: string | null;
+  target_id: string | null;
+  target_label: string | null;
+  summary: string;
+  meta: Record<string, unknown>;
+  ip_address: string | null;
+  user_agent: string | null;
+  created_at: string;
+}
+
+export interface AuditLogPage extends Page<AuditLog> {
+  actors: { username: string; role: string }[];
 }

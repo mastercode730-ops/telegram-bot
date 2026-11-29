@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { recordAudit } from '../audit.js';
 import { decryptToken, encryptToken, maskToken } from '../crypto.js';
 import { isSuperAdmin } from '../rbac.js';
 import { createApi, describeError, type BotInfo } from '../telegram.js';
@@ -155,6 +156,15 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
       `SELECT b.*, 0::int AS group_count, 0::int AS chat_count FROM bots b WHERE b.id = $1`,
       [created!.id],
     );
+    await recordAudit(db, req, {
+      action: 'bot.created',
+      category: 'bots',
+      summary: `Connected bot "${body.name}" (@${info.username}) in ${body.mode} mode`,
+      targetType: 'bot',
+      targetId: created!.id,
+      targetLabel: `@${info.username}`,
+      meta: { name: body.name, username: info.username, tgBotId: info.id, mode: body.mode, isActive: body.isActive },
+    });
     return formatSuperRow(row!);
   });
 
@@ -232,6 +242,27 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
        FROM bots b WHERE b.id = $1`,
       [id],
     );
+    const changes: string[] = [];
+    if (body.name !== undefined && body.name !== existing.name) changes.push(`renamed to "${body.name}"`);
+    if (body.token !== undefined) changes.push('rotated bot token');
+    if (body.mode !== undefined && body.mode !== existing.mode) changes.push(`switched mode to ${body.mode}`);
+    if (body.isActive !== undefined && body.isActive !== existing.is_active) {
+      changes.push(body.isActive ? 'resumed bot' : 'paused bot');
+    }
+    await recordAudit(db, req, {
+      action: 'bot.updated',
+      category: 'bots',
+      summary: `Updated bot "${row!.name}"${changes.length ? ` (${changes.join(', ')})` : ''}`,
+      targetType: 'bot',
+      targetId: id,
+      targetLabel: row!.username ? `@${row!.username}` : row!.name,
+      meta: {
+        name: body.name,
+        mode: body.mode,
+        isActive: body.isActive,
+        tokenRotated: body.token !== undefined,
+      },
+    });
     return formatSuperRow(row!);
   });
 
@@ -241,13 +272,24 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
     if (!existing) throw new ApiError(404, 'Bot not found');
     if (!existing.is_active) throw new ApiError(400, 'Resume this bot before restarting it');
     if (!verifyBotToken) await bots.reloadBot(id);
+    await recordAudit(db, req, {
+      action: 'bot.restarted',
+      category: 'bots',
+      summary: `Restarted bot "${existing.name}"`,
+      targetType: 'bot',
+      targetId: id,
+      targetLabel: existing.username ? `@${existing.username}` : existing.name,
+    });
     return { ok: true };
   });
 
   /** Soft-deletes a bot from the portal and stops its runtime while keeping all DB records safe. */
   app.delete('/bots/:id', { config: { permission: 'bots:manage' } }, async (req) => {
     const { id } = idParam.parse(req.params);
-    const existing = await db.one('SELECT 1 FROM bots WHERE id = $1 AND deleted_at IS NULL', [id]);
+    const existing = await db.one<{ name: string; username: string | null }>(
+      'SELECT name, username FROM bots WHERE id = $1 AND deleted_at IS NULL',
+      [id],
+    );
     if (!existing) throw new ApiError(404, 'Bot not found');
     await bots.stopBot(id);
     await db.query(
@@ -255,6 +297,14 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
        WHERE id = $1 AND deleted_at IS NULL`,
       [id, req.admin!.id],
     );
+    await recordAudit(db, req, {
+      action: 'bot.deleted',
+      category: 'bots',
+      summary: `Removed bot "${existing.name}" from portal (records preserved in DB)`,
+      targetType: 'bot',
+      targetId: id,
+      targetLabel: existing.username ? `@${existing.username}` : existing.name,
+    });
     return { ok: true };
   });
 }

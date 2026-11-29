@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { GrammyError } from 'grammy';
 import { z } from 'zod';
+import { recordAudit } from '../audit.js';
 import { canAccessGroup, canAccessTemplate, isSuperAdmin, requirePermission, type AuthAdmin } from '../rbac.js';
 import { markJoined, setBotMembership, upsertGroup } from '../store.js';
 import { ApiError, connectedBot, idParam, type Deps } from './common.js';
@@ -82,7 +83,17 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
     if (!/^(-\d+|@\w+)$/.test(chat)) {
       throw new ApiError(400, 'Enter a chat ID such as -1001234567890, or a public @username');
     }
-    return sync(req.admin!, chat.startsWith('@') ? chat : Number(chat), botId ?? null, true);
+    const group = await sync(req.admin!, chat.startsWith('@') ? chat : Number(chat), botId ?? null, true);
+    await recordAudit(db, req, {
+      action: 'group.added',
+      category: 'groups',
+      summary: `Connected group "${group.title}"${group.bot_username ? ` on @${group.bot_username}` : ''}`,
+      targetType: 'group',
+      targetId: group.chat_id,
+      targetLabel: group.title,
+      meta: { chatId: group.chat_id, botId: group.bot_id, botUsername: group.bot_username },
+    });
+    return group;
   });
 
   // Super Admin ONLY: update group settings (template, auto-send, auto-approve).
@@ -109,7 +120,21 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
        WHERE chat_id = $1 AND deleted_at IS NULL`,
       [id, body.templateId !== undefined, body.templateId ?? null, body.autoSend ?? null, body.autoApprove ?? null],
     );
-    return getGroup(req.admin!, id);
+    const updated = await getGroup(req.admin!, id);
+    const changes: string[] = [];
+    if (body.templateId !== undefined) changes.push(updated.template_name ? `template="${updated.template_name}"` : 'template cleared');
+    if (body.autoSend !== undefined) changes.push(`welcome=${body.autoSend ? 'on' : 'off'}`);
+    if (body.autoApprove !== undefined) changes.push(`autoApprove=${body.autoApprove ? 'on' : 'off'}`);
+    await recordAudit(db, req, {
+      action: 'group.updated',
+      category: 'groups',
+      summary: `Updated group "${updated.title}"${changes.length ? ` (${changes.join(', ')})` : ''}`,
+      targetType: 'group',
+      targetId: id,
+      targetLabel: updated.title,
+      meta: body,
+    });
+    return updated;
   });
 
   // Super Admin ONLY: approve a group that was discovered in Telegram.
@@ -117,7 +142,17 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
     const { id } = idParam.parse(req.params);
     await getGroup(req.admin!, id);
     await db.query('UPDATE groups SET is_approved = true, updated_at = now() WHERE chat_id = $1 AND deleted_at IS NULL', [id]);
-    return getGroup(req.admin!, id);
+    const approved = await getGroup(req.admin!, id);
+    await recordAudit(db, req, {
+      action: 'group.approved',
+      category: 'groups',
+      summary: `Approved Telegram group "${approved.title}"`,
+      targetType: 'group',
+      targetId: id,
+      targetLabel: approved.title,
+      meta: { botId: approved.bot_id },
+    });
+    return approved;
   });
 
   // Super Admin ONLY: make the bot leave an unauthorized Telegram group and soft-delete it from the portal.
@@ -143,6 +178,15 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
         id,
       ]);
     });
+    await recordAudit(db, req, {
+      action: 'group.left',
+      category: 'groups',
+      summary: `Made bot leave Telegram group "${group.title}" and hid it from portal`,
+      targetType: 'group',
+      targetId: id,
+      targetLabel: group.title,
+      meta: { botId: group.bot_id },
+    });
     return { ok: true };
   });
 
@@ -150,7 +194,17 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
   app.post('/groups/:id/refresh', { config: { permission: 'groups:manage' } }, async (req) => {
     const { id } = idParam.parse(req.params);
     const group = await getGroup(req.admin!, id);
-    return sync(req.admin!, id, group.bot_id, false);
+    const refreshed = await sync(req.admin!, id, group.bot_id, false);
+    await recordAudit(db, req, {
+      action: 'group.refreshed',
+      category: 'groups',
+      summary: `Refreshed group "${refreshed.title}" status from Telegram`,
+      targetType: 'group',
+      targetId: id,
+      targetLabel: refreshed.title,
+      meta: { botStatus: refreshed.bot_status, canInviteUsers: refreshed.can_invite_users },
+    });
+    return refreshed;
   });
 
   // Super Admin ONLY: create invite link.
@@ -160,12 +214,23 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
     const { api } = connectedBot(bots, group.bot_id);
     const link = await api.createChatInviteLink(id, { name: 'Welcome Bot', creates_join_request: true });
     await db.query('UPDATE groups SET invite_link = $2, updated_at = now() WHERE chat_id = $1', [id, link.invite_link]);
-    return getGroup(req.admin!, id);
+    const updated = await getGroup(req.admin!, id);
+    await recordAudit(db, req, {
+      action: 'group.invite_link_created',
+      category: 'groups',
+      summary: `Created join-request invite link for "${group.title}"`,
+      targetType: 'group',
+      targetId: id,
+      targetLabel: group.title,
+      meta: { inviteLink: link.invite_link },
+    });
+    return updated;
   });
 
   /** Soft-deletes a group from the portal while keeping all group and membership records safe in the database. */
   app.delete('/groups/:id', { config: { permission: 'groups:delete' } }, async (req) => {
     const { id } = idParam.parse(req.params);
+    const existing = await db.one<{ title: string }>('SELECT title FROM groups WHERE chat_id = $1 AND deleted_at IS NULL', [id]);
     await db.tx(async (q) => {
       await q.query(
         'UPDATE groups SET deleted_at = now(), deleted_by_admin_id = $2, updated_at = now() WHERE chat_id = $1 AND deleted_at IS NULL',
@@ -175,6 +240,14 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
         id,
       ]);
     });
+    await recordAudit(db, req, {
+      action: 'group.deleted',
+      category: 'groups',
+      summary: `Removed group "${existing?.title ?? id}" from portal (records preserved in DB)`,
+      targetType: 'group',
+      targetId: id,
+      targetLabel: existing?.title ?? String(id),
+    });
     return { ok: true };
   });
 
@@ -182,8 +255,16 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
   app.post('/memberships/:id/:action', { config: { authenticated: true } }, async (req) => {
     const { id, action } = idParam.extend({ action: z.enum(['approve', 'decline']) }).parse(req.params);
     requirePermission(req, action === 'approve' ? 'requests:approve' : 'requests:decline');
-    const m = await db.one<{ chat_id: number; bot_id: number | null; telegram_id: number; status: string; is_approved: boolean }>(
-      `SELECT x.chat_id, g.bot_id, x.telegram_id, x.status, g.is_approved
+    const m = await db.one<{
+      chat_id: number;
+      group_title: string;
+      bot_id: number | null;
+      telegram_id: number;
+      first_name: string;
+      status: string;
+      is_approved: boolean;
+    }>(
+      `SELECT x.chat_id, g.title AS group_title, g.bot_id, x.telegram_id, mb.first_name, x.status, g.is_approved
        FROM memberships x
        JOIN groups g ON g.chat_id = x.chat_id AND g.deleted_at IS NULL
        JOIN members mb ON mb.telegram_id = x.telegram_id AND mb.deleted_at IS NULL
@@ -232,6 +313,15 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
     if (action === 'approve') await markJoined(db, m.chat_id, m.telegram_id);
     else await db.query(`UPDATE memberships SET status = 'declined', updated_at = now() WHERE id = $1`, [id]);
     await closeJobs(action === 'approve' ? 'approved' : 'declined');
+    await recordAudit(db, req, {
+      action: action === 'approve' ? 'request.approved' : 'request.declined',
+      category: 'members',
+      summary: `${action === 'approve' ? 'Approved' : 'Declined'} join request for ${m.first_name} in "${m.group_title}"`,
+      targetType: 'membership',
+      targetId: id,
+      targetLabel: `${m.first_name} → ${m.group_title}`,
+      meta: { chatId: m.chat_id, groupTitle: m.group_title, telegramId: m.telegram_id, botId: m.bot_id },
+    });
     return { ok: true };
   });
 }

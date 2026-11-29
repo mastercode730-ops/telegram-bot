@@ -7,6 +7,7 @@ import { ErrorBox } from './components/ui';
 import { api, ApiError, setSignedOutHandler } from './lib/api';
 import { AuthProvider, RequirePermission } from './lib/auth';
 import type { AuthUser } from './lib/types';
+import AuditLogs from './pages/AuditLogs';
 import Bots from './pages/Bots';
 import Dashboard from './pages/Dashboard';
 import Groups from './pages/Groups';
@@ -129,6 +130,14 @@ export default function App() {
             element={
               <RequirePermission permission="users:manage">
                 <Users />
+              </RequirePermission>
+            }
+          />
+          <Route
+            path="audit-logs"
+            element={
+              <RequirePermission permission="audit:read">
+                <AuditLogs />
               </RequirePermission>
             }
           />

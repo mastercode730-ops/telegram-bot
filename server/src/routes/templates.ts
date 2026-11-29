@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { recordAudit } from '../audit.js';
 import { buildVars, render, TEXT_LIMIT } from '../format.js';
 import { canAccessMember, isSuperAdmin, resolveMemberTelegramId, type AuthAdmin } from '../rbac.js';
 import { addLog } from '../store.js';
@@ -145,12 +146,23 @@ export function templateRoutes(app: FastifyInstance, { db, bots }: Deps) {
   );
 
   app.post('/templates', { config: { permission: 'templates:write' } }, async (req) => {
+    const vals = await values(req.admin!, req.body);
     const row = await db.one<{ id: number }>(
       `INSERT INTO templates (name, body, image_id, buttons, start_button_enabled, start_button_text, start_reply, is_active, created_by_admin_id)
        VALUES ($1, $2, $3, $4::text::jsonb, $5, $6, $7, $8, $9) RETURNING id`,
-      [...(await values(req.admin!, req.body)), req.admin!.id],
+      [...vals, req.admin!.id],
     );
-    return getTemplate(req.admin!, row!.id);
+    const created = await getTemplate(req.admin!, row!.id);
+    await recordAudit(db, req, {
+      action: 'template.created',
+      category: 'templates',
+      summary: `Created template "${created.name}"`,
+      targetType: 'template',
+      targetId: created.id,
+      targetLabel: created.name,
+      meta: { hasImage: Boolean(created.image_id), isActive: created.is_active },
+    });
+    return created;
   });
 
   app.put('/templates/:id', { config: { permission: 'templates:write' } }, async (req) => {
@@ -161,12 +173,23 @@ export function templateRoutes(app: FastifyInstance, { db, bots }: Deps) {
          start_button_text = $6, start_reply = $7, is_active = $8, updated_at = now() WHERE id = $9 AND deleted_at IS NULL`,
       [...(await values(req.admin!, req.body)), id],
     );
-    return getTemplate(req.admin!, id);
+    const updated = await getTemplate(req.admin!, id);
+    await recordAudit(db, req, {
+      action: 'template.updated',
+      category: 'templates',
+      summary: `Updated template "${updated.name}"`,
+      targetType: 'template',
+      targetId: updated.id,
+      targetLabel: updated.name,
+      meta: { hasImage: Boolean(updated.image_id), isActive: updated.is_active },
+    });
+    return updated;
   });
 
   /** Soft-deletes a template from the portal while keeping the template and its image safe in the database. */
   app.delete('/templates/:id', { config: { permission: 'templates:delete' } }, async (req) => {
     const { id } = idParam.parse(req.params);
+    const existing = await db.one<{ name: string }>('SELECT name FROM templates WHERE id = $1 AND deleted_at IS NULL', [id]);
     await db.tx(async (q) => {
       await q.query(
         'UPDATE templates SET deleted_at = now(), deleted_by_admin_id = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL',
@@ -175,6 +198,14 @@ export function templateRoutes(app: FastifyInstance, { db, bots }: Deps) {
       await q.query('UPDATE groups SET template_id = NULL, updated_at = now() WHERE template_id = $1 AND deleted_at IS NULL', [
         id,
       ]);
+    });
+    await recordAudit(db, req, {
+      action: 'template.deleted',
+      category: 'templates',
+      summary: `Removed template "${existing?.name ?? id}" from portal (records preserved in DB)`,
+      targetType: 'template',
+      targetId: id,
+      targetLabel: existing?.name ?? String(id),
     });
     return { ok: true };
   });
@@ -206,6 +237,15 @@ export function templateRoutes(app: FastifyInstance, { db, bots }: Deps) {
       throw err;
     }
     await addLog(db, { ...log, status: 'sent' });
+    await recordAudit(db, req, {
+      action: 'template.test_sent',
+      category: 'templates',
+      summary: `Sent test of template "${template.name}" to ${member.first_name} via @${targetBot.info.username}`,
+      targetType: 'template',
+      targetId: template.id,
+      targetLabel: template.name,
+      meta: { botId: targetBot.botId, botUsername: targetBot.info.username, telegramId, recipientName: member.first_name },
+    });
     return { ok: true };
   });
 
@@ -215,12 +255,20 @@ export function templateRoutes(app: FastifyInstance, { db, bots }: Deps) {
     const data = await file.toBuffer(); // throws a 413 error when the file is too large
     const mime = imageType(data);
     if (!mime) throw new ApiError(400, 'Only JPG and PNG images are supported');
-    return db.one('INSERT INTO images (filename, mime, data, created_by_admin_id) VALUES ($1, $2, $3, $4) RETURNING id', [
-      mime === 'image/png' ? 'image.png' : 'image.jpg',
-      mime,
-      data,
-      req.admin!.id,
-    ]);
+    const img = await db.one<{ id: number }>(
+      'INSERT INTO images (filename, mime, data, created_by_admin_id) VALUES ($1, $2, $3, $4) RETURNING id',
+      [mime === 'image/png' ? 'image.png' : 'image.jpg', mime, data, req.admin!.id],
+    );
+    await recordAudit(db, req, {
+      action: 'image.uploaded',
+      category: 'templates',
+      summary: `Uploaded template image #${img!.id} (${mime}, ${Math.round(data.length / 1024)} KB)`,
+      targetType: 'image',
+      targetId: img!.id,
+      targetLabel: `Image #${img!.id}`,
+      meta: { mime, bytes: data.length },
+    });
+    return img;
   });
 
   app.get('/images/:id', { config: { permission: 'templates:read' } }, async (req, reply) => {

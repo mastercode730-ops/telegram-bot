@@ -921,6 +921,70 @@ test('multi-bot: Super Admin manages multiple bots, Admin is blocked from bot ma
   assert.equal(dbBot2?.name, 'Bot Two Renamed');
 });
 
+test('audit logs: Super Admin sees every Admin & Super Admin action with filters and CSV export; Admins are blocked (403)', async () => {
+  // Admin cannot access audit logs or export CSV.
+  assert.equal((await request('GET', '/audit-logs', undefined, staff2Cookie)).status, 403);
+  assert.equal((await request('GET', '/audit-logs/export.csv', undefined, staff2Cookie)).status, 403);
+
+  // Super Admin sees comprehensive activity from both Super Admin and Admin across all categories.
+  const all = await request('GET', '/audit-logs?pageSize=100');
+  assert.equal(all.status, 200, JSON.stringify(all.body));
+  const actions = new Set(all.body.items.map((i: any) => i.action));
+  for (const expected of [
+    'auth.login',
+    'auth.login_failed',
+    'bot.created',
+    'bot.updated',
+    'bot.deleted',
+    'group.added',
+    'group.approved',
+    'group.updated',
+    'group.deleted',
+    'template.created',
+    'template.updated',
+    'template.deleted',
+    'image.uploaded',
+    'chat.replied',
+    'request.approved',
+    'request.declined',
+    'member.exported_csv',
+    'member.deleted',
+    'schedule.created',
+    'schedule.cancelled',
+    'schedule.deleted',
+    'user.created',
+    'user.updated',
+    'user.deleted',
+  ]) {
+    assert.ok(actions.has(expected), `Expected audit log to contain action "${expected}"`);
+  }
+
+  // Filter by actor=staff1 shows actions performed by that Admin (even after soft-deletion!).
+  const staffLogs = await request('GET', '/audit-logs?actor=staff1&pageSize=100');
+  assert.equal(staffLogs.status, 200);
+  assert.ok(staffLogs.body.total > 0);
+  assert.ok(staffLogs.body.items.every((i: any) => i.actor_username === 'staff1'));
+  assert.ok(staffLogs.body.items.some((i: any) => i.action === 'chat.replied'));
+  assert.ok(staffLogs.body.items.some((i: any) => i.action === 'schedule.created'));
+
+  // Filter by category=bots and search term.
+  const botLogs = await request('GET', '/audit-logs?category=bots&search=Second%20Bot');
+  assert.equal(botLogs.status, 200);
+  assert.ok(botLogs.body.total >= 1);
+  assert.ok(botLogs.body.items.every((i: any) => i.category === 'bots'));
+
+  // Ensure secrets (passwords or raw bot tokens) are NEVER stored in audit logs.
+  const serialized = JSON.stringify(all.body.items);
+  assert.doesNotMatch(serialized, /SECOND_SECRET_TOKEN/);
+  assert.doesNotMatch(serialized, /staffpassword123/);
+
+  // CSV export works for Super Admin.
+  const csv = await request('GET', '/audit-logs/export.csv?category=bots');
+  assert.equal(csv.status, 200);
+  assert.match(String(csv.body), /actor_username,actor_role,category,action/);
+  assert.match(String(csv.body), /bot\.created/);
+});
+
 test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {
   const login1 = await request('POST', '/auth/login', { username: 'admin', password: 'password123' }, '');
   assert.equal(login1.status, 200);

@@ -10,6 +10,7 @@ import { GrammyError, HttpError } from 'grammy';
 import { ZodError } from 'zod';
 import { findSession } from './auth.js';
 import { adminHasPermission, type AuthAdmin, type Permission } from './rbac.js';
+import { auditRoutes } from './routes/audit.js';
 import { authRoutes, SESSION_COOKIE } from './routes/auth.js';
 import { botRoutes } from './routes/bots.js';
 import { chatRoutes } from './routes/chats.js';
@@ -128,6 +129,7 @@ export async function buildApp(deps: Deps) {
         }
       });
       authRoutes(api, deps);
+      auditRoutes(api, deps);
       botRoutes(api, deps);
       userRoutes(api, deps);
       dashboardRoutes(api, deps);
