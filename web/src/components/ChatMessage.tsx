@@ -178,10 +178,10 @@ export const ChatBubble = memo(function ChatBubble({ m, quoted, animate }: { m: 
       animate={{ opacity: 1, y: 0, scale: 1 }}
       className={cx('flex', out ? 'justify-end' : 'justify-start')}
     >
-      <div className="flex max-w-[85%] flex-col gap-1 sm:max-w-[70%]">
+      <div className="flex max-w-[86%] flex-col gap-1.5 sm:max-w-[74%] xl:max-w-[64%]">
         <div
           className={cx(
-            'space-y-1.5 rounded-2xl px-3 py-2 shadow-sm',
+            'space-y-1.5 rounded-2xl px-4 py-2.5 shadow-sm',
             !out && 'rounded-bl-md border border-line bg-surface',
             out && 'rounded-br-md',
             out && (m.source === 'reply' ? 'bg-linear-to-br from-blue-600 to-indigo-600 text-white' : 'border border-blue-500/20 bg-accent-soft'),

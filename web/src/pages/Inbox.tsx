@@ -1,9 +1,10 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowLeft, MessagesSquare, Search, SendHorizontal, UserRound } from 'lucide-react';
+import { ArrowDown, ArrowLeft, MessagesSquare, Search, SendHorizontal, UserRound, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ChatBubble, KIND_LABELS } from '../components/ChatMessage';
+import { useUnread } from '../components/Layout';
 import { useToast } from '../components/toast';
 import { Avatar, Button, cx, ErrorBox, Skeleton, StatusBadge } from '../components/ui';
 import { api, query } from '../lib/api';
@@ -32,6 +33,8 @@ function ChatListPane({ activeId }: { activeId: number | null }) {
   const [term, setTerm] = useState('');
   const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>('all');
   const [limit, setLimit] = useState(30);
+  const unreadTotal = Number(useUnread().data?.messages ?? 0);
+
   useEffect(() => {
     const timer = setTimeout(() => setTerm(search.trim()), 300);
     return () => clearTimeout(timer);
@@ -45,58 +48,97 @@ function ChatListPane({ activeId }: { activeId: number | null }) {
   });
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="space-y-2.5 border-b border-line p-3">
+    <div className="flex h-full min-h-0 flex-col bg-surface">
+      <div className="space-y-3 border-b border-line px-4 pt-4 pb-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h1 className="text-lg font-semibold tracking-tight">Inbox</h1>
+            {chats.data && <span className="text-xs text-muted">({chats.data.total})</span>}
+          </div>
+          {unreadTotal > 0 && (
+            <span className="rounded-full bg-accent-soft px-2.5 py-0.5 text-xs font-semibold text-accent">
+              {unreadTotal} unread
+            </span>
+          )}
+        </div>
         <div className="relative">
           <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" />
-          <input className="field pl-9" placeholder="Search names or messages" aria-label="Search chats" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <input
+            className="field pr-8 pl-9"
+            placeholder="Search names or messages"
+            aria-label="Search chats"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              aria-label="Clear search"
+              className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md p-1 text-muted hover:text-ink"
+            >
+              <X className="size-3.5" />
+            </button>
+          )}
         </div>
         <div className="flex gap-1 rounded-xl bg-subtle p-1">
           {FILTERS.map(([value, label]) => (
-            <button key={value} onClick={() => setFilter(value)} aria-pressed={filter === value} className={cx('relative flex-1 rounded-lg py-1.5 text-xs font-medium', filter === value ? 'text-ink' : 'text-muted hover:text-ink')}>
+            <button
+              key={value}
+              onClick={() => setFilter(value)}
+              aria-pressed={filter === value}
+              className={cx('relative flex-1 rounded-lg py-1.5 text-xs font-medium transition-colors', filter === value ? 'text-ink' : 'text-muted hover:text-ink')}
+            >
               {filter === value && <motion.span layoutId="chat-filter" className="absolute inset-0 rounded-lg bg-surface shadow-sm" />}
               <span className="relative">{label}</span>
             </button>
           ))}
         </div>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {chats.isPending && (
-          <div className="space-y-2 p-3">
-            {[0, 1, 2, 3].map((i) => (
-              <Skeleton key={i} className="h-14" />
+          <div className="space-y-2 p-2">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <Skeleton key={i} className="h-16" />
             ))}
           </div>
         )}
         {chats.error && !chats.data && (
-          <div className="p-3">
+          <div className="p-2">
             <ErrorBox error={chats.error} onRetry={() => chats.refetch()} />
           </div>
         )}
         {chats.data?.total === 0 && (
-          <p className="px-6 py-10 text-center text-sm text-muted">
+          <p className="px-6 py-12 text-center text-sm text-muted">
             {term || filter !== 'all' ? 'No matching chats.' : 'Chats appear when the bot sends someone a message, or someone writes to it.'}
           </p>
         )}
-        <ul>
+        <ul className="space-y-1">
           {chats.data?.items.map((c) => {
             const unread = Number(c.unread);
+            const active = c.telegram_id === activeId;
             return (
               <li key={c.telegram_id}>
                 <Link
                   to={`/inbox/${c.telegram_id}`}
-                  aria-current={c.telegram_id === activeId ? 'page' : undefined}
-                  className={cx('flex items-center gap-3 border-b border-line px-3 py-3 transition-colors', c.telegram_id === activeId ? 'bg-accent-soft' : 'hover:bg-subtle/70')}
+                  aria-current={active ? 'page' : undefined}
+                  className={cx(
+                    'flex items-center gap-3 rounded-xl px-3 py-3 transition-colors',
+                    active ? 'bg-accent-soft ring-1 ring-accent/25' : 'hover:bg-subtle/75',
+                  )}
                 >
-                  <Avatar name={fullName(c)} id={c.telegram_id} />
+                  <Avatar name={fullName(c)} id={c.telegram_id} className="size-10" />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-baseline justify-between gap-2">
-                      <span className={cx('truncate text-sm', unread ? 'font-semibold' : 'font-medium')}>{fullName(c)}</span>
+                      <span className={cx('truncate text-sm', unread || active ? 'font-semibold text-ink' : 'font-medium')}>
+                        {fullName(c)}
+                      </span>
                       <span className="shrink-0 text-[11px] text-muted">{shortTime(c.last_at)}</span>
                     </span>
-                    <span className="flex items-center justify-between gap-2">
-                      <span className={cx('truncate text-xs', unread ? 'text-ink' : 'text-muted')}>
-                        {c.last_direction === 'out' && 'Bot: '}
+                    <span className="mt-0.5 flex items-center justify-between gap-2">
+                      <span className={cx('truncate text-xs', unread ? 'font-medium text-ink' : 'text-muted')}>
+                        {c.last_direction === 'out' && <span className="opacity-70">Bot: </span>}
                         {c.last_text || KIND_LABELS[c.last_kind] || 'Message'}
                       </span>
                       {unread > 0 && (
@@ -145,38 +187,42 @@ function Composer({ id, reachability }: { id: number; reachability: string }) {
 
   if (reachability !== 'reachable') {
     return (
-      <p className="border-t border-line bg-subtle/60 px-4 py-3 text-center text-sm text-muted">
+      <div className="border-t border-line bg-surface px-6 py-4 text-center text-sm text-muted">
         {reachability === 'blocked'
           ? 'This person has blocked the bot, so you cannot reply.'
           : 'You can reply after this person presses Start or sends the bot a message.'}
-      </p>
+      </div>
     );
   }
   return (
-    <form onSubmit={(e) => (e.preventDefault(), submit())} className="border-t border-line p-3">
-      <div className="flex items-end gap-2">
-        <textarea
-          className="field max-h-40 min-h-11 flex-1 resize-none"
-          rows={Math.min(5, text.split('\n').length)}
-          placeholder="Write a reply…"
-          aria-label="Reply"
-          value={text}
-          readOnly={send.isPending}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            // Enter sends on computers; phones keep it for new lines. Ignore Enter while an IME is composing.
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && window.matchMedia('(pointer: fine)').matches) {
-              e.preventDefault();
-              submit();
-            }
-          }}
-        />
-        <Button type="submit" icon={SendHorizontal} loading={send.isPending} disabled={!text.trim() || text.length > 4096} aria-label="Send reply" className="h-11" />
+    <form onSubmit={(e) => (e.preventDefault(), submit())} className="border-t border-line bg-surface px-4 py-3 sm:px-6">
+      <div className="mx-auto max-w-4xl">
+        <div className="flex items-end gap-2.5">
+          <textarea
+            className="field max-h-44 min-h-11 flex-1 resize-none py-2.5"
+            rows={Math.min(5, text.split('\n').length)}
+            placeholder="Write a reply…"
+            aria-label="Reply"
+            value={text}
+            readOnly={send.isPending}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              // Enter sends on computers; phones keep it for new lines. Ignore Enter while an IME is composing.
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && window.matchMedia('(pointer: fine)').matches) {
+                e.preventDefault();
+                submit();
+              }
+            }}
+          />
+          <Button type="submit" icon={SendHorizontal} loading={send.isPending} disabled={!text.trim() || text.length > 4096} aria-label="Send reply" className="h-11 px-4">
+            <span className="hidden sm:inline">Send</span>
+          </Button>
+        </div>
+        <p className="mt-1.5 flex justify-between text-[11px] text-muted">
+          <span>Sent as the bot · Enter to send · Shift + Enter for a new line</span>
+          {text.length > 3500 && <span className={cx(text.length > 4096 && 'text-rose-500')}>{text.length} / 4096</span>}
+        </p>
       </div>
-      <p className="mt-1.5 flex justify-between text-[11px] text-muted">
-        <span>Sent as the bot. Shift + Enter adds a new line.</span>
-        {text.length > 3500 && <span className={cx(text.length > 4096 && 'text-rose-500')}>{text.length} / 4096</span>}
-      </p>
     </form>
   );
 }
@@ -261,9 +307,9 @@ function Thread({ id }: { id: number }) {
 
   if (!chat.data) {
     return (
-      <div className="p-4">
+      <div className="p-6">
         {back}
-        {chat.error ? <ErrorBox error={chat.error} onRetry={() => chat.refetch()} /> : <Skeleton className="h-72" />}
+        {chat.error ? <ErrorBox error={chat.error} onRetry={() => chat.refetch()} /> : <Skeleton className="h-96" />}
       </div>
     );
   }
@@ -271,10 +317,10 @@ function Thread({ id }: { id: number }) {
   const byTelegramId = new Map(messages.filter((m) => m.tg_message_id !== null).map((m) => [Number(m.tg_message_id), m]));
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <header className="flex items-center gap-3 border-b border-line px-3 py-2.5">
+    <div className="flex h-full min-h-0 flex-col bg-bg">
+      <header className="flex items-center gap-3 border-b border-line bg-surface px-4 py-3 sm:px-6">
         {back}
-        <Avatar name={fullName(member)} id={member.telegram_id} />
+        <Avatar name={fullName(member)} id={member.telegram_id} className="size-10" />
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-semibold">{fullName(member)}</p>
           {canViewMemberDetails ? (
@@ -285,9 +331,7 @@ function Thread({ id }: { id: number }) {
             <p className="truncate text-xs text-muted">Private bot conversation</p>
           )}
         </div>
-        <span className="hidden sm:block">
-          <StatusBadge value={member.reachability} />
-        </span>
+        <StatusBadge value={member.reachability} />
         {canViewMemberDetails && (
           <Link to={`/members?open=${member.telegram_id}`} aria-label="View profile" title="View profile" className="rounded-lg p-2 text-muted hover:bg-subtle hover:text-ink">
             <UserRound className="size-5" />
@@ -305,40 +349,44 @@ function Thread({ id }: { id: number }) {
           }}
           // Photos change the height after they load, so stay pinned to the newest message.
           onLoadCapture={() => atBottom.current && toBottom()}
-          className="h-full overflow-y-auto bg-bg px-3 py-4"
+          className="h-full overflow-y-auto px-4 py-5 sm:px-6"
         >
-          {messages.length < total && limit < 5000 && (
-            <div className="mb-3 text-center">
-              <Button
-                variant="secondary"
-                size="sm"
-                loading={chat.isFetching && chat.isPlaceholderData}
-                onClick={() => {
-                  previousHeight.current = scroller.current?.scrollHeight ?? null;
-                  atBottom.current = false;
-                  setLimit((n) => n + 60);
-                }}
-              >
-                Load earlier messages
-              </Button>
-            </div>
-          )}
-          {!messages.length && <p className="py-10 text-center text-sm text-muted">No saved messages with this person yet.</p>}
-          <ul className="space-y-2.5" aria-live="polite">
-            {messages.map((m, i) => (
-              <Fragment key={m.id}>
-                {(i === 0 || dayName(messages[i - 1].created_at) !== dayName(m.created_at)) && (
-                  <li className="py-1 text-center">
-                    <span className="rounded-full bg-subtle px-3 py-1 text-[11px] font-medium text-muted">{dayName(m.created_at)}</span>
-                  </li>
-                )}
-                <ChatBubble m={m} animate={m.id > (initialLast.current ?? 0)} quoted={m.reply_to_tg_id ? byTelegramId.get(Number(m.reply_to_tg_id)) : undefined} />
-              </Fragment>
-            ))}
-          </ul>
+          <div className="mx-auto max-w-4xl">
+            {messages.length < total && limit < 5000 && (
+              <div className="mb-4 text-center">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={chat.isFetching && chat.isPlaceholderData}
+                  onClick={() => {
+                    previousHeight.current = scroller.current?.scrollHeight ?? null;
+                    atBottom.current = false;
+                    setLimit((n) => n + 60);
+                  }}
+                >
+                  Load earlier messages
+                </Button>
+              </div>
+            )}
+            {!messages.length && <p className="py-14 text-center text-sm text-muted">No saved messages with this person yet.</p>}
+            <ul className="space-y-3" aria-live="polite">
+              {messages.map((m, i) => (
+                <Fragment key={m.id}>
+                  {(i === 0 || dayName(messages[i - 1].created_at) !== dayName(m.created_at)) && (
+                    <li className="py-2 text-center">
+                      <span className="rounded-full border border-line bg-surface px-3 py-1 text-[11px] font-medium text-muted shadow-xs">
+                        {dayName(m.created_at)}
+                      </span>
+                    </li>
+                  )}
+                  <ChatBubble m={m} animate={m.id > (initialLast.current ?? 0)} quoted={m.reply_to_tg_id ? byTelegramId.get(Number(m.reply_to_tg_id)) : undefined} />
+                </Fragment>
+              ))}
+            </ul>
+          </div>
         </div>
         {showJump && (
-          <Button size="sm" icon={ArrowDown} className="absolute bottom-3 left-1/2 -translate-x-1/2 shadow-lg" onClick={() => (toBottom(), setShowJump(false))}>
+          <Button size="sm" icon={ArrowDown} className="absolute bottom-4 left-1/2 -translate-x-1/2 shadow-lg" onClick={() => (toBottom(), setShowJump(false))}>
             New messages
           </Button>
         )}
@@ -353,36 +401,26 @@ export default function Inbox() {
   const param = useParams().id;
   const id = param && /^\d+$/.test(param) ? Number(param) : null;
   return (
-    <>
-      <div className={cx('mb-4', id !== null && 'hidden md:block')}>
-        <h1 className="text-2xl font-semibold tracking-tight">Inbox</h1>
-        <p className="mt-1 text-sm text-muted">Private chats between people and your bot</p>
-      </div>
-      <div
-        className={cx(
-          'card grid min-h-96 grid-rows-[minmax(0,1fr)] overflow-hidden md:h-[calc(100dvh-12.5rem)] md:grid-cols-[20rem_minmax(0,1fr)] lg:h-[calc(100dvh-9.5rem)]',
-          // On phones an open chat hides the page title, so it can use that space too.
-          id === null ? 'h-[calc(100dvh-12.5rem)]' : 'h-[calc(100dvh-6.25rem)]',
-        )}
-      >
-        <aside className={cx('min-h-0 border-line md:block md:border-r', id !== null && 'hidden')}>
-          <ChatListPane activeId={id} />
-        </aside>
-        <section className={cx('min-h-0 min-w-0', id === null && 'hidden md:block')}>
-          {id === null ? (
-            <div className="grid h-full place-items-center p-6 text-center">
-              <div>
-                <MessagesSquare className="mx-auto mb-3 size-10 text-accent opacity-70" />
-                <p className="font-medium">Select a chat</p>
-                <p className="mt-1 text-sm text-muted">Messages are saved from the time the Inbox was added.</p>
-              </div>
+    <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)] overflow-hidden bg-surface md:grid-cols-[19rem_minmax(0,1fr)] xl:grid-cols-[21.5rem_minmax(0,1fr)]">
+      <aside className={cx('min-h-0 border-line md:block md:border-r', id !== null && 'hidden')}>
+        <ChatListPane activeId={id} />
+      </aside>
+      <section className={cx('min-h-0 min-w-0 bg-bg', id === null && 'hidden md:block')}>
+        {id === null ? (
+          <div className="grid h-full place-items-center p-8 text-center">
+            <div className="max-w-xs">
+              <span className="mx-auto mb-4 grid size-14 place-items-center rounded-2xl bg-accent-soft text-accent">
+                <MessagesSquare className="size-7" />
+              </span>
+              <p className="text-base font-semibold">Select a conversation</p>
+              <p className="mt-1.5 text-sm text-muted">Choose a chat on the left to read messages and reply directly as the bot.</p>
             </div>
-          ) : (
-            // The key resets scroll position and the draft when switching chats.
-            <Thread key={id} id={id} />
-          )}
-        </section>
-      </div>
-    </>
+          </div>
+        ) : (
+          // The key resets scroll position and the draft when switching chats.
+          <Thread key={id} id={id} />
+        )}
+      </section>
+    </div>
   );
 }

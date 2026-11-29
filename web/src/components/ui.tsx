@@ -173,7 +173,16 @@ export function ErrorBox({ error, onRetry }: { error: Error; onRetry?: () => voi
 const gradients = ['from-blue-500 to-cyan-400', 'from-violet-500 to-fuchsia-400', 'from-emerald-500 to-teal-400', 'from-orange-500 to-amber-400', 'from-rose-500 to-pink-400'];
 
 export function Avatar({ name, id, className }: { name: string; id: number; className?: string }) {
-  const initials = name.split(/\s+/).slice(0, 2).map((w) => Array.from(w)[0] ?? '').join('').toUpperCase();
+  const words = name
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const initials = (words.length ? words : [name.trim() || '?'])
+    .slice(0, 2)
+    .map((w) => Array.from(w)[0] ?? '')
+    .join('')
+    .toUpperCase();
   return (
     <span className={cx('grid size-10 shrink-0 place-items-center rounded-full bg-linear-to-br text-sm font-semibold text-white', gradients[Math.abs(id) % gradients.length], className)}>
       {initials}
