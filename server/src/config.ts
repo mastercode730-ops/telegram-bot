@@ -18,6 +18,8 @@ const schema = z.object({
   ADMIN_PASSWORD: z.string().default(''),
   COOKIE_SECURE: z.enum(['true', 'false', '']).default(''),
   TRUST_PROXY: z.enum(['true', 'false']).default('false'),
+  SESSION_HOURS: z.coerce.number().int().min(1).max(24).default(8),
+  SESSION_IDLE_MINUTES: z.coerce.number().int().min(5).max(720).default(120),
   PRIVACY_TEXT: z
     .string()
     .default(

@@ -783,3 +783,43 @@ test('RBAC: Admin sees only assigned groups/templates, personal details stay hid
   assert.equal(recreated.status, 200);
   assert.notEqual(recreated.body.id, staffRow.id);
 });
+
+test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {
+  const login1 = await request('POST', '/auth/login', { username: 'admin', password: 'password123' }, '');
+  assert.equal(login1.status, 200);
+  const rawSetCookie = String(login1.res.headers['set-cookie']);
+  assert.equal(/Max-Age=/i.test(rawSetCookie), false, 'login cookie must be a browser session cookie without multi-day Max-Age');
+  const sCookie1 = rawSetCookie.split(';')[0];
+
+  // Re-login with an existing cookie revokes the previous session.
+  const login2 = await request('POST', '/auth/login', { username: 'admin', password: 'password123' }, sCookie1);
+  assert.equal(login2.status, 200);
+  const sCookie2 = String(login2.res.headers['set-cookie']).split(';')[0];
+  assert.equal((await request('GET', '/auth/me', undefined, sCookie1)).status, 401);
+  assert.equal((await request('GET', '/auth/me', undefined, sCookie2)).status, 200);
+
+  // Backdate last_seen_at by 10 minutes: a background poll must NOT refresh last_seen_at.
+  await db.query(`UPDATE sessions SET last_seen_at = now() - interval '10 minutes'`);
+  const beforePoll = await db.one<{ last_seen_at: Date }>('SELECT last_seen_at FROM sessions ORDER BY created_at DESC LIMIT 1');
+  const bgRes = await app.inject({
+    method: 'GET',
+    url: '/api/groups',
+    headers: { cookie: sCookie2, 'x-background-poll': '1' },
+  });
+  assert.equal(bgRes.statusCode, 200);
+  const afterBgPoll = await db.one<{ last_seen_at: Date }>('SELECT last_seen_at FROM sessions ORDER BY created_at DESC LIMIT 1');
+  assert.equal(afterBgPoll!.last_seen_at.getTime(), beforePoll!.last_seen_at.getTime());
+
+  // A real user request DOES refresh last_seen_at.
+  assert.equal((await request('GET', '/groups', undefined, sCookie2)).status, 200);
+  const afterRealReq = await db.one<{ last_seen_at: Date }>('SELECT last_seen_at FROM sessions ORDER BY created_at DESC LIMIT 1');
+  assert.ok(afterRealReq!.last_seen_at.getTime() > beforePoll!.last_seen_at.getTime());
+
+  // Idle beyond SESSION_IDLE_MINUTES -> 401.
+  await db.query(`UPDATE sessions SET last_seen_at = now() - interval '3 hours'`);
+  assert.equal((await request('GET', '/auth/me', undefined, sCookie2)).status, 401);
+
+  // Absolute expiry beyond SESSION_HOURS -> 401 even if last_seen_at is fresh.
+  await db.query(`UPDATE sessions SET last_seen_at = now(), expires_at = now() - interval '1 minute'`);
+  assert.equal((await request('GET', '/auth/me', undefined, sCookie2)).status, 401);
+});

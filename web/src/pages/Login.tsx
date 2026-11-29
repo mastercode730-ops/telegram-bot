@@ -11,7 +11,7 @@ const blobs = [
   'top-[40%] right-[25%] bg-cyan-400/20',
 ];
 
-export default function Login({ onLogin }: { onLogin: (u: AuthUser) => void }) {
+export default function Login({ onLogin, notice }: { onLogin: (u: AuthUser) => void; notice?: string }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [show, setShow] = useState(false);
@@ -68,6 +68,11 @@ export default function Login({ onLogin }: { onLogin: (u: AuthUser) => void }) {
             <h1 className="text-xl font-semibold">Welcome back</h1>
             <p className="mt-1 text-sm text-muted">Sign in to manage your Telegram welcome bot</p>
           </div>
+          {notice && !error && (
+            <p role="status" className="rounded-lg bg-amber-500/12 px-3 py-2 text-sm text-amber-700 dark:text-amber-300">
+              {notice}
+            </p>
+          )}
           <Field label="Username">
             <input className="field" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Enter username" autoComplete="username" autoFocus required aria-label="Username" />
           </Field>

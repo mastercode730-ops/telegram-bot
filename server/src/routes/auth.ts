@@ -5,7 +5,6 @@ import {
   deleteOtherSessions,
   deleteSession,
   hashPassword,
-  SESSION_DAYS,
   verifyPassword,
 } from '../auth.js';
 import { canViewMemberDetails, permissionsForAdmin, type AuthAdmin } from '../rbac.js';
@@ -24,6 +23,13 @@ const authResponse = (user: AuthAdmin) => ({
 });
 
 export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
+  const cookieOpts = {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'strict' as const,
+    secure: config.cookieSecure,
+  };
+
   app.post(
     '/auth/login',
     { config: { public: true, rateLimit: { max: 8, timeWindow: '1 minute' } } },
@@ -41,20 +47,22 @@ export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
         ? await verifyPassword(password, admin.password_hash)
         : (await hashPassword(password), false);
       if (!admin || !ok) throw new ApiError(401, 'Wrong username or password');
-      reply.setCookie(SESSION_COOKIE, await createSession(db, admin.id), {
-        path: '/',
-        httpOnly: true,
-        sameSite: 'strict',
-        secure: config.cookieSecure,
-        maxAge: SESSION_DAYS * 86400,
-      });
+
+      // Revoke any previous session cookie present on this browser before issuing a fresh one.
+      const prevToken = req.cookies[SESSION_COOKIE];
+      if (prevToken) await deleteSession(db, prevToken);
+
+      // Browser session cookie (omits maxAge so closing the browser ends the session),
+      // backed by server-side absolute (SESSION_HOURS) and idle (SESSION_IDLE_MINUTES) expiry.
+      reply.setCookie(SESSION_COOKIE, await createSession(db, admin.id, config.SESSION_HOURS), cookieOpts);
       return authResponse(admin);
     },
   );
 
   app.post('/auth/logout', { config: { authenticated: true } }, async (req, reply) => {
-    await deleteSession(db, req.cookies[SESSION_COOKIE]!);
-    reply.clearCookie(SESSION_COOKIE, { path: '/' });
+    const token = req.cookies[SESSION_COOKIE];
+    if (token) await deleteSession(db, token);
+    reply.clearCookie(SESSION_COOKIE, cookieOpts);
     return { ok: true };
   });
 

@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { LoaderCircle } from 'lucide-react';
-import { useEffect } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { useCallback, useEffect, useState } from 'react';
+import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { ErrorBox } from './components/ui';
 import { api, ApiError, setSignedOutHandler } from './lib/api';
@@ -21,8 +21,13 @@ import Users from './pages/Users';
 
 type Me = AuthUser | null;
 
+const LOGOUT_EVENT_KEY = 'auth:logout';
+
 export default function App() {
   const client = useQueryClient();
+  const navigate = useNavigate();
+  const [notice, setNotice] = useState('');
+
   const me = useQuery({
     queryKey: ['me'],
     queryFn: () =>
@@ -30,17 +35,34 @@ export default function App() {
         if (err instanceof ApiError && err.status === 401) return null;
         throw err;
       }),
-    staleTime: 30_000,
+    staleTime: 15_000,
+    refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
   });
 
-  // Removes cached private data whenever the session ends.
-  const signedOut = () => {
-    client.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
-    client.setQueryData(['me'], null);
-  };
+  // Removes cached private data and resets the URL whenever the session ends.
+  const signedOut = useCallback(
+    (reason: 'manual' | 'expired' = 'manual') => {
+      client.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
+      client.setQueryData(['me'], null);
+      setNotice(reason === 'expired' ? 'Your session expired. Please sign in again.' : '');
+      navigate('/', { replace: true });
+    },
+    [client, navigate],
+  );
+
   useEffect(() => {
     setSignedOutHandler(signedOut);
-  });
+  }, [signedOut]);
+
+  // Sync manual sign-out across all open browser tabs immediately.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === LOGOUT_EVENT_KEY) signedOut('manual');
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [signedOut]);
 
   if (me.isPending) {
     return (
@@ -56,11 +78,29 @@ export default function App() {
       </div>
     );
   }
-  if (!me.data) return <Login onLogin={(user) => client.setQueryData(['me'], user)} />;
+  if (!me.data) {
+    return (
+      <Login
+        notice={notice}
+        onLogin={(user) => {
+          // Clear any cached data from a previous account and always land cleanly on Dashboard.
+          client.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
+          client.setQueryData(['me'], user);
+          setNotice('');
+          navigate('/', { replace: true });
+        }}
+      />
+    );
+  }
 
   const logout = async () => {
     await api('/auth/logout', { method: 'POST' }).catch(() => {});
-    signedOut();
+    try {
+      localStorage.setItem(LOGOUT_EVENT_KEY, String(Date.now()));
+    } catch {
+      // Ignore storage errors.
+    }
+    signedOut('manual');
   };
 
   return (

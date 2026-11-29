@@ -95,8 +95,19 @@ export async function buildApp(deps: Deps, handleUpdate: (u: Update) => Promise<
         const cfg = req.routeOptions.config;
         if (cfg.public) return;
         const token = req.cookies[SESSION_COOKIE];
-        req.admin = token ? await findSession(db, token) : undefined;
-        if (!req.admin) return reply.status(401).send({ error: 'Please sign in' });
+        const urlPath = req.url.split('?')[0];
+        const isBackgroundPoll =
+          req.headers['x-background-poll'] === '1' ||
+          urlPath === '/api/status' ||
+          urlPath === '/api/chats/unread' ||
+          urlPath === '/api/auth/me';
+        req.admin = token
+          ? await findSession(db, token, {
+              idleMinutes: config.SESSION_IDLE_MINUTES,
+              touch: !isBackgroundPoll,
+            })
+          : undefined;
+        if (!req.admin) return reply.status(401).send({ error: 'Your session has expired. Please sign in again.' });
         if (cfg.permission) {
           if (!adminHasPermission(req.admin, cfg.permission)) {
             return reply.status(403).send({ error: 'You do not have permission to perform this action' });

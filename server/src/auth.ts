@@ -2,7 +2,8 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import type { Db } from './db.js';
 import type { AuthAdmin } from './rbac.js';
 
-export const SESSION_DAYS = 7;
+export const DEFAULT_SESSION_HOURS = 8;
+export const DEFAULT_SESSION_IDLE_MINUTES = 120;
 
 const derive = (password: string, salt: Buffer, length: number) =>
   new Promise<Buffer>((resolve, reject) => {
@@ -24,23 +25,42 @@ export async function verifyPassword(password: string, stored: string) {
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
-export async function createSession(db: Db, adminId: number) {
+export async function createSession(db: Db, adminId: number, hours = DEFAULT_SESSION_HOURS) {
   const token = randomBytes(32).toString('base64url');
   await db.query('DELETE FROM sessions WHERE expires_at < now()');
   await db.query(
-    'INSERT INTO sessions (token_hash, admin_id, expires_at) VALUES ($1, $2, now() + make_interval(days => $3))',
-    [sha256(token), adminId, SESSION_DAYS],
+    `INSERT INTO sessions (token_hash, admin_id, created_at, last_seen_at, expires_at)
+     VALUES ($1, $2, now(), now(), now() + make_interval(hours => $3))`,
+    [sha256(token), adminId, hours],
   );
   return token;
 }
 
-export const findSession = (db: Db, token: string) =>
-  db.one<AuthAdmin>(
+export async function findSession(
+  db: Db,
+  token: string,
+  opts: { idleMinutes?: number; touch?: boolean } = {},
+): Promise<AuthAdmin | undefined> {
+  const idleMinutes = opts.idleMinutes ?? DEFAULT_SESSION_IDLE_MINUTES;
+  const hash = sha256(token);
+  const row = await db.one<AuthAdmin>(
     `SELECT a.id, a.username, a.role, a.max_groups, a.can_view_member_details, a.can_schedule_messages
      FROM sessions s JOIN admins a ON a.id = s.admin_id
-     WHERE s.token_hash = $1 AND s.expires_at > now() AND a.deleted_at IS NULL`,
-    [sha256(token)],
+     WHERE s.token_hash = $1
+       AND s.expires_at > now()
+       AND s.last_seen_at > now() - make_interval(mins => $2)
+       AND a.deleted_at IS NULL`,
+    [hash, idleMinutes],
   );
+  if (!row) return undefined;
+  if (opts.touch) {
+    // Only refresh idle timer for real user actions (not background polling).
+    await db.query(`UPDATE sessions SET last_seen_at = now() WHERE token_hash = $1 AND last_seen_at < now() - interval '30 seconds'`, [
+      hash,
+    ]);
+  }
+  return row;
+}
 
 export const deleteSession = (db: Db, token: string) =>
   db.query('DELETE FROM sessions WHERE token_hash = $1', [sha256(token)]);

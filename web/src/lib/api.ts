@@ -7,18 +7,38 @@ export class ApiError extends Error {
   }
 }
 
-let onSignedOut = () => {};
-export const setSignedOutHandler = (fn: () => void) => (onSignedOut = fn);
+type SignOutReason = 'manual' | 'expired';
+let onSignedOut: (reason: SignOutReason) => void = () => {};
+export const setSignedOutHandler = (fn: (reason: SignOutReason) => void) => (onSignedOut = fn);
 
-export async function api<T = unknown>(path: string, options: { method?: string; body?: unknown } = {}): Promise<T> {
-  const { method = 'GET', body } = options;
+// Tracks real user interaction so background polling in an unattended tab does not keep sessions alive overnight.
+const INTERACTION_WINDOW_MS = 2 * 60_000;
+let lastInteractionAt = Date.now();
+if (typeof window !== 'undefined') {
+  const bump = () => {
+    lastInteractionAt = Date.now();
+  };
+  for (const ev of ['pointerdown', 'keydown', 'touchstart', 'scroll'] as const) {
+    window.addEventListener(ev, bump, { passive: true });
+  }
+}
+
+export async function api<T = unknown>(
+  path: string,
+  options: { method?: string; body?: unknown; background?: boolean } = {},
+): Promise<T> {
+  const { method = 'GET', body, background } = options;
   const isForm = body instanceof FormData;
+  const isIdlePoll =
+    background === true ||
+    (method === 'GET' && Date.now() - lastInteractionAt > INTERACTION_WINDOW_MS);
   let res: Response;
   try {
     res = await fetch(`/api${path}`, {
       method,
       headers: {
         'X-Requested-With': 'admin',
+        ...(isIdlePoll ? { 'X-Background-Poll': '1' } : {}),
         ...(body !== undefined && !isForm ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
@@ -28,7 +48,9 @@ export async function api<T = unknown>(path: string, options: { method?: string;
   }
   const data = await res.json().catch(() => null);
   if (!res.ok) {
-    if (res.status === 401 && path !== '/auth/login') onSignedOut();
+    if (res.status === 401 && path !== '/auth/login' && path !== '/auth/me') {
+      onSignedOut('expired');
+    }
     throw new ApiError(res.status, data?.error ?? `Request failed (${res.status})`);
   }
   return data as T;

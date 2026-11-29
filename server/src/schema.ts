@@ -59,8 +59,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS admins_username_active_idx ON admins (lower(us
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash text PRIMARY KEY,
   admin_id integer NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  last_seen_at timestamptz NOT NULL DEFAULT now(),
   expires_at timestamptz NOT NULL
 );
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_seen_at timestamptz NOT NULL DEFAULT now();
 
 CREATE TABLE IF NOT EXISTS images (
   id serial PRIMARY KEY,
