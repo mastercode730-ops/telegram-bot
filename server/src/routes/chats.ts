@@ -9,16 +9,13 @@ import {
   resolveMemberTelegramId,
   type AuthAdmin,
 } from '../rbac.js';
+import { setMemberBotReachability } from '../store.js';
 import { sendReply } from '../telegram.js';
 import { ApiError, connectedBot, filters, idParam, type Deps } from './common.js';
 
 /** Telegram only lets bots download files up to 20 MB. */
 const MAX_DOWNLOAD = 20 * 1024 * 1024;
 
-/**
- * Files come from strangers, so only known media types are shown in the browser. The type is chosen
- * here from what Telegram says the message is; everything else is downloaded as an opaque file.
- */
 export function servedType(kind: string, mime: string | null) {
   if (kind === 'photo') return 'image/jpeg';
   if (kind === 'voice') return 'audio/ogg';
@@ -29,7 +26,8 @@ export function servedType(kind: string, mime: string | null) {
   return null;
 }
 
-const adminMemberScopeSql = (adminId: number, memberAlias = 'm') => `EXISTS (
+/** Checks that the admin has an assigned approved group owned by the same bot as the chat message. */
+const adminChatBotScopeSql = (adminId: number, memberAlias = 'm', botCol = 'c.bot_id') => `EXISTS (
   SELECT 1 FROM memberships sx
   JOIN admin_groups sag ON sag.chat_id = sx.chat_id
   JOIN groups sg ON sg.chat_id = sx.chat_id
@@ -37,34 +35,96 @@ const adminMemberScopeSql = (adminId: number, memberAlias = 'm') => `EXISTS (
     AND sx.deleted_at IS NULL
     AND sg.deleted_at IS NULL
     AND sg.is_approved = true
+    AND sg.bot_id = ${botCol}
     AND sag.admin_id = ${Number(adminId)}
 )`;
 
-export function chatRoutes(app: FastifyInstance, { db, bot }: Deps) {
-  async function resolveAndAssertChatAccess(admin: AuthAdmin, idOrRef: number): Promise<number> {
+export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
+  async function resolveChatContext(admin: AuthAdmin, idOrRef: number, requestedBotId?: number | null) {
     const telegramId = await resolveMemberTelegramId(db, admin, idOrRef);
     if (!telegramId) {
-      // Also guard against guessing real telegram_id when privacy mode is active.
       if (!canViewMemberDetails(admin)) {
         const existsByTg = await db.one('SELECT 1 FROM members WHERE telegram_id = $1 AND deleted_at IS NULL', [idOrRef]);
         if (existsByTg) throw new ApiError(403, 'You do not have access to this chat');
       }
       throw new ApiError(404, 'This person is not in your database');
     }
-    if (await canAccessMember(db, admin, telegramId)) return telegramId;
-    throw new ApiError(403, 'You do not have access to this chat');
+
+    let botId = requestedBotId ?? null;
+    if (!botId) {
+      // Pick the latest bot that exchanged messages with this person (scoped for Admins), or fall back to primary.
+      const latest = isSuperAdmin(admin)
+        ? await db.one<{ bot_id: number }>(
+            'SELECT bot_id FROM chat_messages WHERE telegram_id = $1 AND deleted_at IS NULL AND bot_id IS NOT NULL ORDER BY id DESC LIMIT 1',
+            [telegramId],
+          )
+        : await db.one<{ bot_id: number }>(
+            `SELECT cm.bot_id FROM chat_messages cm
+             WHERE cm.telegram_id = $1 AND cm.deleted_at IS NULL AND cm.bot_id IS NOT NULL
+               AND EXISTS (
+                 SELECT 1 FROM memberships sx JOIN admin_groups ag ON ag.chat_id = sx.chat_id
+                 JOIN groups g ON g.chat_id = sx.chat_id
+                 WHERE sx.telegram_id = $1 AND sx.deleted_at IS NULL AND g.deleted_at IS NULL
+                   AND g.is_approved = true AND g.bot_id = cm.bot_id AND ag.admin_id = $2
+               )
+             ORDER BY cm.id DESC LIMIT 1`,
+            [telegramId, admin.id],
+          );
+      botId = latest?.bot_id ?? null;
+      if (!botId) {
+        const grp = isSuperAdmin(admin)
+          ? await db.one<{ bot_id: number }>(
+              `SELECT g.bot_id FROM memberships x JOIN groups g ON g.chat_id = x.chat_id
+               WHERE x.telegram_id = $1 AND x.deleted_at IS NULL AND g.deleted_at IS NULL AND g.bot_id IS NOT NULL
+               ORDER BY x.updated_at DESC LIMIT 1`,
+              [telegramId],
+            )
+          : await db.one<{ bot_id: number }>(
+              `SELECT g.bot_id FROM memberships x JOIN groups g ON g.chat_id = x.chat_id
+               JOIN admin_groups ag ON ag.chat_id = g.chat_id AND ag.admin_id = $2
+               WHERE x.telegram_id = $1 AND x.deleted_at IS NULL AND g.deleted_at IS NULL AND g.is_approved = true AND g.bot_id IS NOT NULL
+               ORDER BY x.updated_at DESC LIMIT 1`,
+              [telegramId, admin.id],
+            );
+        botId = grp?.bot_id ?? bots.getPrimary()?.id ?? null;
+      }
+    }
+
+    if (!isSuperAdmin(admin)) {
+      const ok = botId
+        ? Boolean(
+            await db.one(
+              `SELECT 1 FROM memberships x JOIN admin_groups ag ON ag.chat_id = x.chat_id
+               JOIN groups g ON g.chat_id = x.chat_id
+               WHERE x.telegram_id = $1 AND x.deleted_at IS NULL AND g.deleted_at IS NULL
+                 AND g.is_approved = true AND g.bot_id = $2 AND ag.admin_id = $3`,
+              [telegramId, botId, admin.id],
+            ),
+          )
+        : await canAccessMember(db, admin, telegramId);
+      if (!ok) throw new ApiError(403, 'You do not have access to this chat');
+    }
+
+    if (!botId) throw new ApiError(503, 'No Telegram bot is configured yet');
+    return { telegramId, botId };
   }
 
   app.get('/chats/unread', { config: { permission: 'chat:access' } }, async (req) => {
     const admin = req.admin!;
-    const row = await db.one<{ messages: number; chats: number }>(
-      `SELECT count(*) AS messages, count(DISTINCT cm.telegram_id) AS chats
+    const { botId } = z.object({ botId: z.coerce.number().int().optional() }).parse(req.query);
+    const f = filters();
+    f.add(`cm.direction = 'in' AND cm.read_at IS NULL AND cm.deleted_at IS NULL AND m.deleted_at IS NULL AND ?::boolean`, true);
+    if (botId) f.add('cm.bot_id = ?', botId);
+    if (!isSuperAdmin(admin)) {
+      f.add(`${adminChatBotScopeSql(admin.id, 'm', 'cm.bot_id')} AND ?::boolean`, true);
+    }
+    return db.one<{ messages: number; chats: number }>(
+      `SELECT count(*) AS messages, count(DISTINCT (cm.bot_id, cm.telegram_id)) AS chats
        FROM chat_messages cm
-       JOIN members m ON m.telegram_id = cm.telegram_id AND m.deleted_at IS NULL
-       WHERE cm.direction = 'in' AND cm.read_at IS NULL AND cm.deleted_at IS NULL
-         ${isSuperAdmin(admin) ? '' : `AND ${adminMemberScopeSql(admin.id, 'm')}`}`,
+       JOIN members m ON m.telegram_id = cm.telegram_id
+       ${f.where()}`,
+      f.params,
     );
-    return row;
   });
 
   app.get('/chats', { config: { permission: 'chat:access' } }, async (req) => {
@@ -74,48 +134,54 @@ export function chatRoutes(app: FastifyInstance, { db, bot }: Deps) {
       .object({
         search: z.string().trim().max(100).optional(),
         filter: z.enum(['all', 'unread', 'wrote']).default('all'),
+        botId: z.coerce.number().int().optional(),
         limit: z.coerce.number().int().min(1).max(1000).default(30),
       })
       .parse(req.query);
     const f = filters();
     f.add('m.deleted_at IS NULL AND ?::boolean', true);
+    if (q.botId) f.add('c.bot_id = ?', q.botId);
     if (!isSuperAdmin(admin)) {
-      f.add(`${adminMemberScopeSql(admin.id, 'm')} AND ?::boolean`, true);
+      f.add(`${adminChatBotScopeSql(admin.id, 'm', 'c.bot_id')} AND ?::boolean`, true);
     }
     if (q.search) {
       const term = q.search.replace(/^@/, '').replace(/[\\%_]/g, '\\$&');
       if (showDetails) {
         f.add(
           `(m.first_name || ' ' || COALESCE(m.last_name, '') ILIKE ? OR m.username ILIKE ? OR m.telegram_id::text LIKE ?
-            OR EXISTS (SELECT 1 FROM chat_messages s WHERE s.telegram_id = m.telegram_id AND s.deleted_at IS NULL AND s.text ILIKE ?))`,
+            OR EXISTS (SELECT 1 FROM chat_messages s WHERE s.bot_id = c.bot_id AND s.telegram_id = m.telegram_id AND s.deleted_at IS NULL AND s.text ILIKE ?))`,
           `%${term}%`,
         );
       } else {
         f.add(
           `(m.first_name ILIKE ?
-            OR EXISTS (SELECT 1 FROM chat_messages s WHERE s.telegram_id = m.telegram_id AND s.deleted_at IS NULL AND s.text ILIKE ?))`,
+            OR EXISTS (SELECT 1 FROM chat_messages s WHERE s.bot_id = c.bot_id AND s.telegram_id = m.telegram_id AND s.deleted_at IS NULL AND s.text ILIKE ?))`,
           `%${term}%`,
         );
       }
     }
     if (q.filter !== 'all') {
       f.add(
-        `EXISTS (SELECT 1 FROM chat_messages u WHERE u.telegram_id = m.telegram_id AND u.deleted_at IS NULL AND u.direction = 'in'
+        `EXISTS (SELECT 1 FROM chat_messages u WHERE u.bot_id = c.bot_id AND u.telegram_id = m.telegram_id AND u.deleted_at IS NULL AND u.direction = 'in'
            AND (NOT ?::boolean OR u.read_at IS NULL))`,
         q.filter === 'unread',
       );
     }
-    const from = `FROM (SELECT telegram_id, max(id) AS last_id,
+    const from = `FROM (SELECT bot_id, telegram_id, max(id) AS last_id,
         count(*) FILTER (WHERE direction = 'in' AND read_at IS NULL) AS unread
-        FROM chat_messages WHERE deleted_at IS NULL GROUP BY telegram_id) c
-      JOIN members m ON m.telegram_id = c.telegram_id JOIN chat_messages l ON l.id = c.last_id ${f.where()}`;
+        FROM chat_messages WHERE deleted_at IS NULL AND bot_id IS NOT NULL GROUP BY bot_id, telegram_id) c
+      JOIN members m ON m.telegram_id = c.telegram_id
+      JOIN chat_messages l ON l.id = c.last_id
+      LEFT JOIN bots b ON b.id = c.bot_id
+      LEFT JOIN member_bots mb ON mb.bot_id = c.bot_id AND mb.telegram_id = m.telegram_id ${f.where()}`;
     const total = await db.one<{ n: number }>(`SELECT count(*) AS n ${from}`, f.params);
     const items = await db.query(
-      `SELECT ${
-         showDetails
-           ? 'm.telegram_id, m.first_name, m.last_name, m.username'
-           : 'm.ref_id AS telegram_id, m.first_name, NULL::text AS last_name, NULL::text AS username'
-       }, m.reachability, c.unread,
+      `SELECT c.bot_id, b.name AS bot_name, b.username AS bot_username,
+         ${
+           showDetails
+             ? 'm.telegram_id, m.first_name, m.last_name, m.username'
+             : 'm.ref_id AS telegram_id, m.first_name, NULL::text AS last_name, NULL::text AS username'
+         }, COALESCE(mb.reachability, m.reachability) AS reachability, c.unread,
          l.direction AS last_direction, l.kind AS last_kind, left(l.text, 160) AS last_text, l.created_at AS last_at
        ${from} ORDER BY c.last_id DESC LIMIT ${q.limit}`,
       f.params,
@@ -125,81 +191,102 @@ export function chatRoutes(app: FastifyInstance, { db, bot }: Deps) {
 
   app.get('/chats/:id', { config: { permission: 'chat:access' } }, async (req) => {
     const { id } = idParam.parse(req.params);
-    const { limit } = z.object({ limit: z.coerce.number().int().min(1).max(5000).default(60) }).parse(req.query);
+    const { limit, botId: qBotId } = z
+      .object({
+        limit: z.coerce.number().int().min(1).max(5000).default(60),
+        botId: z.coerce.number().int().optional(),
+      })
+      .parse(req.query);
     const admin = req.admin!;
     const showDetails = canViewMemberDetails(admin);
-    const telegramId = await resolveAndAssertChatAccess(admin, id);
+    const { telegramId, botId } = await resolveChatContext(admin, id, qBotId);
+
     const member = await db.one(
       `SELECT ${
          showDetails
-           ? 'telegram_id, first_name, last_name, username'
-           : 'ref_id AS telegram_id, first_name, NULL::text AS last_name, NULL::text AS username'
-       }, reachability FROM members WHERE telegram_id = $1 AND deleted_at IS NULL`,
-      [telegramId],
+           ? 'm.telegram_id, m.first_name, m.last_name, m.username'
+           : 'm.ref_id AS telegram_id, m.first_name, NULL::text AS last_name, NULL::text AS username'
+       }, COALESCE(mb.reachability, m.reachability) AS reachability
+       FROM members m
+       LEFT JOIN member_bots mb ON mb.bot_id = $2 AND mb.telegram_id = m.telegram_id
+       WHERE m.telegram_id = $1 AND m.deleted_at IS NULL`,
+      [telegramId, botId],
     );
     if (!member) throw new ApiError(404, 'This person is not in your database');
-    // File IDs stay on the server; the browser asks for a file by message number.
+    const botRow = await db.one<{ id: number; name: string; username: string | null }>(
+      'SELECT id, name, username FROM bots WHERE id = $1',
+      [botId],
+    );
     const rows = await db.query(
       `SELECT * FROM (
          SELECT id, direction, source, tg_message_id, kind, text, entities, file_name, mime_type, file_size, meta, buttons,
            reply_to_tg_id, admin_name, original_text, edited_at, read_at, created_at, file_id IS NOT NULL AS has_file
-         FROM chat_messages WHERE telegram_id = $1 AND deleted_at IS NULL ORDER BY id DESC LIMIT $2
+         FROM chat_messages WHERE bot_id = $1 AND telegram_id = $2 AND deleted_at IS NULL ORDER BY id DESC LIMIT $3
        ) latest ORDER BY id`,
-      [telegramId, limit],
+      [botId, telegramId, limit],
     );
     const total = await db.one<{ n: number }>(
-      'SELECT count(*) AS n FROM chat_messages WHERE telegram_id = $1 AND deleted_at IS NULL',
-      [telegramId],
+      'SELECT count(*) AS n FROM chat_messages WHERE bot_id = $1 AND telegram_id = $2 AND deleted_at IS NULL',
+      [botId, telegramId],
     );
     const messages = rows.map((r) => ({
       ...r,
       inline_type: r.has_file ? servedType(r.kind, r.mime_type) : null,
       too_large: Number(r.file_size ?? 0) > MAX_DOWNLOAD,
     }));
-    return { member, messages, total: total!.n };
+    return {
+      bot: botRow ? { id: botRow.id, name: botRow.name, username: botRow.username } : null,
+      member,
+      messages,
+      total: total!.n,
+    };
   });
 
   app.post('/chats/:id/read', { config: { permission: 'chat:access' } }, async (req) => {
     const { id } = idParam.parse(req.params);
-    const { upTo } = z.object({ upTo: z.number().int() }).parse(req.body);
-    const telegramId = await resolveAndAssertChatAccess(req.admin!, id);
+    const { upTo, botId: bodyBotId } = z
+      .object({ upTo: z.number().int(), botId: z.coerce.number().int().optional() })
+      .parse(req.body);
+    const { telegramId, botId } = await resolveChatContext(req.admin!, id, bodyBotId);
     await db.query(
       `UPDATE chat_messages SET read_at = now()
-       WHERE telegram_id = $1 AND id <= $2 AND direction = 'in' AND read_at IS NULL AND deleted_at IS NULL`,
-      [telegramId, upTo],
+       WHERE bot_id = $1 AND telegram_id = $2 AND id <= $3 AND direction = 'in' AND read_at IS NULL AND deleted_at IS NULL`,
+      [botId, telegramId, upTo],
     );
     return { ok: true };
   });
 
   app.post('/chats/:id/messages', { config: { permission: 'chat:access' } }, async (req) => {
     const { id } = idParam.parse(req.params);
-    const { text } = z
+    const { text, botId: bodyBotId } = z
       .object({
         text: z
           .string()
           .trim()
           .min(1, 'Write a message')
           .max(TEXT_LIMIT, `Telegram allows up to ${TEXT_LIMIT} characters`),
+        botId: z.coerce.number().int().optional(),
       })
       .parse(req.body);
-    const telegramId = await resolveAndAssertChatAccess(req.admin!, id);
+    const { telegramId, botId } = await resolveChatContext(req.admin!, id, bodyBotId);
     const member = await db.one<{ reachability: string }>(
-      'SELECT reachability FROM members WHERE telegram_id = $1 AND deleted_at IS NULL',
-      [telegramId],
+      `SELECT COALESCE(mb.reachability, m.reachability) AS reachability
+       FROM members m
+       LEFT JOIN member_bots mb ON mb.bot_id = $2 AND mb.telegram_id = m.telegram_id
+       WHERE m.telegram_id = $1 AND m.deleted_at IS NULL`,
+      [telegramId, botId],
     );
     if (!member) throw new ApiError(404, 'This person is not in your database');
     if (member.reachability === 'blocked') throw new ApiError(409, 'This person has blocked the bot');
     if (member.reachability !== 'reachable') {
       throw new ApiError(409, 'You can reply after this person presses Start or sends the bot a message');
     }
-    const { api } = connectedBot(bot);
+    const { api } = connectedBot(bots, botId);
     try {
-      await sendReply(db, api, telegramId, text, req.admin!.username);
+      await sendReply(db, botId, api, telegramId, text, req.admin!.username);
     } catch (err) {
       if (err instanceof GrammyError && err.error_code === 403 && /blocked/i.test(err.description)) {
-        await db.query(`UPDATE members SET reachability = 'blocked', updated_at = now() WHERE telegram_id = $1`, [
-          telegramId,
-        ]);
+        await setMemberBotReachability(db, botId, telegramId, 'blocked');
         throw new ApiError(409, 'This person has blocked the bot');
       }
       throw err;
@@ -210,6 +297,7 @@ export function chatRoutes(app: FastifyInstance, { db, bot }: Deps) {
   app.get('/chats/files/:id', { config: { permission: 'chat:access' } }, async (req, reply) => {
     const { id } = idParam.parse(req.params);
     const row = await db.one<{
+      bot_id: number | null;
       telegram_id: number;
       kind: string;
       file_id: string | null;
@@ -217,21 +305,32 @@ export function chatRoutes(app: FastifyInstance, { db, bot }: Deps) {
       mime_type: string | null;
       file_size: number | null;
     }>(
-      'SELECT telegram_id, kind, file_id, file_name, mime_type, file_size FROM chat_messages WHERE id = $1 AND deleted_at IS NULL',
+      'SELECT bot_id, telegram_id, kind, file_id, file_name, mime_type, file_size FROM chat_messages WHERE id = $1 AND deleted_at IS NULL',
       [id],
     );
     if (!row?.file_id) throw new ApiError(404, 'File not found');
-    if (!(await canAccessMember(db, req.admin!, row.telegram_id))) {
-      throw new ApiError(403, 'You do not have access to this file');
+    if (!isSuperAdmin(req.admin!)) {
+      const ok = row.bot_id
+        ? Boolean(
+            await db.one(
+              `SELECT 1 FROM memberships x JOIN admin_groups ag ON ag.chat_id = x.chat_id
+               JOIN groups g ON g.chat_id = x.chat_id
+               WHERE x.telegram_id = $1 AND x.deleted_at IS NULL AND g.deleted_at IS NULL
+                 AND g.is_approved = true AND g.bot_id = $2 AND ag.admin_id = $3`,
+              [row.telegram_id, row.bot_id, req.admin!.id],
+            ),
+          )
+        : await canAccessMember(db, req.admin!, row.telegram_id);
+      if (!ok) throw new ApiError(403, 'You do not have access to this file');
     }
     const tooLarge = () => new ApiError(413, 'Telegram only lets bots download files up to 20 MB');
     if (Number(row.file_size ?? 0) > MAX_DOWNLOAD) throw tooLarge();
 
-    const { api } = connectedBot(bot);
+    const { api, download } = connectedBot(bots, row.bot_id);
     const file = await api.getFile(row.file_id);
-    if (!file.file_path || !bot.download) throw new ApiError(502, 'Telegram did not provide the file');
+    if (!file.file_path || !download) throw new ApiError(502, 'Telegram did not provide the file');
     // The download URL contains the bot token, so errors must not repeat it.
-    const res = await bot.download(file.file_path).catch(() => null);
+    const res = await download(file.file_path).catch(() => null);
     if (!res?.ok) throw new ApiError(502, 'Could not download the file from Telegram');
     const data = Buffer.from(await res.arrayBuffer());
     if (data.length > MAX_DOWNLOAD) throw tooLarge();

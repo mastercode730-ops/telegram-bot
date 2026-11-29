@@ -9,6 +9,7 @@ const memberQuery = z.object({
   reachability: z.enum(['reachable', 'not_started', 'blocked']).optional(),
   status: z.enum(['pending', 'joined', 'declined', 'left', 'removed', 'closed']).optional(),
   groupId: z.coerce.number().int().optional(),
+  botId: z.coerce.number().int().optional(),
 });
 
 function memberFilters(q: z.infer<typeof memberQuery>, admin: AuthAdmin) {
@@ -44,7 +45,25 @@ function memberFilters(q: z.infer<typeof memberQuery>, admin: AuthAdmin) {
       f.add('m.first_name ILIKE ?', `%${term}%`);
     }
   }
-  if (q.reachability) f.add('m.reachability = ?', q.reachability);
+  if (q.reachability) {
+    if (q.botId !== undefined) {
+      f.params.push(q.botId, q.reachability);
+      const n = f.params.length;
+      f.add(
+        `EXISTS (SELECT 1 FROM member_bots mb WHERE mb.telegram_id = m.telegram_id AND mb.bot_id = $${n - 1} AND mb.reachability = $${n}) AND ?::boolean`,
+        true,
+      );
+    } else {
+      f.add('m.reachability = ?', q.reachability);
+    }
+  }
+  if (q.botId !== undefined) {
+    f.add(
+      `(EXISTS (SELECT 1 FROM memberships x JOIN groups g ON g.chat_id = x.chat_id AND g.deleted_at IS NULL WHERE x.telegram_id = m.telegram_id AND x.deleted_at IS NULL AND g.bot_id = ?)
+        OR EXISTS (SELECT 1 FROM member_bots mb WHERE mb.telegram_id = m.telegram_id AND mb.bot_id = ?))`,
+      q.botId,
+    );
+  }
 
   const scopeJoin = isSuperAdmin(admin)
     ? 'JOIN groups g ON g.chat_id = x.chat_id AND g.deleted_at IS NULL'

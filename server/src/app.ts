@@ -11,6 +11,7 @@ import { ZodError } from 'zod';
 import { findSession } from './auth.js';
 import { adminHasPermission, type AuthAdmin, type Permission } from './rbac.js';
 import { authRoutes, SESSION_COOKIE } from './routes/auth.js';
+import { botRoutes } from './routes/bots.js';
 import { chatRoutes } from './routes/chats.js';
 import type { Deps } from './routes/common.js';
 import { dashboardRoutes } from './routes/dashboard.js';
@@ -34,8 +35,8 @@ declare module 'fastify' {
 
 const digest = (s: string) => createHash('sha256').update(s).digest();
 
-export async function buildApp(deps: Deps, handleUpdate: (u: Update) => Promise<void>) {
-  const { config, db } = deps;
+export async function buildApp(deps: Deps) {
+  const { config, db, bots } = deps;
   const app = Fastify({ trustProxy: config.TRUST_PROXY === 'true', logger: false });
 
   await app.register(cookie);
@@ -72,17 +73,27 @@ export async function buildApp(deps: Deps, handleUpdate: (u: Update) => Promise<
     return { ok: true };
   });
 
-  if (config.BOT_MODE === 'webhook' && config.BOT_TOKEN) {
-    app.post('/telegram/webhook', async (req, reply) => {
-      const secret = req.headers['x-telegram-bot-api-secret-token'];
-      if (typeof secret !== 'string' || !timingSafeEqual(digest(secret), digest(config.WEBHOOK_SECRET))) {
-        return reply.status(401).send({ error: 'Unauthorized' });
-      }
-      // A failure returns an error status, so Telegram delivers the update again.
-      await handleUpdate(req.body as Update);
-      return { ok: true };
-    });
-  }
+  // Per-bot webhook endpoint + legacy `/telegram/webhook` routing to primary bot.
+  const handleWebhook = async (botId: number | null, req: any, reply: any) => {
+    const managed = botId !== null ? bots.get(botId) : bots.getPrimary();
+    if (!managed || managed.mode !== 'webhook' || !managed.webhookSecret) {
+      return reply.status(404).send({ error: 'Not found' });
+    }
+    const secret = req.headers['x-telegram-bot-api-secret-token'];
+    if (typeof secret !== 'string' || !timingSafeEqual(digest(secret), digest(managed.webhookSecret))) {
+      return reply.status(401).send({ error: 'Unauthorized' });
+    }
+    // A failure returns an error status, so Telegram delivers the update again.
+    await managed.handle(req.body as Update);
+    return { ok: true };
+  };
+
+  app.post('/telegram/webhook', (req, reply) => handleWebhook(null, req, reply));
+  app.post('/telegram/webhook/:botId', (req, reply) => {
+    const botId = Number((req.params as { botId?: string }).botId);
+    if (!Number.isInteger(botId) || botId <= 0) return reply.status(404).send({ error: 'Not found' });
+    return handleWebhook(botId, req, reply);
+  });
 
   await app.register(
     async (api) => {
@@ -117,6 +128,7 @@ export async function buildApp(deps: Deps, handleUpdate: (u: Update) => Promise<
         }
       });
       authRoutes(api, deps);
+      botRoutes(api, deps);
       userRoutes(api, deps);
       dashboardRoutes(api, deps);
       groupRoutes(api, deps);

@@ -1,12 +1,15 @@
 import { z } from 'zod';
+import type { BotManager } from '../botManager.js';
 import type { Config } from '../config.js';
 import type { Db } from '../db.js';
-import type { BotContext } from '../telegram.js';
+import type { BotInfo } from '../telegram.js';
 
 export interface Deps {
   config: Config;
   db: Db;
-  bot: BotContext;
+  bots: BotManager;
+  /** Optional token verifier override for tests (defaults to live Telegram getMe). */
+  verifyBotToken?: (token: string) => Promise<BotInfo>;
 }
 
 export class ApiError extends Error {
@@ -20,9 +23,16 @@ export class ApiError extends Error {
 
 export const idParam = z.object({ id: z.coerce.number().int() });
 
-export function connectedBot(bot: BotContext) {
-  if (!bot.api || !bot.info) throw new ApiError(503, bot.error ?? 'The Telegram bot is not connected yet');
-  return { api: bot.api, info: bot.info };
+export function connectedBot(bots: BotManager, botId?: number | null) {
+  const managed = botId ? bots.get(botId) : bots.getPrimary();
+  if (!managed) {
+    throw new ApiError(503, botId ? 'This Telegram bot is paused or not configured' : 'No active Telegram bot is connected yet');
+  }
+  const { context } = managed;
+  if (!context.api || !context.info) {
+    throw new ApiError(503, context.error ?? 'The Telegram bot is not connected yet');
+  }
+  return { botId: managed.id, api: context.api, info: context.info, download: context.download };
 }
 
 /** Builds a WHERE clause; each condition uses "?" for its single value (it may appear more than once). */

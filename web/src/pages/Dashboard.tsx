@@ -1,10 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, Check, CircleAlert, Clock, MessageCircleCheck, UserPlus, Users, type LucideIcon } from 'lucide-react';
 import { animate, motion } from 'motion/react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ActivityChart } from '../components/ActivityChart';
-import { useStatus } from '../components/Layout';
+import { useBots, useStatus } from '../components/Layout';
 import { Avatar, cx, ErrorBox, PageHeader, Skeleton, StatusBadge } from '../components/ui';
 import { api, query } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -58,7 +58,7 @@ function Stat({ label, value, note, icon: Icon, tint, to, index }: {
 function SetupGuide({ data, connected }: { data: Data; connected: boolean }) {
   const t = data.totals;
   const steps = [
-    { done: connected, title: 'Connect your bot', text: 'Add BOT_TOKEN to the .env file and restart the server.', to: '/settings' },
+    { done: connected, title: 'Connect your bot', text: 'Add a Telegram bot token from @BotFather in Bots.', to: '/bots' },
     { done: t.groups > 0, title: 'Add a group', text: 'Make the bot an admin of your group.', to: '/groups' },
     { done: t.templates > 0, title: 'Create a welcome template', text: 'Write your message and add an image.', to: '/templates/new' },
     { done: t.groups_with_template > 0, title: 'Assign the template', text: 'Pick the template for your group.', to: '/groups' },
@@ -102,16 +102,46 @@ function SetupGuide({ data, connected }: { data: Data; connected: boolean }) {
 
 export default function Dashboard() {
   const status = useStatus();
+  const bots = useBots();
+  const botList = bots.data ?? [];
+  const [botFilter, setBotFilter] = useState('');
   const { isSuperAdmin, canViewMemberDetails } = useAuth();
   const { data, error, refetch } = useQuery({
-    queryKey: ['dashboard'],
-    queryFn: () => api<Data>(`/dashboard${query({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone })}`),
+    queryKey: ['dashboard', botFilter],
+    queryFn: () =>
+      api<Data>(
+        `/dashboard${query({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone, botId: botFilter || undefined })}`,
+      ),
     refetchInterval: 8000,
   });
 
+  const botSuffix = botFilter ? `&botId=${botFilter}` : '';
+  const botQuery = botFilter ? `?botId=${botFilter}` : '';
+
   return (
     <>
-      <PageHeader title="Dashboard" subtitle="See who is joining and whether your welcome messages arrive" />
+      <PageHeader
+        title="Dashboard"
+        subtitle="See who is joining and whether your welcome messages arrive"
+        actions={
+          botList.length > 1 && (
+            <select
+              className="field w-auto"
+              aria-label="Filter dashboard by bot"
+              value={botFilter}
+              onChange={(e) => setBotFilter(e.target.value)}
+            >
+              <option value="">All bots</option>
+              {botList.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                  {b.username ? ` (@${b.username})` : ''}
+                </option>
+              ))}
+            </select>
+          )
+        }
+      />
       {error && !data && <ErrorBox error={error} onRetry={() => refetch()} />}
       {!data ? (
         !error && (
@@ -126,10 +156,10 @@ export default function Dashboard() {
         <>
           {isSuperAdmin && <SetupGuide data={data} connected={Boolean(status.data?.connected)} />}
           <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <Stat index={0} to="/members" label="Members" value={data.totals.members} note={`${data.totals.reachable} reachable for follow-ups`} icon={Users} tint="bg-blue-500/12 text-blue-600 dark:text-blue-300" />
-            <Stat index={1} to="/members?status=pending" label="Join requests" value={data.totals.requests} note={`${data.totals.pending} pending now`} icon={UserPlus} tint="bg-violet-500/12 text-violet-600 dark:text-violet-300" />
-            <Stat index={2} to="/logs?status=sent" label="Messages sent" value={data.totals.sent} note="Welcome, follow-up and test messages" icon={MessageCircleCheck} tint="bg-emerald-500/12 text-emerald-600 dark:text-emerald-300" />
-            <Stat index={3} to="/logs?status=failed" label="Failed messages" value={data.totals.failed} note={data.totals.failed ? 'Open the logs to see why' : 'Nothing has failed'} icon={CircleAlert} tint="bg-rose-500/12 text-rose-600 dark:text-rose-300" />
+            <Stat index={0} to={`/members${botQuery}`} label="Members" value={data.totals.members} note={`${data.totals.reachable} reachable for follow-ups`} icon={Users} tint="bg-blue-500/12 text-blue-600 dark:text-blue-300" />
+            <Stat index={1} to={`/members?status=pending${botSuffix}`} label="Join requests" value={data.totals.requests} note={`${data.totals.pending} pending now`} icon={UserPlus} tint="bg-violet-500/12 text-violet-600 dark:text-violet-300" />
+            <Stat index={2} to={`/logs?status=sent${botSuffix}`} label="Messages sent" value={data.totals.sent} note="Welcome, follow-up and test messages" icon={MessageCircleCheck} tint="bg-emerald-500/12 text-emerald-600 dark:text-emerald-300" />
+            <Stat index={3} to={`/logs?status=failed${botSuffix}`} label="Failed messages" value={data.totals.failed} note={data.totals.failed ? 'Open the logs to see why' : 'Nothing has failed'} icon={CircleAlert} tint="bg-rose-500/12 text-rose-600 dark:text-rose-300" />
           </div>
           <div className="grid gap-6 xl:grid-cols-3">
             <div className="min-w-0 xl:col-span-2">

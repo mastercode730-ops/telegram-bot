@@ -3,6 +3,7 @@ import { Check, Download, MessagesSquare, Search, Trash2, Users, X } from 'lucid
 import { motion } from 'motion/react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { useBots } from '../components/Layout';
 import { useToast } from '../components/toast';
 import { Avatar, Button, ConfirmButton, EmptyState, ErrorBox, Modal, PageHeader, Pagination, Skeleton, StatusBadge } from '../components/ui';
 import { api, query } from '../lib/api';
@@ -190,7 +191,7 @@ export default function Members() {
     return () => clearTimeout(timer);
   }, [search]);
 
-  const filters = { search: get('search'), groupId: get('groupId'), status: get('status'), reachability: get('reachability') };
+  const filters = { search: get('search'), botId: get('botId'), groupId: get('groupId'), status: get('status'), reachability: get('reachability') };
   const page = Number(get('page')) || 1;
   const members = useQuery({
     queryKey: ['members', filters, page],
@@ -198,6 +199,8 @@ export default function Members() {
     placeholderData: keepPreviousData,
     refetchInterval: 8000,
   });
+  const bots = useBots();
+  const botList = bots.data ?? [];
   const groups = useQuery({ queryKey: ['groups'], queryFn: () => api<Group[]>('/groups') });
   const openId = canViewMemberDetails && get('open') ? Number(get('open')) : null;
   const filtered = Object.values(filters).some(Boolean);
@@ -244,6 +247,12 @@ export default function Members() {
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
+        {botList.length > 1 &&
+          select(
+            'botId',
+            'All bots',
+            botList.map((b) => [String(b.id), b.username ? `${b.name} (@${b.username})` : b.name]),
+          )}
         {select('groupId', 'All groups', (groups.data ?? []).map((g) => [String(g.chat_id), g.title]))}
         {select('status', 'Any status', [['pending', 'Pending'], ['joined', 'Joined'], ['declined', 'Declined'], ['left', 'Left'], ['removed', 'Removed'], ['closed', 'Closed']])}
         {select('reachability', 'Any reachability', [['reachable', 'Reachable'], ['not_started', 'Not started'], ['blocked', 'Blocked']])}

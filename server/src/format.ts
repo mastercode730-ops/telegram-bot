@@ -1,8 +1,8 @@
 /**
- * Message formatting. Only a small set of Telegram HTML tags is recognised;
+ * Message formatting. Only Telegram's supported HTML tags are recognised;
  * everything else (including a stray "<" or "&") is treated as plain text and escaped.
  */
-const TAG = /<(\/?)(b|i|u|s|code)>|<a href="((?:https?:\/\/|tg:\/\/)[^"<>\s]+)">|<\/a>/g;
+const TAG = /<(\/?)(b|i|u|s|code|pre|blockquote|tg-spoiler)>|<a href="((?:https?:\/\/|tg:\/\/)[^"<>\s]+)">|<\/a>/g;
 
 export const PLACEHOLDERS = ['first_name', 'last_name', 'full_name', 'username', 'group_name'] as const;
 export type Vars = Record<(typeof PLACEHOLDERS)[number], string>;

@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CalendarClock, Clock, Plus, Repeat, Trash2, Users, XCircle } from 'lucide-react';
+import { Bot, CalendarClock, Clock, Plus, Repeat, Trash2, Users, XCircle } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
+import { useBots } from '../components/Layout';
+import { MessageInput } from '../components/MessageInput';
 import { useToast } from '../components/toast';
 import { Badge, Button, ConfirmButton, EmptyState, ErrorBox, Field, Modal, PageHeader, Skeleton, StatusBadge } from '../components/ui';
 import { api, query } from '../lib/api';
@@ -31,11 +33,13 @@ function CreateScheduleModal({
   onClose,
   groups,
   templates,
+  showBotName,
 }: {
   open: boolean;
   onClose: () => void;
   groups: Group[];
   templates: Template[];
+  showBotName: boolean;
 }) {
   const toast = useToast();
   const client = useQueryClient();
@@ -94,12 +98,13 @@ function CreateScheduleModal({
   return (
     <Modal open={open} onClose={onClose} title="Schedule group message">
       <form onSubmit={submit} className="space-y-4">
-        <Field label="Target group" hint="All reachable members who joined this group will receive the message.">
+        <Field label="Target group" hint="All reachable members who joined this group will receive the message via the group's bot.">
           <select className="field" aria-label="Target group" value={chatId} onChange={(e) => setChatId(e.target.value)} required>
             <option value="">Choose a group…</option>
             {approvedGroups.map((g) => (
               <option key={g.chat_id} value={g.chat_id}>
                 {g.title}
+                {showBotName && (g.bot_username || g.bot_name) ? ` (@${g.bot_username ?? g.bot_name})` : ''}
               </option>
             ))}
           </select>
@@ -153,11 +158,12 @@ function CreateScheduleModal({
             </select>
           </Field>
         ) : (
-          <Field label="Message text" hint="Supports {first_name}, {full_name}, {group_name}, and basic HTML tags like <b>bold</b>.">
-            <textarea
-              className="field min-h-28 resize-y"
+          <Field label="Message text" hint="Use the formatting toolbar for bold, italic, links, quotes, spoilers, and placeholders.">
+            <MessageInput
+              label="Scheduled message text"
+              rows={5}
               value={customText}
-              onChange={(e) => setCustomText(e.target.value)}
+              onChange={setCustomText}
               placeholder="Write the message to send to all reachable members of this group…"
               required
             />
@@ -234,11 +240,14 @@ export default function Schedules() {
   const canDelete = can('schedules:delete');
   const toast = useToast();
   const client = useQueryClient();
+  const bots = useBots();
+  const botList = bots.data ?? [];
+  const [botFilter, setBotFilter] = useState('');
   const [creating, setCreating] = useState(false);
 
   const schedules = useQuery({
-    queryKey: ['schedules'],
-    queryFn: () => api<ScheduledMessage[]>('/schedules'),
+    queryKey: ['schedules', botFilter],
+    queryFn: () => api<ScheduledMessage[]>(`/schedules${query({ botId: botFilter || undefined })}`),
     refetchInterval: 6000,
   });
   const groups = useQuery({ queryKey: ['groups'], queryFn: () => api<Group[]>('/groups') });
@@ -261,16 +270,34 @@ export default function Schedules() {
         title="Scheduled messages"
         subtitle="Send a template or message to all reachable members of a group at a scheduled time"
         actions={
-          canWrite && (
-            <Button
-              icon={Plus}
-              disabled={approvedGroups.length === 0}
-              title={approvedGroups.length === 0 ? 'No approved groups available yet' : undefined}
-              onClick={() => setCreating(true)}
-            >
-              New schedule
-            </Button>
-          )
+          <div className="flex flex-wrap items-center gap-2">
+            {botList.length > 1 && (
+              <select
+                className="field w-auto"
+                aria-label="Filter schedules by bot"
+                value={botFilter}
+                onChange={(e) => setBotFilter(e.target.value)}
+              >
+                <option value="">All bots</option>
+                {botList.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                    {b.username ? ` (@${b.username})` : ''}
+                  </option>
+                ))}
+              </select>
+            )}
+            {canWrite && (
+              <Button
+                icon={Plus}
+                disabled={approvedGroups.length === 0}
+                title={approvedGroups.length === 0 ? 'No approved groups available yet' : undefined}
+                onClick={() => setCreating(true)}
+              >
+                New schedule
+              </Button>
+            )}
+          </div>
         }
       />
 
@@ -314,6 +341,12 @@ export default function Schedules() {
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="truncate text-sm font-semibold">{s.group_title}</span>
+                    {botList.length > 1 && (s.bot_username || s.bot_name) && (
+                      <Badge tone="gray">
+                        <Bot className="size-3" />
+                        {s.bot_username ? `@${s.bot_username}` : s.bot_name}
+                      </Badge>
+                    )}
                     <StatusBadge value={s.status} />
                     {s.repeat_mode === 'daily' && (
                       <Badge tone="blue">
@@ -379,6 +412,7 @@ export default function Schedules() {
           onClose={() => setCreating(false)}
           groups={groups.data ?? []}
           templates={templates.data ?? []}
+          showBotName={botList.length > 1}
         />
       )}
     </>

@@ -30,11 +30,10 @@ interface JobGroup {
 }
 
 /**
- * Processes join requests stored in the join_jobs table: send the welcome message first, then approve.
+ * Processes join requests stored in the join_jobs table for one bot: send the welcome message first, then approve.
  * Because jobs live in the database, a restart continues where it stopped.
- * Run only one instance of the server.
  */
-export function createWorker(db: Db, bot: BotContext) {
+export function createWorker(db: Db, botId: number, bot: BotContext) {
   const running = new Map<number, Promise<void>>();
   let timer: NodeJS.Timeout | undefined;
   let picking: Promise<void> | null = null;
@@ -43,8 +42,8 @@ export function createWorker(db: Db, bot: BotContext) {
   async function pick() {
     if (stopped || !bot.api || !bot.info || running.size >= CONCURRENCY) return;
     const jobs = await db.query<{ id: number }>(
-      `SELECT id FROM join_jobs WHERE state = 'queued' AND next_run_at <= $1 ORDER BY requested_at LIMIT $2`,
-      [new Date(), CONCURRENCY * 2],
+      `SELECT id FROM join_jobs WHERE bot_id = $1 AND state = 'queued' AND next_run_at <= $2 ORDER BY requested_at LIMIT $3`,
+      [botId, new Date(), CONCURRENCY * 2],
     );
     for (const { id } of jobs) {
       if (running.size >= CONCURRENCY) break;
@@ -95,6 +94,7 @@ export function createWorker(db: Db, bot: BotContext) {
     // Never send welcomes or approve joins for a group until a Super Admin approves it.
     if (!group.is_approved) {
       await addLog(db, {
+        botId,
         telegramId: job.telegram_id,
         chatId: job.chat_id,
         kind: 'welcome',
@@ -135,7 +135,7 @@ export function createWorker(db: Db, bot: BotContext) {
       ? await db.one<TemplateRow>('SELECT * FROM templates WHERE id = $1 AND deleted_at IS NULL', [group.template_id])
       : undefined;
     const log = async (status: 'sent' | 'failed' | 'skipped', detail?: string) => {
-      await addLog(db, { telegramId: job.telegram_id, chatId: job.chat_id, template, kind: 'welcome', status, detail });
+      await addLog(db, { botId, telegramId: job.telegram_id, chatId: job.chat_id, template, kind: 'welcome', status, detail });
       await db.query('UPDATE join_jobs SET welcome_status = $2, attempts = 0 WHERE id = $1', [job.id, status]);
       return true;
     };
@@ -152,7 +152,7 @@ export function createWorker(db: Db, bot: BotContext) {
     try {
       await sendTemplate(
         db,
-        { api: bot.api!, info: bot.info! },
+        { botId, api: bot.api!, info: bot.info! },
         job.user_chat_id,
         template,
         buildVars(member ?? {}, group.title),

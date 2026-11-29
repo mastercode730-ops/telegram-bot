@@ -1,11 +1,27 @@
 import { useQuery } from '@tanstack/react-query';
-import { CalendarClock, Inbox, LayoutDashboard, LogOut, Menu, MessageSquareText, Moon, ScrollText, Send, Settings, ShieldCheck, Sun, Users, UsersRound } from 'lucide-react';
+import {
+  Bot,
+  CalendarClock,
+  Inbox,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  MessageSquareText,
+  Moon,
+  ScrollText,
+  Send,
+  Settings,
+  ShieldCheck,
+  Sun,
+  Users,
+  UsersRound,
+} from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useState } from 'react';
-import { NavLink, useLocation, useOutlet } from 'react-router-dom';
+import { Link, NavLink, useLocation, useOutlet } from 'react-router-dom';
 import { api } from '../lib/api';
 import { ROLE_LABELS, useAuth } from '../lib/auth';
-import type { Permission, Status } from '../lib/types';
+import type { BotAccount, Permission, Status } from '../lib/types';
 import { Badge, cx } from './ui';
 
 const NAV: { to: string; label: string; icon: typeof LayoutDashboard; permission?: Permission }[] = [
@@ -16,6 +32,7 @@ const NAV: { to: string; label: string; icon: typeof LayoutDashboard; permission
   { to: '/schedules', label: 'Schedules', icon: CalendarClock, permission: 'schedules:read' },
   { to: '/members', label: 'Members', icon: Users, permission: 'data:read' },
   { to: '/logs', label: 'Message logs', icon: ScrollText, permission: 'data:read' },
+  { to: '/bots', label: 'Bots', icon: Bot, permission: 'bots:manage' },
   { to: '/users', label: 'Users & Roles', icon: ShieldCheck, permission: 'users:manage' },
   { to: '/settings', label: 'Settings', icon: Settings, permission: 'settings:manage' },
 ];
@@ -36,6 +53,8 @@ export function useTheme() {
 
 export const useStatus = () => useQuery({ queryKey: ['status'], queryFn: () => api<Status>('/status'), refetchInterval: 10_000 });
 
+export const useBots = () => useQuery({ queryKey: ['bots'], queryFn: () => api<BotAccount[]>('/bots'), refetchInterval: 10_000 });
+
 export const useUnread = () =>
   useQuery({
     queryKey: ['unread'],
@@ -54,23 +73,49 @@ export function Logo() {
   );
 }
 
-function BotChip() {
+function BotChip({ onNavigate }: { onNavigate?: () => void }) {
   const { data } = useStatus();
+  const { can } = useAuth();
   const online = data?.connected;
-  return (
-    <div className="flex items-center gap-2.5 rounded-xl bg-subtle/80 px-3 py-2" title={online ? `Bot online (@${data?.bot?.username})` : (data?.error ?? 'Bot offline')}>
+  const summary = data?.botsSummary;
+  const multi = (summary?.total ?? 0) > 1;
+  const label = !data
+    ? 'Checking bots…'
+    : multi
+      ? `${summary!.online} / ${summary!.total} bots online`
+      : online
+        ? `@${data.bot?.username}`
+        : summary?.total === 0
+          ? 'No bots added'
+          : 'Bot offline';
+
+  const inner = (
+    <div
+      className={cx(
+        'flex items-center gap-2.5 rounded-xl bg-subtle/80 px-3 py-2 transition-colors',
+        can('bots:manage') && 'hover:bg-subtle',
+      )}
+      title={online ? label : (data?.error ?? 'Bot offline')}
+    >
       <span className="relative flex size-2 shrink-0">
         {online && <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-60" />}
         <span className={cx('relative inline-flex size-2 rounded-full', !data ? 'bg-slate-400' : online ? 'bg-emerald-500' : 'bg-rose-500')} />
       </span>
       <div className="min-w-0 flex-1">
-        <p className="truncate text-xs font-medium leading-tight">
-          {!data ? 'Checking bot…' : online ? `@${data.bot?.username}` : 'Bot offline'}
-        </p>
+        <p className="truncate text-xs font-medium leading-tight">{label}</p>
         {!online && data?.error && <p className="truncate text-[11px] text-muted">{data.error}</p>}
       </div>
     </div>
   );
+
+  if (can('bots:manage')) {
+    return (
+      <Link to="/bots" onClick={onNavigate} className="block">
+        {inner}
+      </Link>
+    );
+  }
+  return inner;
 }
 
 function Sidebar({ onNavigate, onLogout, id }: { onNavigate?: () => void; onLogout: () => void; id: string }) {
@@ -78,9 +123,9 @@ function Sidebar({ onNavigate, onLogout, id }: { onNavigate?: () => void; onLogo
   const { user, isSuperAdmin, can } = useAuth();
   const unread = Number(useUnread().data?.messages ?? 0);
   const items = NAV.filter((item) => !item.permission || can(item.permission));
-  const row = 'flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-[13.5px] font-medium transition-colors';
+  const row = 'flex w-full items-center gap-2.5 rounded-xl px-3 py-1.5 text-[13.5px] font-medium transition-colors';
   return (
-    <div className="flex h-full flex-col gap-3 p-3">
+    <div className="flex h-full flex-col gap-2.5 p-3">
       <div className="px-2 pt-1 pb-0.5">
         <Logo />
       </div>
@@ -107,7 +152,7 @@ function Sidebar({ onNavigate, onLogout, id }: { onNavigate?: () => void; onLogo
         ))}
       </nav>
       <div className="space-y-2 border-t border-line pt-2.5">
-        <BotChip />
+        <BotChip onNavigate={onNavigate} />
         <div className="flex items-center gap-2 rounded-xl border border-line bg-surface px-2.5 py-2">
           <div className="min-w-0 flex-1">
             <p className="truncate text-xs font-semibold leading-tight">{user.username}</p>

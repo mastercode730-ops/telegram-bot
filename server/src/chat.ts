@@ -1,4 +1,4 @@
-/** Stores the private conversation between each person and the bot. */
+/** Stores the private conversation between each person and each bot. */
 import type { Queryable } from './db.js';
 
 /** Who produced a message: the person, an automatic bot message, a scheduled broadcast, or an admin typing in the portal. */
@@ -64,6 +64,7 @@ export type MessageContent = ReturnType<typeof describeMessage>;
 export async function saveChatMessage(
   q: Queryable,
   m: MessageContent & {
+    botId: number;
     telegramId: number;
     direction: 'in' | 'out';
     source: ChatSource;
@@ -75,11 +76,12 @@ export async function saveChatMessage(
   },
 ) {
   await q.query(
-    `INSERT INTO chat_messages (telegram_id, direction, source, tg_message_id, kind, text, entities, file_id, file_name,
+    `INSERT INTO chat_messages (bot_id, telegram_id, direction, source, tg_message_id, kind, text, entities, file_id, file_name,
        mime_type, file_size, meta, buttons, reply_to_tg_id, admin_name, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7::text::jsonb, $8, $9, $10, $11, $12::text::jsonb, $13::text::jsonb, $14, $15, $16)
-     ON CONFLICT (telegram_id, tg_message_id) DO NOTHING`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text::jsonb, $9, $10, $11, $12, $13::text::jsonb, $14::text::jsonb, $15, $16, $17)
+     ON CONFLICT (bot_id, telegram_id, tg_message_id) DO NOTHING`,
     [
+      m.botId,
       m.telegramId,
       m.direction,
       m.source,
@@ -106,6 +108,7 @@ export async function saveChatMessage(
  */
 export async function recordOutgoing(
   q: Queryable,
+  botId: number,
   telegramId: number,
   source: ChatSource,
   sent: any,
@@ -117,6 +120,7 @@ export async function recordOutgoing(
     content.text ||= fallback.text ?? '';
     await saveChatMessage(q, {
       ...content,
+      botId,
       telegramId,
       direction: 'out',
       source,

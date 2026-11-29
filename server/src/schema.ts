@@ -66,6 +66,24 @@ CREATE TABLE IF NOT EXISTS sessions (
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_seen_at timestamptz NOT NULL DEFAULT now();
 
+CREATE TABLE IF NOT EXISTS bots (
+  id serial PRIMARY KEY,
+  name text NOT NULL,
+  token_enc text NOT NULL,
+  tg_bot_id bigint,
+  username text,
+  first_name text,
+  mode text NOT NULL DEFAULT 'polling' CHECK (mode IN ('polling', 'webhook')),
+  webhook_secret text NOT NULL DEFAULT '',
+  is_active boolean NOT NULL DEFAULT true,
+  created_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
+  deleted_at timestamptz,
+  deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS bots_tg_bot_id_active_idx ON bots (tg_bot_id) WHERE deleted_at IS NULL AND tg_bot_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS images (
   id serial PRIMARY KEY,
   filename text NOT NULL,
@@ -79,6 +97,13 @@ CREATE TABLE IF NOT EXISTS images (
 );
 ALTER TABLE images ADD COLUMN IF NOT EXISTS created_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
 ALTER TABLE images ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+
+CREATE TABLE IF NOT EXISTS image_bot_files (
+  image_id integer NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+  bot_id integer NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+  telegram_file_id text NOT NULL,
+  PRIMARY KEY (image_id, bot_id)
+);
 
 CREATE TABLE IF NOT EXISTS templates (
   id serial PRIMARY KEY,
@@ -102,6 +127,7 @@ ALTER TABLE templates ADD COLUMN IF NOT EXISTS deleted_by_admin_id integer REFER
 
 CREATE TABLE IF NOT EXISTS groups (
   chat_id bigint PRIMARY KEY,
+  bot_id integer REFERENCES bots(id) ON DELETE SET NULL,
   title text NOT NULL,
   type text NOT NULL DEFAULT 'supergroup',
   username text,
@@ -118,6 +144,7 @@ CREATE TABLE IF NOT EXISTS groups (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE groups ADD COLUMN IF NOT EXISTS bot_id integer REFERENCES bots(id) ON DELETE SET NULL;
 -- Existing groups in an upgraded database are marked approved; brand-new Telegram-discovered groups default to false.
 ALTER TABLE groups ADD COLUMN IF NOT EXISTS is_approved boolean;
 UPDATE groups SET is_approved = true WHERE is_approved IS NULL;
@@ -163,6 +190,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS members_ref_id_idx ON members (ref_id);
 ALTER TABLE members ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 ALTER TABLE members ADD COLUMN IF NOT EXISTS deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
 
+CREATE TABLE IF NOT EXISTS member_bots (
+  bot_id integer NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+  telegram_id bigint NOT NULL REFERENCES members(telegram_id) ON DELETE CASCADE,
+  reachability text NOT NULL DEFAULT 'not_started',
+  started_at timestamptz,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (bot_id, telegram_id)
+);
+
 CREATE TABLE IF NOT EXISTS memberships (
   id serial PRIMARY KEY,
   chat_id bigint NOT NULL REFERENCES groups(chat_id) ON UPDATE CASCADE ON DELETE CASCADE,
@@ -183,7 +219,8 @@ ALTER TABLE memberships ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 
 CREATE TABLE IF NOT EXISTS join_jobs (
   id serial PRIMARY KEY,
-  update_id bigint NOT NULL UNIQUE,
+  bot_id integer REFERENCES bots(id) ON DELETE SET NULL,
+  update_id bigint NOT NULL,
   chat_id bigint NOT NULL REFERENCES groups(chat_id) ON UPDATE CASCADE ON DELETE CASCADE,
   telegram_id bigint NOT NULL REFERENCES members(telegram_id) ON DELETE CASCADE,
   user_chat_id bigint NOT NULL,
@@ -196,9 +233,14 @@ CREATE TABLE IF NOT EXISTS join_jobs (
   next_run_at timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE join_jobs ADD COLUMN IF NOT EXISTS bot_id integer REFERENCES bots(id) ON DELETE SET NULL;
+ALTER TABLE join_jobs DROP CONSTRAINT IF EXISTS join_jobs_update_id_key;
+DROP INDEX IF EXISTS join_jobs_bot_update_idx;
+CREATE UNIQUE INDEX IF NOT EXISTS join_jobs_bot_update_idx ON join_jobs (bot_id, update_id);
 
 CREATE TABLE IF NOT EXISTS message_logs (
   id serial PRIMARY KEY,
+  bot_id integer REFERENCES bots(id) ON DELETE SET NULL,
   telegram_id bigint NOT NULL REFERENCES members(telegram_id) ON DELETE CASCADE,
   chat_id bigint REFERENCES groups(chat_id) ON UPDATE CASCADE ON DELETE SET NULL,
   template_id integer REFERENCES templates(id) ON DELETE SET NULL,
@@ -209,15 +251,32 @@ CREATE TABLE IF NOT EXISTS message_logs (
   deleted_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE message_logs ADD COLUMN IF NOT EXISTS bot_id integer REFERENCES bots(id) ON DELETE SET NULL;
 ALTER TABLE message_logs ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 
 CREATE TABLE IF NOT EXISTS telegram_updates (
-  update_id bigint PRIMARY KEY,
-  processed_at timestamptz NOT NULL DEFAULT now()
+  bot_id integer NOT NULL DEFAULT 0,
+  update_id bigint NOT NULL,
+  processed_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (bot_id, update_id)
 );
+-- Upgrade legacy telegram_updates table that only had (update_id PRIMARY KEY).
+ALTER TABLE telegram_updates ADD COLUMN IF NOT EXISTS bot_id integer NOT NULL DEFAULT 0;
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint c
+    JOIN pg_class t ON t.oid = c.conrelid
+    WHERE t.relname = 'telegram_updates' AND c.contype = 'p' AND array_length(c.conkey, 1) = 1
+  ) THEN
+    ALTER TABLE telegram_updates DROP CONSTRAINT telegram_updates_pkey;
+    ALTER TABLE telegram_updates ADD PRIMARY KEY (bot_id, update_id);
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS chat_messages (
   id serial PRIMARY KEY,
+  bot_id integer REFERENCES bots(id) ON DELETE SET NULL,
   telegram_id bigint NOT NULL REFERENCES members(telegram_id) ON DELETE CASCADE,
   direction text NOT NULL,
   source text NOT NULL,
@@ -237,13 +296,17 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   edited_at timestamptz,
   read_at timestamptz,
   deleted_at timestamptz,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (telegram_id, tg_message_id)
+  created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS bot_id integer REFERENCES bots(id) ON DELETE SET NULL;
 ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE chat_messages DROP CONSTRAINT IF EXISTS chat_messages_telegram_id_tg_message_id_key;
+DROP INDEX IF EXISTS chat_messages_bot_user_msg_idx;
+CREATE UNIQUE INDEX IF NOT EXISTS chat_messages_bot_user_msg_idx ON chat_messages (bot_id, telegram_id, tg_message_id);
 
 CREATE TABLE IF NOT EXISTS scheduled_messages (
   id serial PRIMARY KEY,
+  bot_id integer REFERENCES bots(id) ON DELETE SET NULL,
   chat_id bigint NOT NULL REFERENCES groups(chat_id) ON UPDATE CASCADE ON DELETE CASCADE,
   template_id integer REFERENCES templates(id) ON DELETE SET NULL,
   custom_text text NOT NULL DEFAULT '',
@@ -262,6 +325,7 @@ CREATE TABLE IF NOT EXISTS scheduled_messages (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE scheduled_messages ADD COLUMN IF NOT EXISTS bot_id integer REFERENCES bots(id) ON DELETE SET NULL;
 
 CREATE TABLE IF NOT EXISTS scheduled_deliveries (
   schedule_id integer NOT NULL REFERENCES scheduled_messages(id) ON DELETE CASCADE,
@@ -273,6 +337,7 @@ CREATE TABLE IF NOT EXISTS scheduled_deliveries (
 );
 
 CREATE INDEX IF NOT EXISTS chat_member_idx ON chat_messages (telegram_id, id DESC);
+CREATE INDEX IF NOT EXISTS chat_bot_member_idx ON chat_messages (bot_id, telegram_id, id DESC);
 CREATE INDEX IF NOT EXISTS chat_unread_idx ON chat_messages (telegram_id) WHERE direction = 'in' AND read_at IS NULL AND deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS memberships_member_idx ON memberships (telegram_id);
 CREATE INDEX IF NOT EXISTS join_jobs_queue_idx ON join_jobs (state, next_run_at);
@@ -280,4 +345,5 @@ CREATE INDEX IF NOT EXISTS logs_created_idx ON message_logs (created_at DESC);
 CREATE INDEX IF NOT EXISTS admin_groups_chat_idx ON admin_groups (chat_id);
 CREATE INDEX IF NOT EXISTS admin_templates_template_idx ON admin_templates (template_id);
 CREATE INDEX IF NOT EXISTS schedules_due_idx ON scheduled_messages (status, scheduled_at) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS groups_bot_idx ON groups (bot_id) WHERE deleted_at IS NULL;
 `;

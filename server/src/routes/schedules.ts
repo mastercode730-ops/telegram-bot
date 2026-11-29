@@ -26,27 +26,35 @@ const createScheduleSchema = z
     }
   });
 
-export function scheduleRoutes(app: FastifyInstance, { db }: Deps) {
+export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
   const select = `
-    SELECT s.*, g.title AS group_title, t.name AS template_name, a.username AS created_by_username
+    SELECT s.*, g.title AS group_title, b.name AS bot_name, b.username AS bot_username,
+      t.name AS template_name, a.username AS created_by_username
     FROM scheduled_messages s
     JOIN groups g ON g.chat_id = s.chat_id AND g.deleted_at IS NULL
+    LEFT JOIN bots b ON b.id = s.bot_id
     LEFT JOIN templates t ON t.id = s.template_id AND t.deleted_at IS NULL
     LEFT JOIN admins a ON a.id = s.created_by_admin_id
   `;
 
   app.get('/schedules', { config: { permission: 'schedules:read' } }, (req) => {
     const admin = req.admin!;
+    const { botId } = z.object({ botId: z.coerce.number().int().optional() }).parse(req.query);
     if (isSuperAdmin(admin)) {
-      return db.query(`${select} WHERE s.deleted_at IS NULL ORDER BY s.scheduled_at DESC, s.id DESC LIMIT 200`);
+      return db.query(
+        `${select} WHERE s.deleted_at IS NULL AND ($1::integer IS NULL OR s.bot_id = $1)
+         ORDER BY s.scheduled_at DESC, s.id DESC LIMIT 200`,
+        [botId ?? null],
+      );
     }
     return db.query(
       `${select}
        WHERE s.deleted_at IS NULL
          AND g.is_approved = true
+         AND ($2::integer IS NULL OR s.bot_id = $2)
          AND EXISTS (SELECT 1 FROM admin_groups ag WHERE ag.admin_id = $1 AND ag.chat_id = s.chat_id)
        ORDER BY s.scheduled_at DESC, s.id DESC LIMIT 200`,
-      [admin.id],
+      [admin.id, botId ?? null],
     );
   });
 
@@ -55,14 +63,17 @@ export function scheduleRoutes(app: FastifyInstance, { db }: Deps) {
     if (!(await canAccessGroup(db, req.admin!, chatId))) {
       throw new ApiError(403, 'You do not have access to this group');
     }
+    const grp = await db.one<{ bot_id: number | null }>('SELECT bot_id FROM groups WHERE chat_id = $1', [chatId]);
+    const botId = grp?.bot_id ?? bots.getPrimary()?.id ?? 0;
     const row = await db.one<{ total: number; reachable: number }>(
       `SELECT
          count(*)::int AS total,
-         count(*) FILTER (WHERE m.reachability = 'reachable')::int AS reachable
+         count(*) FILTER (WHERE COALESCE(mb.reachability, m.reachability) = 'reachable')::int AS reachable
        FROM memberships x
        JOIN members m ON m.telegram_id = x.telegram_id AND m.deleted_at IS NULL
+       LEFT JOIN member_bots mb ON mb.bot_id = $2 AND mb.telegram_id = m.telegram_id
        WHERE x.chat_id = $1 AND x.status = 'joined' AND x.deleted_at IS NULL`,
-      [chatId],
+      [chatId, botId],
     );
     return row ?? { total: 0, reachable: 0 };
   });
@@ -74,13 +85,15 @@ export function scheduleRoutes(app: FastifyInstance, { db }: Deps) {
     if (!(await canAccessGroup(db, admin, body.chatId))) {
       throw new ApiError(403, 'You do not have access to schedule messages for this group');
     }
-    const group = await db.one<{ is_approved: boolean }>(
-      'SELECT is_approved FROM groups WHERE chat_id = $1 AND deleted_at IS NULL',
+    const group = await db.one<{ is_approved: boolean; bot_id: number | null }>(
+      'SELECT is_approved, bot_id FROM groups WHERE chat_id = $1 AND deleted_at IS NULL',
       [body.chatId],
     );
     if (!group?.is_approved) {
       throw new ApiError(400, 'Approve this group first before scheduling messages for it');
     }
+    const botId = group.bot_id ?? bots.getPrimary()?.id;
+    if (!botId) throw new ApiError(400, 'This group is not linked to an active bot');
 
     if (body.templateId !== null) {
       if (!(await canAccessTemplate(db, admin, body.templateId))) {
@@ -94,9 +107,10 @@ export function scheduleRoutes(app: FastifyInstance, { db }: Deps) {
     }
 
     const created = await db.one<{ id: number }>(
-      `INSERT INTO scheduled_messages (chat_id, template_id, custom_text, scheduled_at, repeat_mode, created_by_admin_id)
-       VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+      `INSERT INTO scheduled_messages (bot_id, chat_id, template_id, custom_text, scheduled_at, repeat_mode, created_by_admin_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
       [
+        botId,
         body.chatId,
         body.templateId,
         body.templateId !== null ? '' : body.customText,

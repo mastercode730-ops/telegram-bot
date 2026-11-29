@@ -1,12 +1,12 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowLeft, MessagesSquare, Search, SendHorizontal, UserRound, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, Bot, MessagesSquare, Search, SendHorizontal, UserRound, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ChatBubble, KIND_LABELS } from '../components/ChatMessage';
-import { useUnread } from '../components/Layout';
+import { useBots, useUnread } from '../components/Layout';
 import { useToast } from '../components/toast';
-import { Avatar, Button, cx, ErrorBox, Skeleton, StatusBadge } from '../components/ui';
+import { Avatar, Badge, Button, cx, ErrorBox, Skeleton, StatusBadge } from '../components/ui';
 import { api, query } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fullName } from '../lib/format';
@@ -28,7 +28,18 @@ const shortTime = (value: string) => {
 const dayName = (value: string) =>
   new Date(value).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 
-function ChatListPane({ activeId }: { activeId: number | null }) {
+function ChatListPane({
+  activeId,
+  activeBotId,
+  initialBotFilter,
+}: {
+  activeId: number | null;
+  activeBotId: number | null;
+  initialBotFilter: string;
+}) {
+  const bots = useBots();
+  const botList = bots.data ?? [];
+  const [botFilter, setBotFilter] = useState(initialBotFilter);
   const [search, setSearch] = useState('');
   const [term, setTerm] = useState('');
   const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>('all');
@@ -41,8 +52,8 @@ function ChatListPane({ activeId }: { activeId: number | null }) {
   }, [search]);
 
   const chats = useQuery({
-    queryKey: ['chats', term, filter, limit],
-    queryFn: () => api<ChatList>(`/chats${query({ search: term, filter, limit })}`),
+    queryKey: ['chats', term, filter, limit, botFilter],
+    queryFn: () => api<ChatList>(`/chats${query({ search: term, filter, limit, botId: botFilter || undefined })}`),
     placeholderData: keepPreviousData,
     refetchInterval: 4000,
   });
@@ -61,6 +72,22 @@ function ChatListPane({ activeId }: { activeId: number | null }) {
             </span>
           )}
         </div>
+        {botList.length > 1 && (
+          <select
+            className="field py-1.5 text-xs"
+            aria-label="Filter chats by bot"
+            value={botFilter}
+            onChange={(e) => setBotFilter(e.target.value)}
+          >
+            <option value="">All bots</option>
+            {botList.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+                {b.username ? ` (@${b.username})` : ''}
+              </option>
+            ))}
+          </select>
+        )}
         <div className="relative">
           <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" />
           <input
@@ -111,17 +138,17 @@ function ChatListPane({ activeId }: { activeId: number | null }) {
         )}
         {chats.data?.total === 0 && (
           <p className="px-6 py-12 text-center text-sm text-muted">
-            {term || filter !== 'all' ? 'No matching chats.' : 'Chats appear when the bot sends someone a message, or someone writes to it.'}
+            {term || filter !== 'all' || botFilter ? 'No matching chats.' : 'Chats appear when a bot sends someone a message, or someone writes to it.'}
           </p>
         )}
         <ul className="space-y-1">
           {chats.data?.items.map((c) => {
             const unread = Number(c.unread);
-            const active = c.telegram_id === activeId;
+            const active = c.telegram_id === activeId && (!activeBotId || c.bot_id === activeBotId);
             return (
-              <li key={c.telegram_id}>
+              <li key={`${c.bot_id}:${c.telegram_id}`}>
                 <Link
-                  to={`/inbox/${c.telegram_id}`}
+                  to={`/inbox/${c.telegram_id}?botId=${c.bot_id}`}
                   aria-current={active ? 'page' : undefined}
                   className={cx(
                     'flex items-center gap-3 rounded-xl px-3 py-3 transition-colors',
@@ -136,6 +163,12 @@ function ChatListPane({ activeId }: { activeId: number | null }) {
                       </span>
                       <span className="shrink-0 text-[11px] text-muted">{shortTime(c.last_at)}</span>
                     </span>
+                    {botList.length > 1 && (c.bot_username || c.bot_name) && (
+                      <span className="mt-0.5 inline-flex items-center gap-1 text-[10.5px] font-medium text-accent">
+                        <Bot className="size-3" />
+                        {c.bot_username ? `@${c.bot_username}` : c.bot_name}
+                      </span>
+                    )}
                     <span className="mt-0.5 flex items-center justify-between gap-2">
                       <span className={cx('truncate text-xs', unread ? 'font-medium text-ink' : 'text-muted')}>
                         {c.last_direction === 'out' && <span className="opacity-70">Bot: </span>}
@@ -165,12 +198,16 @@ function ChatListPane({ activeId }: { activeId: number | null }) {
   );
 }
 
-function Composer({ id, reachability }: { id: number; reachability: string }) {
+function Composer({ id, botId, botUsername, reachability }: { id: number; botId: number | null; botUsername?: string | null; reachability: string }) {
   const [text, setText] = useState('');
   const toast = useToast();
   const client = useQueryClient();
   const send = useMutation({
-    mutationFn: (message: string) => api(`/chats/${id}/messages`, { method: 'POST', body: { text: message } }),
+    mutationFn: (message: string) =>
+      api(`/chats/${id}/messages`, {
+        method: 'POST',
+        body: { text: message, ...(botId ? { botId } : {}) },
+      }),
     onSuccess: async () => {
       setText('');
       await client.invalidateQueries({ queryKey: ['chat', id] });
@@ -219,7 +256,9 @@ function Composer({ id, reachability }: { id: number; reachability: string }) {
           </Button>
         </div>
         <p className="mt-1.5 flex justify-between text-[11px] text-muted">
-          <span>Sent as the bot · Enter to send · Shift + Enter for a new line</span>
+          <span>
+            Sent as {botUsername ? `@${botUsername}` : 'the bot'} · Enter to send · Shift + Enter for a new line
+          </span>
           {text.length > 3500 && <span className={cx(text.length > 4096 && 'text-rose-500')}>{text.length} / 4096</span>}
         </p>
       </div>
@@ -227,14 +266,15 @@ function Composer({ id, reachability }: { id: number; reachability: string }) {
   );
 }
 
-function Thread({ id }: { id: number }) {
+function Thread({ id, botId }: { id: number; botId: number | null }) {
   const navigate = useNavigate();
   const client = useQueryClient();
   const { canViewMemberDetails } = useAuth();
+  const bots = useBots();
   const [limit, setLimit] = useState(60);
   const chat = useQuery({
-    queryKey: ['chat', id, limit],
-    queryFn: () => api<ChatThread>(`/chats/${id}?limit=${limit}`),
+    queryKey: ['chat', id, botId, limit],
+    queryFn: () => api<ChatThread>(`/chats/${id}${query({ limit, botId: botId ?? undefined })}`),
     placeholderData: keepPreviousData,
     refetchInterval: 3000,
   });
@@ -287,17 +327,19 @@ function Thread({ id }: { id: number }) {
     return () => document.removeEventListener('visibilitychange', onChange);
   }, []);
 
+  const resolvedBotId = chat.data?.bot?.id ?? botId;
+
   // Marks messages as read only while the chat is actually on screen.
   const newestUnread = messages.filter((m) => m.direction === 'in' && !m.read_at).at(-1)?.id;
   useEffect(() => {
     if (!newestUnread || !visible) return;
-    api(`/chats/${id}/read`, { method: 'POST', body: { upTo: newestUnread } })
+    api(`/chats/${id}/read`, { method: 'POST', body: { upTo: newestUnread, ...(resolvedBotId ? { botId: resolvedBotId } : {}) } })
       .then(() => {
         client.invalidateQueries({ queryKey: ['chats'] });
         client.invalidateQueries({ queryKey: ['unread'] });
       })
       .catch(() => {});
-  }, [newestUnread, visible, id, client]);
+  }, [newestUnread, visible, id, resolvedBotId, client]);
 
   const back = (
     <button onClick={() => navigate('/inbox')} aria-label="Back to chats" className="rounded-lg p-2 text-muted hover:bg-subtle md:hidden">
@@ -313,7 +355,7 @@ function Thread({ id }: { id: number }) {
       </div>
     );
   }
-  const { member, total } = chat.data;
+  const { member, total, bot } = chat.data;
   const byTelegramId = new Map(messages.filter((m) => m.tg_message_id !== null).map((m) => [Number(m.tg_message_id), m]));
 
   return (
@@ -322,7 +364,15 @@ function Thread({ id }: { id: number }) {
         {back}
         <Avatar name={fullName(member)} id={member.telegram_id} className="size-10" />
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-semibold">{fullName(member)}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="truncate text-sm font-semibold">{fullName(member)}</p>
+            {(bots.data?.length ?? 0) > 1 && bot && (
+              <Badge tone="blue">
+                <Bot className="size-3" />
+                {bot.username ? `@${bot.username}` : bot.name}
+              </Badge>
+            )}
+          </div>
           {canViewMemberDetails ? (
             <p className="truncate text-xs text-muted">
               {member.username ? `@${member.username} · ` : ''}ID {member.telegram_id}
@@ -392,18 +442,21 @@ function Thread({ id }: { id: number }) {
         )}
       </div>
 
-      <Composer id={id} reachability={member.reachability} />
+      <Composer id={id} botId={resolvedBotId} botUsername={bot?.username} reachability={member.reachability} />
     </div>
   );
 }
 
 export default function Inbox() {
   const param = useParams().id;
+  const [searchParams] = useSearchParams();
   const id = param && /^\d+$/.test(param) ? Number(param) : null;
+  const botIdParam = searchParams.get('botId');
+  const activeBotId = botIdParam && /^\d+$/.test(botIdParam) ? Number(botIdParam) : null;
   return (
     <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)] overflow-hidden bg-surface md:grid-cols-[19rem_minmax(0,1fr)] xl:grid-cols-[21.5rem_minmax(0,1fr)]">
       <aside className={cx('min-h-0 border-line md:block md:border-r', id !== null && 'hidden')}>
-        <ChatListPane activeId={id} />
+        <ChatListPane activeId={id} activeBotId={activeBotId} initialBotFilter={id === null && botIdParam ? botIdParam : ''} />
       </aside>
       <section className={cx('min-h-0 min-w-0 bg-bg', id === null && 'hidden md:block')}>
         {id === null ? (
@@ -417,8 +470,8 @@ export default function Inbox() {
             </div>
           </div>
         ) : (
-          // The key resets scroll position and the draft when switching chats.
-          <Thread key={id} id={id} />
+          // The key resets scroll position and the draft when switching chats or bots.
+          <Thread key={`${id}-${activeBotId ?? 'auto'}`} id={id} botId={activeBotId} />
         )}
       </section>
     </div>

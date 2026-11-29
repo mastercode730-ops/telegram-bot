@@ -1,0 +1,260 @@
+import { randomBytes } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { decryptToken, encryptToken, maskToken } from '../crypto.js';
+import { isSuperAdmin } from '../rbac.js';
+import { createApi, describeError, type BotInfo } from '../telegram.js';
+import { ApiError, idParam, type Deps } from './common.js';
+
+const botTokenSchema = z
+  .string()
+  .trim()
+  .min(10, 'Enter a valid Telegram bot token from @BotFather')
+  .max(200)
+  .regex(/^\d+:[A-Za-z0-9_-]+$/, 'Bot token format looks invalid (expected 123456:ABC...)');
+
+interface BotDbRow {
+  id: number;
+  name: string;
+  token_enc: string;
+  tg_bot_id: number | null;
+  username: string | null;
+  first_name: string | null;
+  mode: 'polling' | 'webhook';
+  is_active: boolean;
+  group_count: number;
+  chat_count: number;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotToken }: Deps) {
+  async function verifyToken(token: string): Promise<BotInfo> {
+    if (verifyBotToken) return verifyBotToken(token);
+    try {
+      const me = await createApi(token).getMe();
+      return { id: me.id, username: me.username!, name: me.first_name };
+    } catch (err) {
+      throw new ApiError(400, `Could not verify bot token with Telegram: ${describeError(err)}`);
+    }
+  }
+
+  function formatSuperRow(row: BotDbRow) {
+    const state = bots.runtimeState(row.id);
+    let tokenHint = '••••••';
+    try {
+      tokenHint = maskToken(decryptToken(row.token_enc, config.encryptionSecret));
+    } catch {
+      // Fallback if key changed.
+    }
+    return {
+      id: row.id,
+      name: row.name,
+      tg_bot_id: row.tg_bot_id,
+      username: state.bot?.username ?? row.username,
+      first_name: state.bot?.name ?? row.first_name,
+      mode: row.mode,
+      is_active: row.is_active,
+      token_hint: tokenHint,
+      connected: row.is_active && state.connected,
+      error: row.is_active ? state.error : null,
+      group_count: Number(row.group_count ?? 0),
+      chat_count: Number(row.chat_count ?? 0),
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    };
+  }
+
+  app.get('/bots', { config: { authenticated: true } }, async (req) => {
+    const admin = req.admin!;
+    if (isSuperAdmin(admin)) {
+      const rows = await db.query<BotDbRow>(
+        `SELECT b.*,
+           (SELECT count(*) FROM groups g WHERE g.bot_id = b.id AND g.deleted_at IS NULL) AS group_count,
+           (SELECT count(DISTINCT cm.telegram_id) FROM chat_messages cm
+            JOIN members m ON m.telegram_id = cm.telegram_id AND m.deleted_at IS NULL
+            WHERE cm.bot_id = b.id AND cm.deleted_at IS NULL) AS chat_count
+         FROM bots b
+         WHERE b.deleted_at IS NULL
+         ORDER BY b.id ASC`,
+      );
+      return rows.map(formatSuperRow);
+    }
+
+    // Admins see ONLY minimal non-sensitive info for bots that own their assigned approved groups.
+    const rows = await db.query<{
+      id: number;
+      name: string;
+      username: string | null;
+      first_name: string | null;
+      is_active: boolean;
+    }>(
+      `SELECT DISTINCT b.id, b.name, b.username, b.first_name, b.is_active
+       FROM bots b
+       JOIN groups g ON g.bot_id = b.id AND g.deleted_at IS NULL AND g.is_approved = true
+       JOIN admin_groups ag ON ag.chat_id = g.chat_id AND ag.admin_id = $1
+       WHERE b.deleted_at IS NULL
+       ORDER BY b.id ASC`,
+      [admin.id],
+    );
+    return rows.map((r) => {
+      const state = bots.runtimeState(r.id);
+      return {
+        id: r.id,
+        name: r.name,
+        username: state.bot?.username ?? r.username,
+        first_name: state.bot?.name ?? r.first_name,
+        is_active: r.is_active,
+        connected: r.is_active && state.connected,
+      };
+    });
+  });
+
+  app.post('/bots', { config: { permission: 'bots:manage' } }, async (req) => {
+    const body = z
+      .object({
+        name: z.string().trim().min(1, 'Give this bot a display name').max(80),
+        token: botTokenSchema,
+        mode: z.enum(['polling', 'webhook']).default('polling'),
+        isActive: z.boolean().default(true),
+      })
+      .parse(req.body);
+
+    if (body.mode === 'webhook' && !config.PUBLIC_URL.startsWith('https://')) {
+      throw new ApiError(400, 'Webhook mode requires PUBLIC_URL (https://...) to be set on the server');
+    }
+
+    const info = await verifyToken(body.token);
+    const duplicate = await db.one('SELECT 1 FROM bots WHERE tg_bot_id = $1 AND deleted_at IS NULL', [info.id]);
+    if (duplicate) {
+      throw new ApiError(409, `Bot @${info.username} is already connected in the portal`);
+    }
+
+    const secret = randomBytes(32).toString('hex');
+    const created = await db.one<{ id: number }>(
+      `INSERT INTO bots (name, token_enc, tg_bot_id, username, first_name, mode, webhook_secret, is_active, created_by_admin_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+      [
+        body.name,
+        encryptToken(body.token, config.encryptionSecret),
+        info.id,
+        info.username,
+        info.name,
+        body.mode,
+        secret,
+        body.isActive,
+        req.admin!.id,
+      ],
+    );
+
+    if (body.isActive && !verifyBotToken) {
+      await bots.reloadBot(created!.id);
+    }
+
+    const row = await db.one<BotDbRow>(
+      `SELECT b.*, 0::int AS group_count, 0::int AS chat_count FROM bots b WHERE b.id = $1`,
+      [created!.id],
+    );
+    return formatSuperRow(row!);
+  });
+
+  app.patch('/bots/:id', { config: { permission: 'bots:manage' } }, async (req) => {
+    const { id } = idParam.parse(req.params);
+    const body = z
+      .object({
+        name: z.string().trim().min(1, 'Name cannot be empty').max(80).optional(),
+        token: botTokenSchema.optional(),
+        mode: z.enum(['polling', 'webhook']).optional(),
+        isActive: z.boolean().optional(),
+      })
+      .refine(
+        (v) => v.name !== undefined || v.token !== undefined || v.mode !== undefined || v.isActive !== undefined,
+        { message: 'Provide at least one field to update' },
+      )
+      .parse(req.body);
+
+    const existing = await db.one<BotDbRow>('SELECT * FROM bots WHERE id = $1 AND deleted_at IS NULL', [id]);
+    if (!existing) throw new ApiError(404, 'Bot not found');
+
+    if (body.mode === 'webhook' && !config.PUBLIC_URL.startsWith('https://')) {
+      throw new ApiError(400, 'Webhook mode requires PUBLIC_URL (https://...) to be set on the server');
+    }
+
+    let tokenEnc: string | null = null;
+    let info: BotInfo | null = null;
+    if (body.token) {
+      info = await verifyToken(body.token);
+      const duplicate = await db.one('SELECT 1 FROM bots WHERE tg_bot_id = $1 AND id <> $2 AND deleted_at IS NULL', [
+        info.id,
+        id,
+      ]);
+      if (duplicate) throw new ApiError(409, `Bot @${info.username} is already connected as another bot`);
+      tokenEnc = encryptToken(body.token, config.encryptionSecret);
+    }
+
+    await db.query(
+      `UPDATE bots SET
+         name = COALESCE($2, name),
+         token_enc = COALESCE($3, token_enc),
+         tg_bot_id = COALESCE($4, tg_bot_id),
+         username = COALESCE($5, username),
+         first_name = COALESCE($6, first_name),
+         mode = COALESCE($7, mode),
+         is_active = COALESCE($8, is_active),
+         updated_at = now()
+       WHERE id = $1`,
+      [
+        id,
+        body.name ?? null,
+        tokenEnc,
+        info?.id ?? null,
+        info?.username ?? null,
+        info?.name ?? null,
+        body.mode ?? null,
+        body.isActive ?? null,
+      ],
+    );
+
+    if (body.token !== undefined || body.mode !== undefined || body.isActive !== undefined) {
+      if (body.isActive === false) {
+        await bots.stopBot(id);
+      } else if (!verifyBotToken) {
+        await bots.reloadBot(id);
+      }
+    }
+
+    const row = await db.one<BotDbRow>(
+      `SELECT b.*,
+         (SELECT count(*) FROM groups g WHERE g.bot_id = b.id AND g.deleted_at IS NULL) AS group_count,
+         (SELECT count(DISTINCT cm.telegram_id) FROM chat_messages cm
+          JOIN members m ON m.telegram_id = cm.telegram_id AND m.deleted_at IS NULL
+          WHERE cm.bot_id = b.id AND cm.deleted_at IS NULL) AS chat_count
+       FROM bots b WHERE b.id = $1`,
+      [id],
+    );
+    return formatSuperRow(row!);
+  });
+
+  app.post('/bots/:id/restart', { config: { permission: 'bots:manage' } }, async (req) => {
+    const { id } = idParam.parse(req.params);
+    const existing = await db.one<BotDbRow>('SELECT * FROM bots WHERE id = $1 AND deleted_at IS NULL', [id]);
+    if (!existing) throw new ApiError(404, 'Bot not found');
+    if (!existing.is_active) throw new ApiError(400, 'Resume this bot before restarting it');
+    if (!verifyBotToken) await bots.reloadBot(id);
+    return { ok: true };
+  });
+
+  /** Soft-deletes a bot from the portal and stops its runtime while keeping all DB records safe. */
+  app.delete('/bots/:id', { config: { permission: 'bots:manage' } }, async (req) => {
+    const { id } = idParam.parse(req.params);
+    const existing = await db.one('SELECT 1 FROM bots WHERE id = $1 AND deleted_at IS NULL', [id]);
+    if (!existing) throw new ApiError(404, 'Bot not found');
+    await bots.stopBot(id);
+    await db.query(
+      `UPDATE bots SET is_active = false, deleted_at = now(), deleted_by_admin_id = $2, updated_at = now()
+       WHERE id = $1 AND deleted_at IS NULL`,
+      [id, req.admin!.id],
+    );
+    return { ok: true };
+  });
+}

@@ -1,4 +1,4 @@
-import { ArrowRight, KeyRound, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { ArrowRight, Bot, KeyRound, Moon, ShieldCheck, Sun } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useStatus, useTheme } from '../components/Layout';
@@ -32,10 +32,11 @@ export default function Settings({ username }: { username: string }) {
     }
   }
 
+  const summary = data?.botsSummary;
   const rows: [string, string | undefined][] = [
-    ['Bot name', data?.bot?.name],
-    ['Username', data?.bot ? `@${data.bot.username}` : undefined],
-    ['Update mode', data?.mode],
+    ['Connected bots', summary ? `${summary.online} online / ${summary.total} total` : undefined],
+    ['Primary bot', data?.bot ? `${data.bot.name} (@${data.bot.username})` : undefined],
+    ['Default mode', data?.mode],
     ['Database', data?.database],
   ];
 
@@ -45,8 +46,12 @@ export default function Settings({ username }: { username: string }) {
       <div className="grid items-start gap-6 lg:grid-cols-2">
         <section className="card p-5">
           <div className="mb-3 flex items-center justify-between">
-            <h2 className="font-semibold">Telegram bot</h2>
-            {data && <Badge tone={data.connected ? 'green' : 'red'} dot>{data.connected ? 'Online' : 'Offline'}</Badge>}
+            <h2 className="font-semibold">Telegram bots</h2>
+            {data && (
+              <Badge tone={data.connected ? 'green' : 'red'} dot>
+                {data.connected ? 'Online' : 'Offline'}
+              </Badge>
+            )}
           </div>
           <dl className="divide-y divide-line">
             {rows.map(([label, value]) => (
@@ -57,13 +62,13 @@ export default function Settings({ username }: { username: string }) {
             ))}
           </dl>
           {data?.error && <p className="mt-3 rounded-xl bg-rose-500/10 p-3 text-sm text-rose-700 dark:text-rose-300">{data.error}</p>}
-          {data && !data.connected && (
-            <ol className="mt-4 list-decimal space-y-1.5 pl-5 text-sm text-muted">
-              <li>In Telegram, open @BotFather and send /newbot.</li>
-              <li>Copy the token into BOT_TOKEN in the .env file.</li>
-              <li>Restart the server. Never share the token.</li>
-            </ol>
-          )}
+          <div className="mt-4">
+            <Link to="/bots" tabIndex={-1}>
+              <Button variant="secondary" icon={Bot}>
+                Manage bots
+              </Button>
+            </Link>
+          </div>
         </section>
 
         <form onSubmit={changePassword} className="card space-y-4 p-5">

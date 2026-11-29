@@ -1,9 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Bold, Code, ImagePlus, Italic, Link2, LoaderCircle, Plus, Save, Send, Strikethrough, Trash2, Underline, X } from 'lucide-react';
+import { ArrowLeft, ImagePlus, LoaderCircle, Plus, Save, Send, Trash2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { useStatus } from '../components/Layout';
+import { useBots, useStatus } from '../components/Layout';
+import { MessageInput } from '../components/MessageInput';
 import { MessagePreview, visibleLength } from '../components/MessagePreview';
 import { useToast } from '../components/toast';
 import { Button, ConfirmButton, cx, ErrorBox, Field, Modal, PageHeader, Skeleton, Switch } from '../components/ui';
@@ -44,49 +45,6 @@ const toForm = (t: Template): Form => ({
   startReply: t.start_reply,
   isActive: t.is_active,
 });
-
-const PLACEHOLDERS = ['first_name', 'last_name', 'full_name', 'username', 'group_name'];
-const FORMATS = [
-  { icon: Bold, label: 'Bold', open: '<b>', close: '</b>' },
-  { icon: Italic, label: 'Italic', open: '<i>', close: '</i>' },
-  { icon: Underline, label: 'Underline', open: '<u>', close: '</u>' },
-  { icon: Strikethrough, label: 'Strikethrough', open: '<s>', close: '</s>' },
-  { icon: Code, label: 'Code', open: '<code>', close: '</code>' },
-  { icon: Link2, label: 'Link', open: '<a href="https://example.com">', close: '</a>' },
-];
-
-function MessageInput({ value, onChange, label, rows = 8 }: { value: string; onChange: (v: string) => void; label: string; rows?: number }) {
-  const ref = useRef<HTMLTextAreaElement>(null);
-  function insert(open: string, close = '') {
-    const el = ref.current!;
-    const { selectionStart: a, selectionEnd: b } = el;
-    onChange(value.slice(0, a) + open + value.slice(a, b) + close + value.slice(b));
-    requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(a + open.length, b + open.length);
-    });
-  }
-  return (
-    <div className="overflow-hidden rounded-xl border border-line focus-within:border-accent">
-      <div className="flex flex-wrap gap-0.5 border-b border-line bg-subtle/60 p-1">
-        {FORMATS.map(({ icon: Icon, label: name, open, close }) => (
-          <button key={name} type="button" title={name} aria-label={name} onClick={() => insert(open, close)} className="rounded-lg p-2 text-muted hover:bg-surface hover:text-ink">
-            <Icon className="size-4" />
-          </button>
-        ))}
-      </div>
-      <textarea ref={ref} rows={rows} value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} className="block w-full resize-y bg-surface px-3.5 py-3 text-sm leading-relaxed outline-none" />
-      <div className="flex flex-wrap items-center gap-1.5 border-t border-line bg-subtle/60 px-2.5 py-2">
-        <span className="text-xs text-muted">Insert:</span>
-        {PLACEHOLDERS.map((p) => (
-          <button key={p} type="button" onClick={() => insert(`{${p}}`)} className="rounded-md border border-line bg-surface px-2 py-0.5 font-mono text-[11px] hover:border-accent hover:text-accent">
-            {`{${p}}`}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
 
 function ImageUpload({ imageId, onChange }: { imageId: number | null; onChange: (id: number | null) => void }) {
   const toast = useToast();
@@ -154,24 +112,59 @@ const Section = ({ title, hint, children }: { title: string; hint?: string; chil
 function TestModal({ templateId, open, onClose }: { templateId: number; open: boolean; onClose: () => void }) {
   const toast = useToast();
   const status = useStatus();
+  const bots = useBots();
+  const botList = bots.data ?? [];
+  const [selectedBotId, setSelectedBotId] = useState<string>('');
   const [sending, setSending] = useState<number | null>(null);
   const [search, setSearch] = useState('');
+
+  useEffect(() => {
+    if (!open || selectedBotId || !botList.length) return;
+    const preferred = botList.find((b) => b.is_active && b.connected) ?? botList[0];
+    if (preferred) setSelectedBotId(String(preferred.id));
+  }, [open, botList, selectedBotId]);
+
+  const activeBot = botList.find((b) => String(b.id) === selectedBotId) ?? botList[0];
   const people = useQuery({
-    queryKey: ['members', 'testers', search],
-    queryFn: () => api<Page<Member>>(`/members${query({ reachability: 'reachable', search, pageSize: 20 })}`),
+    queryKey: ['members', 'testers', search, selectedBotId],
+    queryFn: () =>
+      api<Page<Member>>(
+        `/members${query({ reachability: 'reachable', search, botId: selectedBotId || undefined, pageSize: 20 })}`,
+      ),
     enabled: open,
     refetchInterval: 4000,
   });
-  const bot = status.data?.bot?.username;
+  const botUsername = activeBot?.username ?? status.data?.bot?.username;
+
   return (
     <Modal open={open} onClose={onClose} title="Send a test message">
+      {botList.length > 1 && (
+        <div className="mb-3">
+          <Field label="Send via bot">
+            <select
+              className="field"
+              aria-label="Bot for test message"
+              value={selectedBotId}
+              onChange={(e) => setSelectedBotId(e.target.value)}
+            >
+              {botList.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                  {b.username ? ` (@${b.username})` : ''}
+                  {b.connected ? '' : ' — offline'}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+      )}
       <p className="mb-3 text-sm text-muted">
         Only people who pressed <b>Start</b> on the bot can receive a test.{' '}
-        {bot && (
+        {botUsername && (
           <>
             Open{' '}
-            <a href={`https://t.me/${bot}`} target="_blank" rel="noreferrer" className="text-accent underline">
-              @{bot}
+            <a href={`https://t.me/${botUsername}`} target="_blank" rel="noreferrer" className="text-accent underline">
+              @{botUsername}
             </a>{' '}
             and press Start to appear here.
           </>
@@ -192,7 +185,13 @@ function TestModal({ templateId, open, onClose }: { templateId: number; open: bo
               onClick={async () => {
                 setSending(m.telegram_id);
                 try {
-                  await api(`/templates/${templateId}/test`, { method: 'POST', body: { telegramId: m.telegram_id } });
+                  await api(`/templates/${templateId}/test`, {
+                    method: 'POST',
+                    body: {
+                      telegramId: m.telegram_id,
+                      ...(selectedBotId ? { botId: Number(selectedBotId) } : {}),
+                    },
+                  });
                   toast.success(`Test sent to ${fullName(m)}`);
                 } catch (err) {
                   toast.error(err);
@@ -311,7 +310,11 @@ function Editor({ id, initial }: { id: number | null; initial: Form }) {
             <Field
               label="Welcome message"
               counter={<span className={cx('text-xs tabular-nums', length > 4096 ? 'text-rose-500' : 'text-muted')}>{length} / 4096</span>}
-              hint={form.imageId && length > 1024 ? 'More than 1024 characters: the image and the text will arrive as two messages.' : 'Select text and press a formatting button. Names are filled in for each person.'}
+              hint={
+                form.imageId && length > 1024
+                  ? 'More than 1024 characters: the image and the text will arrive as two messages.'
+                  : 'Select text to apply bold, italic, underline, strikethrough, spoiler, quote, code, or links. Click again to remove.'
+              }
             >
               <MessageInput label="Welcome message" value={form.body} onChange={(body) => set({ body })} />
             </Field>

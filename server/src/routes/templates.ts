@@ -51,7 +51,7 @@ function imageType(data: Buffer) {
   return null;
 }
 
-export function templateRoutes(app: FastifyInstance, { db, bot }: Deps) {
+export function templateRoutes(app: FastifyInstance, { db, bots }: Deps) {
   const selectFor = (admin: AuthAdmin) => {
     if (isSuperAdmin(admin)) {
       return `SELECT t.*, a.username AS created_by_username,
@@ -181,20 +181,26 @@ export function templateRoutes(app: FastifyInstance, { db, bot }: Deps) {
 
   app.post('/templates/:id/test', { config: { permission: 'templates:write' } }, async (req) => {
     const { id } = idParam.parse(req.params);
-    const { telegramId: idOrRef } = z.object({ telegramId: z.number().int() }).parse(req.body);
+    const { telegramId: idOrRef, botId: requestedBotId } = z
+      .object({ telegramId: z.number().int(), botId: z.coerce.number().int().optional() })
+      .parse(req.body);
     const template = await getTemplate(req.admin!, id);
     const telegramId = await resolveMemberTelegramId(db, req.admin!, idOrRef);
     if (!telegramId || !(await canAccessMember(db, req.admin!, telegramId))) {
       throw new ApiError(403, 'You do not have access to this member');
     }
+    const targetBot = connectedBot(bots, requestedBotId);
     const member = await db.one(
-      `SELECT * FROM members WHERE telegram_id = $1 AND deleted_at IS NULL AND reachability = 'reachable'`,
-      [telegramId],
+      `SELECT m.* FROM members m
+       LEFT JOIN member_bots mb ON mb.bot_id = $2 AND mb.telegram_id = m.telegram_id
+       WHERE m.telegram_id = $1 AND m.deleted_at IS NULL
+         AND COALESCE(mb.reachability, m.reachability) = 'reachable'`,
+      [telegramId, targetBot.botId],
     );
-    if (!member) throw new ApiError(400, 'That person must press Start on the bot first');
-    const log = { telegramId, template, kind: 'test' as const };
+    if (!member) throw new ApiError(400, 'That person must press Start on this bot first');
+    const log = { botId: targetBot.botId, telegramId, template, kind: 'test' as const };
     try {
-      await sendTemplate(db, connectedBot(bot), telegramId, template, buildVars(member, 'Your Group'), 'test');
+      await sendTemplate(db, targetBot, telegramId, template, buildVars(member, 'Your Group'), 'test');
     } catch (err) {
       await addLog(db, { ...log, status: 'failed', detail: describeError(err) });
       throw err;

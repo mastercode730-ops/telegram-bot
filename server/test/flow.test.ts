@@ -4,15 +4,15 @@ import { PGlite } from '@electric-sql/pglite';
 import type { Update } from 'grammy/types';
 import { buildApp } from '../src/app.js';
 import { ensureAdmin, hashPassword } from '../src/auth.js';
+import { createBotManager, type BotManager } from '../src/botManager.js';
 import { loadConfig } from '../src/config.js';
 import { openDb, type Db } from '../src/db.js';
 import { buildVars, render } from '../src/format.js';
 import { csvCell } from '../src/routes/members.js';
-import { createScheduler, type Scheduler } from '../src/scheduler.js';
+import { type Scheduler } from '../src/scheduler.js';
 import { SCHEMA } from '../src/schema.js';
 import { createApi, type BotContext } from '../src/telegram.js';
-import { createUpdateHandler } from '../src/updates.js';
-import { createWorker, type Worker } from '../src/worker.js';
+import { type Worker } from '../src/worker.js';
 
 // A fake Telegram: records every call, and can be told to fail.
 const calls: { method: string; payload: any }[] = [];
@@ -36,6 +36,7 @@ api.config.use(async (_prev, method, payload) => {
 
 const downloads: string[] = [];
 const bot: BotContext = {
+  botId: 1,
   api,
   info: { id: 1, username: 'test_bot', name: 'Test' },
   error: null,
@@ -43,11 +44,13 @@ const bot: BotContext = {
 };
 const config = loadConfig({ BOT_MODE: 'webhook', BOT_TOKEN: '1:test', PUBLIC_URL: 'https://example.com', WEBHOOK_SECRET: 'a'.repeat(32) });
 let db: Db;
+let bots: BotManager;
 let worker: Worker;
 let scheduler: Scheduler;
 let app: Awaited<ReturnType<typeof buildApp>>;
 let handle: (u: Update) => Promise<void>;
 let cookie = '';
+let staff2Cookie = '';
 
 const GROUP = { id: -100123, type: 'supergroup' as const, title: 'Test <Group>' };
 const now = () => Math.floor(Date.now() / 1000);
@@ -101,24 +104,43 @@ let templateId: number;
 before(async () => {
   db = await openDb();
   await ensureAdmin(db, 'admin', 'password123');
-  worker = createWorker(db, bot);
-  scheduler = createScheduler(db, bot);
-  handle = createUpdateHandler(db, bot, worker, 'Privacy text');
-  app = await buildApp({ config, db, bot }, handle);
+  bots = createBotManager(db, config);
+  await bots.ensureDefaultBot();
+  const registered = bots.registerFake(1, bot, { mode: 'webhook', webhookSecret: 'a'.repeat(32) });
+  await db.query(`UPDATE bots SET tg_bot_id = 1, username = 'test_bot', first_name = 'Test' WHERE id = 1`);
+  worker = registered.worker;
+  scheduler = registered.scheduler;
+  handle = registered.handle;
+  app = await buildApp({
+    config,
+    db,
+    bots,
+    verifyBotToken: async (token) => {
+      const id = Number(token.split(':')[0]) || 2;
+      return { id, username: `bot_${id}`, name: `Bot ${id}` };
+    },
+  });
 });
 
 after(async () => {
-  await scheduler.stop();
-  await worker.stop();
+  await bots.stopAll();
   await app.close();
   await db.close();
 });
 
-test('formatting escapes text and keeps only supported tags', () => {
-  const out = render('<b>Hi {first_name}</b> 2<3 <script>x</script> {unknown}', buildVars({ first_name: '<i>' }, 'G'));
-  assert.equal(out.html, '<b>Hi &lt;i&gt;</b> 2&lt;3 &lt;script&gt;x&lt;/script&gt; {unknown}');
+test('formatting escapes text and keeps all supported rich-text tags', () => {
+  const out = render(
+    '<b>Hi {first_name}</b> <i>it</i> <u>un</u> <s>st</s> <tg-spoiler>sec</tg-spoiler> <blockquote>q</blockquote> <code>c</code> <pre>p</pre> <a href="https://example.com">link</a> 2<3 <script>x</script> {unknown}',
+    buildVars({ first_name: '<i>' }, 'G'),
+  );
+  assert.equal(
+    out.html,
+    '<b>Hi &lt;i&gt;</b> <i>it</i> <u>un</u> <s>st</s> <tg-spoiler>sec</tg-spoiler> <blockquote>q</blockquote> <code>c</code> <pre>p</pre> <a href="https://example.com">link</a> 2&lt;3 &lt;script&gt;x&lt;/script&gt; {unknown}',
+  );
   assert.equal(out.error, null);
   assert.match(render('<b>open', buildVars({}, '')).error!, /not closed/);
+  assert.match(render('<tg-spoiler>open', buildVars({}, '')).error!, /not closed/);
+  assert.match(render('<blockquote>open', buildVars({}, '')).error!, /not closed/);
 });
 
 test('CSV cells cannot start a spreadsheet formula', () => {
@@ -735,6 +757,7 @@ test('RBAC: Admin sees only assigned groups/templates, personal details stay hid
   assert.equal(staff2.status, 200);
   const login2 = await request('POST', '/auth/login', { username: 'staff2', password: 'staff2password123' }, '');
   const admin2Cookie = String(login2.res.headers['set-cookie']).split(';')[0];
+  staff2Cookie = admin2Cookie;
 
   assert.equal((await request('GET', '/groups', undefined, admin2Cookie)).body.length, 0);
   assert.equal((await request('GET', '/templates', undefined, admin2Cookie)).body.length, 0);
@@ -784,6 +807,120 @@ test('RBAC: Admin sees only assigned groups/templates, personal details stay hid
   assert.notEqual(recreated.body.id, staffRow.id);
 });
 
+test('multi-bot: Super Admin manages multiple bots, Admin is blocked from bot management, and chats/groups/reachability stay isolated per bot', async () => {
+  const superCookie = cookie;
+  const adminCookie = staff2Cookie;
+
+  // Admin CANNOT add, edit, restart, or delete bots (403).
+  assert.equal((await request('POST', '/bots', { name: 'Rogue', token: '99999:ABCDEF12345' }, adminCookie)).status, 403);
+  assert.equal((await request('PATCH', '/bots/1', { name: 'Hacked' }, adminCookie)).status, 403);
+  assert.equal((await request('POST', '/bots/1/restart', undefined, adminCookie)).status, 403);
+  assert.equal((await request('DELETE', '/bots/1', undefined, adminCookie)).status, 403);
+
+  // Super Admin creates Bot #2.
+  const createdBot = await request(
+    'POST',
+    '/bots',
+    { name: 'Second Bot', token: '222222:SECOND_SECRET_TOKEN', mode: 'webhook', isActive: true },
+    superCookie,
+  );
+  assert.equal(createdBot.status, 200, JSON.stringify(createdBot.body));
+  const bot2Id: number = createdBot.body.id;
+  assert.equal(createdBot.body.username, 'bot_222222');
+  assert.equal('token_enc' in createdBot.body, false);
+  assert.doesNotMatch(String(createdBot.body.token_hint), /SECOND_SECRET_TOKEN/);
+
+  // Duplicate Telegram bot ID is rejected with 409.
+  assert.equal(
+    (await request('POST', '/bots', { name: 'Dup Bot', token: '222222:OTHER_TOKEN' }, superCookie)).status,
+    409,
+  );
+
+  // Register a fake runtime for Bot #2.
+  const calls2: { method: string; payload: any }[] = [];
+  const api2 = createApi('222222:SECOND_SECRET_TOKEN');
+  api2.config.use(async (_prev, method, payload) => {
+    calls2.push({ method, payload });
+    const results: Record<string, unknown> = {
+      sendMessage: { message_id: ++sentId },
+      getChat: { id: typeof payload?.chat_id === 'number' ? payload.chat_id : -100888, type: 'supergroup', title: 'Bot 2 Group' },
+      getChatMember: { status: 'administrator', can_invite_users: true },
+    };
+    return { ok: true, result: results[method] ?? true } as any;
+  });
+  const bot2Ctx: BotContext = {
+    botId: bot2Id,
+    api: api2,
+    info: { id: 222222, username: 'bot_222222', name: 'Bot 222222' },
+    error: null,
+  };
+  const secret2Row = await db.one<{ webhook_secret: string }>('SELECT webhook_secret FROM bots WHERE id = $1', [bot2Id]);
+  const reg2 = bots.registerFake(bot2Id, bot2Ctx, { mode: 'webhook', webhookSecret: secret2Row!.webhook_secret });
+
+  // Per-bot webhook endpoint validates Bot #2's own secret.
+  const whBad = await app.inject({
+    method: 'POST',
+    url: `/telegram/webhook/${bot2Id}`,
+    headers: { 'x-telegram-bot-api-secret-token': 'wrong' },
+    payload: { update_id: ++updateId },
+  });
+  assert.equal(whBad.statusCode, 401);
+  const whOk = await app.inject({
+    method: 'POST',
+    url: `/telegram/webhook/${bot2Id}`,
+    headers: { 'x-telegram-bot-api-secret-token': secret2Row!.webhook_secret },
+    payload: { update_id: ++updateId },
+  });
+  assert.equal(whOk.statusCode, 200);
+
+  // Connect Group -100888 specifically under Bot #2 and filter groups by botId.
+  const g2 = await request('POST', '/groups', { chat: '-100888', botId: bot2Id }, superCookie);
+  assert.equal(g2.status, 200, JSON.stringify(g2.body));
+  assert.equal(g2.body.bot_id, bot2Id);
+  const b2Groups = await request('GET', `/groups?botId=${bot2Id}`, undefined, superCookie);
+  assert.deepEqual(b2Groups.body.map((g: any) => g.chat_id), [-100888]);
+  assert.ok(calls2.some((c) => c.method === 'getChat' && c.payload.chat_id === -100888));
+
+  // Same user (888) chats with Bot #1 and Bot #2 separately, then blocks Bot #2 only!
+  await run(incoming(888, { text: '/start' }));
+  await run(incoming(888, { text: 'Hello Bot One' }));
+  await reg2.handle(incoming(888, { text: '/start' }));
+  await reg2.handle(incoming(888, { text: 'Hello Bot Two' }));
+  await reg2.handle({
+    update_id: ++updateId,
+    my_chat_member: {
+      chat: { id: 888, type: 'private', first_name: 'Chat' },
+      from: { id: 888, is_bot: false, first_name: 'Chat' },
+      date: now(),
+      old_chat_member: { status: 'member' },
+      new_chat_member: { status: 'kicked' },
+    },
+  } as unknown as Update);
+
+  const t1 = (await request('GET', `/chats/888?botId=1`, undefined, superCookie)).body;
+  const t2 = (await request('GET', `/chats/888?botId=${bot2Id}`, undefined, superCookie)).body;
+  assert.equal(t1.bot.id, 1);
+  assert.equal(t2.bot.id, bot2Id);
+  assert.equal(t1.member.reachability, 'reachable');
+  assert.equal(t2.member.reachability, 'blocked');
+  assert.ok(t1.messages.some((m: any) => m.text === 'Hello Bot One'));
+  assert.ok(!t1.messages.some((m: any) => m.text === 'Hello Bot Two'));
+  assert.ok(t2.messages.some((m: any) => m.text === 'Hello Bot Two'));
+  assert.ok(!t2.messages.some((m: any) => m.text === 'Hello Bot One'));
+
+  // Status summary reports both bots online.
+  const st = (await request('GET', '/status', undefined, superCookie)).body;
+  assert.equal(st.botsSummary.total, 2);
+  assert.equal(st.botsSummary.online, 2);
+
+  // Super Admin can edit, pause, and soft-delete Bot #2 (DB row preserved).
+  assert.equal((await request('PATCH', `/bots/${bot2Id}`, { name: 'Bot Two Renamed', isActive: false }, superCookie)).status, 200);
+  assert.equal((await request('DELETE', `/bots/${bot2Id}`, undefined, superCookie)).status, 200);
+  const dbBot2 = await db.one<{ deleted_at: Date | null; name: string }>('SELECT deleted_at, name FROM bots WHERE id = $1', [bot2Id]);
+  assert.ok(dbBot2?.deleted_at, 'soft-deleted bot must remain preserved in DB');
+  assert.equal(dbBot2?.name, 'Bot Two Renamed');
+});
+
 test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {
   const login1 = await request('POST', '/auth/login', { username: 'admin', password: 'password123' }, '');
   assert.equal(login1.status, 200);
@@ -822,4 +959,31 @@ test('sessions expire after absolute lifetime or idle timeout, and background po
   // Absolute expiry beyond SESSION_HOURS -> 401 even if last_seen_at is fresh.
   await db.query(`UPDATE sessions SET last_seen_at = now(), expires_at = now() - interval '1 minute'`);
   assert.equal((await request('GET', '/auth/me', undefined, sCookie2)).status, 401);
+});
+
+test('multi-bot migration: ensureDefaultBot migrates legacy single-bot rows to Bot #1 cleanly', async () => {
+  const legacyDb = await openDb();
+  try {
+    await legacyDb.query(`INSERT INTO groups (chat_id, title, type, bot_status) VALUES (-100444, 'Legacy Group', 'supergroup', 'administrator')`);
+    await legacyDb.query(`INSERT INTO members (telegram_id, first_name, reachability) VALUES (444, 'LegacyUser', 'reachable')`);
+    await legacyDb.query(
+      `INSERT INTO chat_messages (telegram_id, direction, source, kind, text) VALUES (444, 'in', 'user', 'text', 'Old chat')`,
+    );
+
+    const legacyCfg = loadConfig({ BOT_TOKEN: '777:LEGACY_TOKEN', ADMIN_PASSWORD: 'secretpassword123' });
+    const mgr = createBotManager(legacyDb, legacyCfg);
+    await mgr.ensureDefaultBot();
+
+    const botsList = await legacyDb.query<{ id: number }>('SELECT id FROM bots WHERE deleted_at IS NULL');
+    assert.equal(botsList.length, 1);
+    const bot1Id = botsList[0].id;
+    const grp = await legacyDb.one<{ bot_id: number }>('SELECT bot_id FROM groups WHERE chat_id = -100444');
+    const msg = await legacyDb.one<{ bot_id: number }>('SELECT bot_id FROM chat_messages WHERE telegram_id = 444');
+    const mb = await legacyDb.one<{ reachability: string }>('SELECT reachability FROM member_bots WHERE bot_id = $1 AND telegram_id = 444', [bot1Id]);
+    assert.equal(grp?.bot_id, bot1Id);
+    assert.equal(msg?.bot_id, bot1Id);
+    assert.equal(mb?.reachability, 'reachable');
+  } finally {
+    await legacyDb.close();
+  }
 });

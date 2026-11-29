@@ -16,6 +16,7 @@ export type Permission =
   | 'schedules:read'
   | 'schedules:write'
   | 'schedules:delete'
+  | 'bots:manage'
   | 'users:manage'
   | 'settings:manage';
 
@@ -41,9 +42,27 @@ export interface AdminAccount {
   created_at: string;
 }
 
+export interface BotAccount {
+  id: number;
+  name: string;
+  tg_bot_id?: number | null;
+  username: string | null;
+  first_name: string | null;
+  mode?: 'polling' | 'webhook';
+  is_active: boolean;
+  token_hint?: string;
+  connected: boolean;
+  error?: string | null;
+  group_count?: number;
+  chat_count?: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface Status {
   connected: boolean;
   bot: { id: number; username: string; name: string } | null;
+  botsSummary?: { total: number; active: number; online: number };
   mode?: 'polling' | 'webhook';
   error: string | null;
   database?: string;
@@ -52,6 +71,9 @@ export interface Status {
 
 export interface Group {
   chat_id: number;
+  bot_id: number | null;
+  bot_name?: string | null;
+  bot_username?: string | null;
   title: string;
   type: string;
   username: string | null;
@@ -120,6 +142,9 @@ export interface Member {
 
 export interface Log {
   id: number;
+  bot_id?: number | null;
+  bot_name?: string | null;
+  bot_username?: string | null;
   telegram_id: number;
   first_name?: string;
   last_name?: string | null;
@@ -208,6 +233,9 @@ export interface ChatMessage {
 
 export interface ChatList {
   items: {
+    bot_id: number;
+    bot_name: string | null;
+    bot_username: string | null;
     telegram_id: number;
     first_name: string;
     last_name: string | null;
@@ -223,6 +251,7 @@ export interface ChatList {
 }
 
 export interface ChatThread {
+  bot: { id: number; name: string; username: string | null } | null;
   member: Pick<Member, 'telegram_id' | 'first_name' | 'last_name' | 'username' | 'reachability'>;
   messages: ChatMessage[];
   total: number;
@@ -230,6 +259,9 @@ export interface ChatThread {
 
 export interface ScheduledMessage {
   id: number;
+  bot_id?: number | null;
+  bot_name?: string | null;
+  bot_username?: string | null;
   chat_id: number;
   group_title: string;
   template_id: number | null;

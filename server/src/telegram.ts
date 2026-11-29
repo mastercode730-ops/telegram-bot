@@ -10,6 +10,7 @@ export interface BotInfo {
 }
 
 export interface BotContext {
+  botId: number;
   api: Api | null;
   info: BotInfo | null;
   error: string | null;
@@ -31,12 +32,12 @@ export interface TemplateRow {
 
 export const createApi = (token: string) => new Api(token, { timeoutSeconds: 60 });
 
-/** Keeps outgoing messages below Telegram's broadcast limit of about 30 per second. */
-let nextSlot = 0;
-async function throttle() {
+/** Keeps outgoing messages below Telegram's broadcast limit (~30/sec) independently per bot. */
+const nextSlots = new Map<number, number>();
+async function throttle(botId: number) {
   const now = Date.now();
-  const at = Math.max(now, nextSlot);
-  nextSlot = at + 40;
+  const at = Math.max(now, nextSlots.get(botId) ?? 0);
+  nextSlots.set(botId, at + 40);
   if (at > now) await new Promise((r) => setTimeout(r, at - now));
 }
 
@@ -72,6 +73,7 @@ function keyboard(t: TemplateRow, botUsername: string) {
 
 export async function sendText(
   db: Db,
+  botId: number,
   api: Api,
   chatId: number,
   source: ChatSource,
@@ -80,16 +82,16 @@ export async function sendText(
 ) {
   const out = render(body, vars);
   if (out.length > TEXT_LIMIT) throw new Error(`Message is longer than ${TEXT_LIMIT} characters`);
-  await throttle();
+  await throttle(botId);
   const sent = await api.sendMessage(chatId, out.html, { parse_mode: 'HTML' });
-  await recordOutgoing(db, chatId, source, sent, { text: out.plain });
+  await recordOutgoing(db, botId, chatId, source, sent, { text: out.plain });
 }
 
 /** Sends exactly what an admin typed, with no formatting or placeholders. */
-export async function sendReply(db: Db, api: Api, chatId: number, text: string, adminName: string) {
-  await throttle();
+export async function sendReply(db: Db, botId: number, api: Api, chatId: number, text: string, adminName: string) {
+  await throttle(botId);
   const sent = await api.sendMessage(chatId, text);
-  await recordOutgoing(db, chatId, 'reply', sent, { text, adminName });
+  await recordOutgoing(db, botId, chatId, 'reply', sent, { text, adminName });
 }
 
 /**
@@ -98,7 +100,7 @@ export async function sendReply(db: Db, api: Api, chatId: number, text: string, 
  */
 export async function sendTemplate(
   db: Db,
-  bot: { api: Api; info: BotInfo },
+  bot: { botId: number; api: Api; info: BotInfo },
   chatId: number,
   t: TemplateRow,
   vars: Vars,
@@ -117,11 +119,18 @@ export async function sendTemplate(
       data: Uint8Array;
       telegram_file_id: string | null;
       file_id_bot: number | null;
-    }>('SELECT filename, data, telegram_file_id, file_id_bot FROM images WHERE id = $1', [t.image_id]);
+      cached_file_id: string | null;
+    }>(
+      `SELECT i.filename, i.data, i.telegram_file_id, i.file_id_bot, f.telegram_file_id AS cached_file_id
+       FROM images i
+       LEFT JOIN image_bot_files f ON f.image_id = i.id AND f.bot_id = $2
+       WHERE i.id = $1`,
+      [t.image_id, bot.botId],
+    );
     if (!image) throw new Error('The template image no longer exists');
-    // Reuse Telegram's file_id after the first upload; it is only valid for the same bot.
-    const cached = image.file_id_bot === bot.info.id ? image.telegram_file_id : null;
-    await throttle();
+    // Reuse Telegram's file_id per bot; Telegram file_ids are only valid for the bot that uploaded them.
+    const cached = image.cached_file_id ?? (image.file_id_bot === bot.info.id ? image.telegram_file_id : null);
+    await throttle(bot.botId);
     const sent = await bot.api.sendPhoto(
       chatId,
       cached ?? new InputFile(Buffer.from(image.data), image.filename),
@@ -129,22 +138,22 @@ export async function sendTemplate(
     );
     const fileId = sent.photo?.at(-1)?.file_id;
     if (!cached && fileId) {
-      await db.query('UPDATE images SET telegram_file_id = $1, file_id_bot = $2 WHERE id = $3', [
-        fileId,
-        bot.info.id,
-        t.image_id,
-      ]);
+      await db.query(
+        `INSERT INTO image_bot_files (image_id, bot_id, telegram_file_id) VALUES ($1, $2, $3)
+         ON CONFLICT (image_id, bot_id) DO UPDATE SET telegram_file_id = EXCLUDED.telegram_file_id`,
+        [t.image_id, bot.botId, fileId],
+      );
     }
-    await recordOutgoing(db, chatId, source, sent, asCaption ? { text: out.plain, buttons } : {});
+    await recordOutgoing(db, bot.botId, chatId, source, sent, asCaption ? { text: out.plain, buttons } : {});
     if (asCaption) return;
     await progress?.onPhotoSent();
     if (progress) progress.photoSent = true;
   }
-  await throttle();
+  await throttle(bot.botId);
   const sent = await bot.api.sendMessage(chatId, out.html, {
     parse_mode: 'HTML',
     reply_markup,
     link_preview_options: { is_disabled: true },
   });
-  await recordOutgoing(db, chatId, source, sent, { text: out.plain, buttons });
+  await recordOutgoing(db, bot.botId, chatId, source, sent, { text: out.plain, buttons });
 }

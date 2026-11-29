@@ -37,15 +37,14 @@ npm run dev        # API on :4000, portal on http://localhost:5173
 
 Sign in as `admin` with the `ADMIN_PASSWORD` from `.env`.
 
-## Connect Telegram
+## Connect Telegram (Multi-Bot Platform)
 
-1. In Telegram, open **@BotFather**, send `/newbot`, and copy the token.
-2. Put it in `.env` as `BOT_TOKEN=...`, then stop and restart `npm run dev`.
-3. Add the bot to a **test group** as an admin, with the **Invite users via link** permission.
-   The group appears on the Groups page. If it does not, use **Add group**.
-4. Create a template, then select it on the group. Turn on **Approve automatically** if you want that
-   (it is off for new groups).
-5. In Telegram, turn on **Approve new members**, or use **Create join link** in the portal.
+1. In Telegram, open **@BotFather**, send `/newbot`, and copy the bot token.
+2. Add your first bot either via `BOT_TOKEN=...` in `.env` (auto-migrated into the database on startup) or live inside the portal on the **Bots** page (Super Admin only) — no server restart required!
+3. You can connect and manage **multiple Telegram bots** simultaneously from **Bots** (verify tokens live, encrypt at rest with AES-256-GCM, pause/resume, rotate tokens, restart, or soft-remove).
+4. Add a bot to a group as an admin with **Invite users via link** permission, then approve or connect the group on **Groups** (choosing which bot owns it).
+5. Create a template using the rich-text editor (bold, italic, underline, strikethrough, spoiler, blockquote, inline code, code block, clickable links, emoji picker, and live preview), then assign it to your group.
+6. In Telegram, turn on **Approve new members**, or use **Create join link** in the portal.
 
 ## Test with a real account (do this before going live)
 
@@ -111,7 +110,7 @@ web/src/
 
 ## Roles & permissions (RBAC)
 
-- **Super Admin (Owner)**: Full control over everything—approves or leaves Telegram groups, configures bot/group settings, assigns groups & templates, sets per-Admin group limits (`max_groups`), controls per-Admin **Show user personal details** and **Allow message scheduling** switches, manages portal accounts (**Users & Roles**), and accesses system settings.
+- **Super Admin (Owner)**: Full control over everything—connects/pauses/restarts/rotates/removes Telegram bots (**Bots**), approves or leaves Telegram groups, configures group settings, assigns groups & templates, sets per-Admin group limits (`max_groups`), controls per-Admin **Show user personal details** and **Allow message scheduling** switches, manages portal accounts (**Users & Roles**), and accesses system settings.
 - **Admin (Client)**: Strictly restricted to Super-Admin-granted access:
   1. **Groups (read-only)**: Can only view groups approved and assigned by a Super Admin (up to `max_groups`, default `1`). Cannot add, configure, or remove groups.
   2. **Template Management**: Can add new templates and edit templates assigned to them or created by them (cannot delete templates).

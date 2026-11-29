@@ -19,6 +19,7 @@ export const PERMISSIONS = [
   'schedules:read',
   'schedules:write',
   'schedules:delete',
+  'bots:manage',
   'users:manage',
   'settings:manage',
 ] as const;

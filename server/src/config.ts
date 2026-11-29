@@ -14,6 +14,7 @@ const schema = z.object({
   BOT_MODE: z.enum(['polling', 'webhook']).default('polling'),
   PUBLIC_URL: z.string().default(''),
   WEBHOOK_SECRET: z.string().default(''),
+  APP_SECRET: z.string().default(''),
   ADMIN_USERNAME: z.string().default('admin'),
   ADMIN_PASSWORD: z.string().default(''),
   COOKIE_SECURE: z.enum(['true', 'false', '']).default(''),
@@ -42,6 +43,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     DATA_DIR: path.resolve(root, c.DATA_DIR),
     WEB_DIST: path.join(root, 'web/dist'),
     cookieSecure: c.COOKIE_SECURE ? c.COOKIE_SECURE === 'true' : c.NODE_ENV === 'production',
+    encryptionSecret: c.APP_SECRET || c.WEBHOOK_SECRET || c.ADMIN_PASSWORD || 'local-dev-secret-change-me',
   };
 }
 

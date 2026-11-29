@@ -1,9 +1,9 @@
 import { ArrowUpRight, Send } from 'lucide-react';
 import { motion } from 'motion/react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
 // Same tag rules as the server (server/src/format.ts).
-const TAG = /<(\/?)(b|i|u|s|code)>|<a href="((?:https?:\/\/|tg:\/\/)[^"<>\s]+)">|<\/a>/g;
+const TAG = /<(\/?)(b|i|u|s|code|pre|blockquote|tg-spoiler)>|<a href="((?:https?:\/\/|tg:\/\/)[^"<>\s]+)">|<\/a>/g;
 
 export const SAMPLE: Record<string, string> = {
   first_name: 'Rahul',
@@ -16,6 +16,31 @@ export const SAMPLE: Record<string, string> = {
 const fill = (s: string) => s.replace(/\{(\w+)\}/g, (all, k) => SAMPLE[k] ?? all);
 
 export const visibleLength = (body: string) => fill(body.replace(TAG, '')).length;
+
+function Spoiler({ children }: { children: ReactNode }) {
+  const [revealed, setRevealed] = useState(false);
+  return (
+    <span
+      role="button"
+      tabIndex={0}
+      title={revealed ? 'Click to hide spoiler' : 'Click to reveal spoiler'}
+      onClick={() => setRevealed((v) => !v)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          setRevealed((v) => !v);
+        }
+      }}
+      className={
+        revealed
+          ? 'cursor-pointer rounded bg-slate-500/15 px-1 transition'
+          : 'cursor-pointer rounded bg-slate-500/35 px-1 text-transparent blur-[3px] select-none transition'
+      }
+    >
+      {children}
+    </span>
+  );
+}
 
 /** Turns the supported tags into React elements. User text is never inserted as raw HTML. */
 export function formatMessage(body: string): ReactNode[] {
@@ -31,8 +56,27 @@ export function formatMessage(body: string): ReactNode[] {
       i: <i key={k}>{children}</i>,
       u: <u key={k}>{children}</u>,
       s: <s key={k}>{children}</s>,
-      code: <code key={k} className="rounded bg-black/10 px-1 font-mono text-[0.9em]">{children}</code>,
-      a: <span key={k} className="text-blue-600 underline dark:text-sky-300">{children}</span>,
+      code: (
+        <code key={k} className="rounded bg-black/10 px-1 font-mono text-[0.9em] dark:bg-white/10">
+          {children}
+        </code>
+      ),
+      pre: (
+        <pre key={k} className="my-1 overflow-x-auto rounded-lg bg-black/10 p-2 font-mono text-[11.5px] leading-snug dark:bg-black/35">
+          {children}
+        </pre>
+      ),
+      blockquote: (
+        <blockquote key={k} className="my-1 border-l-2 border-blue-500 bg-blue-500/10 py-1 pr-2 pl-2.5 text-[12px] dark:border-sky-400 dark:bg-sky-400/10">
+          {children}
+        </blockquote>
+      ),
+      'tg-spoiler': <Spoiler key={k}>{children}</Spoiler>,
+      a: (
+        <span key={k} className="text-blue-600 underline dark:text-sky-300">
+          {children}
+        </span>
+      ),
     };
     stack.at(-1)!.children.push(styles[tag]);
   };
@@ -50,7 +94,12 @@ export function formatMessage(body: string): ReactNode[] {
 
 function Bubble({ children }: { children: ReactNode }) {
   return (
-    <motion.div layout="position" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="max-w-[92%] overflow-hidden rounded-2xl rounded-bl-md bg-white text-[13px] leading-relaxed text-slate-900 shadow dark:bg-slate-800 dark:text-slate-100">
+    <motion.div
+      layout="position"
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      className="max-w-[92%] overflow-hidden rounded-2xl rounded-bl-md bg-white text-[13px] leading-relaxed text-slate-900 shadow dark:bg-slate-800 dark:text-slate-100"
+    >
       {children}
     </motion.div>
   );
@@ -63,7 +112,13 @@ const KeyButton = ({ label }: { label: string }) => (
   </div>
 );
 
-export function MessagePreview({ botName, body, imageUrl, buttons, followUp }: {
+export function MessagePreview({
+  botName,
+  body,
+  imageUrl,
+  buttons,
+  followUp,
+}: {
   botName: string;
   body: string;
   imageUrl: string | null;
@@ -73,9 +128,9 @@ export function MessagePreview({ botName, body, imageUrl, buttons, followUp }: {
   const split = imageUrl !== null && visibleLength(body) > 1024;
   const image = imageUrl && <img src={imageUrl} alt="Message attachment" className="max-h-56 w-full object-cover" />;
   const text = (
-    <p className="px-3 py-2 break-words whitespace-pre-wrap">
+    <div className="px-3 py-2 break-words whitespace-pre-wrap">
       {body ? formatMessage(body) : <span className="text-slate-400">Your message will appear here…</span>}
-    </p>
+    </div>
   );
   return (
     <div className="mx-auto w-full max-w-xs overflow-hidden rounded-[2rem] border-8 border-slate-900 shadow-xl dark:border-slate-700">
@@ -107,7 +162,7 @@ export function MessagePreview({ botName, body, imageUrl, buttons, followUp }: {
           <>
             <p className="mx-auto mt-3 w-fit rounded-full bg-slate-900/25 px-3 py-1 text-[11px] text-white">After they tap Start</p>
             <Bubble>
-              <p className="px-3 py-2 break-words whitespace-pre-wrap">{formatMessage(followUp)}</p>
+              <div className="px-3 py-2 break-words whitespace-pre-wrap">{formatMessage(followUp)}</div>
             </Bubble>
           </>
         )}

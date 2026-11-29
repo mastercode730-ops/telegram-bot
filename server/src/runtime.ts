@@ -1,5 +1,4 @@
 import type { Update } from 'grammy/types';
-import type { Config } from './config.js';
 import { createApi, describeError, type BotContext } from './telegram.js';
 import { ALLOWED_UPDATES } from './updates.js';
 
@@ -14,16 +13,30 @@ const sleep = (ms: number, signal: AbortSignal) =>
     signal.addEventListener('abort', done, { once: true });
   });
 
-export const createBotContext = (config: Config): BotContext => ({
-  api: config.BOT_TOKEN ? createApi(config.BOT_TOKEN) : null,
+export const createBotContext = (botId: number, token: string): BotContext => ({
+  botId,
+  api: token ? createApi(token) : null,
   info: null,
   download: (filePath) =>
-    fetch(`https://api.telegram.org/file/bot${config.BOT_TOKEN}/${filePath}`, { signal: AbortSignal.timeout(60_000) }),
-  error: config.BOT_TOKEN ? 'Connecting to Telegram…' : 'BOT_TOKEN is not set in .env',
+    fetch(`https://api.telegram.org/file/bot${token}/${filePath}`, { signal: AbortSignal.timeout(60_000) }),
+  error: token ? 'Connecting to Telegram…' : 'Bot token is not configured',
 });
 
-/** Connects to Telegram and receives updates (long polling or webhook). Keeps retrying on failure. */
-export function startBot(config: Config, bot: BotContext, handle: (u: Update) => Promise<void>, onReady: () => void) {
+export interface StartBotOptions {
+  botId: number;
+  mode: 'polling' | 'webhook';
+  publicUrl: string;
+  webhookSecret: string;
+  onConnected?: (info: { id: number; username: string; name: string }) => Promise<void> | void;
+}
+
+/** Connects one bot to Telegram and receives updates (long polling or webhook). Keeps retrying on failure. */
+export function startBot(
+  opts: StartBotOptions,
+  bot: BotContext,
+  handle: (u: Update) => Promise<void>,
+  onReady: () => void,
+) {
   const abort = new AbortController();
   const { signal } = abort;
 
@@ -33,23 +46,24 @@ export function startBot(config: Config, bot: BotContext, handle: (u: Update) =>
       try {
         const me = await bot.api.getMe(signal as any);
         bot.info = { id: me.id, username: me.username!, name: me.first_name };
-        if (config.BOT_MODE === 'webhook') {
-          await bot.api.setWebhook(`${config.PUBLIC_URL.replace(/\/$/, '')}/telegram/webhook`, {
-            secret_token: config.WEBHOOK_SECRET,
+        await opts.onConnected?.(bot.info);
+        if (opts.mode === 'webhook') {
+          await bot.api.setWebhook(`${opts.publicUrl.replace(/\/$/, '')}/telegram/webhook/${opts.botId}`, {
+            secret_token: opts.webhookSecret,
             allowed_updates: [...ALLOWED_UPDATES],
           });
         } else {
           await bot.api.deleteWebhook();
         }
         bot.error = null;
-        console.log(`Connected to @${me.username} (${config.BOT_MODE} mode)`);
+        console.log(`[Bot #${opts.botId}] Connected to @${me.username} (${opts.mode} mode)`);
         onReady();
-        if (config.BOT_MODE === 'polling') await poll();
+        if (opts.mode === 'polling') await poll();
         return;
       } catch (err) {
         if (signal.aborted) return;
         bot.error = describeError(err);
-        console.error('Telegram connection failed:', bot.error);
+        console.error(`[Bot #${opts.botId}] Telegram connection failed:`, bot.error);
         await sleep(10_000, signal);
       }
     }
@@ -71,7 +85,7 @@ export function startBot(config: Config, bot: BotContext, handle: (u: Update) =>
           } catch (err) {
             const count = (failures.get(update.update_id) ?? 0) + 1;
             failures.set(update.update_id, count);
-            console.error(`Update ${update.update_id} failed (attempt ${count}):`, describeError(err));
+            console.error(`[Bot #${opts.botId}] Update ${update.update_id} failed (attempt ${count}):`, describeError(err));
             if (count < 3) {
               await sleep(1000, signal);
               break;
@@ -83,7 +97,7 @@ export function startBot(config: Config, bot: BotContext, handle: (u: Update) =>
       } catch (err) {
         if (signal.aborted) return;
         bot.error = describeError(err);
-        console.error('Polling failed:', bot.error);
+        console.error(`[Bot #${opts.botId}] Polling failed:`, bot.error);
         await sleep(5000, signal);
       }
     }

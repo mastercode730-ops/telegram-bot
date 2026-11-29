@@ -2,7 +2,15 @@ import type { Update } from 'grammy/types';
 import { describeMessage, saveChatMessage } from './chat.js';
 import type { Db } from './db.js';
 import { buildVars } from './format.js';
-import { addLog, markJoined, setBotMembership, upsertGroup, upsertMember } from './store.js';
+import {
+  addLog,
+  ensureMemberBot,
+  markJoined,
+  setBotMembership,
+  setMemberBotReachability,
+  upsertGroup,
+  upsertMember,
+} from './store.js';
 import { describeError, sendText, type BotContext, type TemplateRow } from './telegram.js';
 import type { Worker } from './worker.js';
 
@@ -19,17 +27,22 @@ type Message = NonNullable<Update['message']>;
 const isPresent = (m: { status: string; is_member?: boolean }) =>
   ['creator', 'administrator', 'member'].includes(m.status) || (m.status === 'restricted' && m.is_member === true);
 
-export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, privacyText: string) {
+export function createUpdateHandler(db: Db, botId: number, bot: BotContext, worker: Worker, privacyText: string) {
   const inFlight = new Map<number, Promise<void>>();
 
-  /** Handles each update once, even if Telegram delivers it again. A failed update stays unprocessed. */
+  /** Handles each update once per bot, even if Telegram delivers it again. A failed update stays unprocessed. */
   return function handle(update: Update): Promise<void> {
     let task = inFlight.get(update.update_id);
     if (!task) {
       task = (async () => {
-        if (await db.one('SELECT 1 FROM telegram_updates WHERE update_id = $1', [update.update_id])) return;
+        if (
+          await db.one('SELECT 1 FROM telegram_updates WHERE bot_id = $1 AND update_id = $2', [botId, update.update_id])
+        ) {
+          return;
+        }
         await route(update);
-        await db.query('INSERT INTO telegram_updates (update_id) VALUES ($1) ON CONFLICT DO NOTHING', [
+        await db.query('INSERT INTO telegram_updates (bot_id, update_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [
+          botId,
           update.update_id,
         ]);
       })().finally(() => inFlight.delete(update.update_id));
@@ -53,8 +66,9 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
   async function onJoinRequest(updateId: number, req: NonNullable<Update['chat_join_request']>) {
     const requestedAt = new Date(req.date * 1000);
     await db.tx(async (q) => {
-      await upsertGroup(q, req.chat);
+      await upsertGroup(q, req.chat, botId);
       await upsertMember(q, req.from, req.bio);
+      await ensureMemberBot(q, botId, req.from.id);
       await q.query(
         `INSERT INTO memberships (chat_id, telegram_id, status, source, requested_at, invite_link, invite_link_name)
          VALUES ($1, $2, 'pending', 'join_request', $3, $4, $5)
@@ -64,16 +78,16 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
            invite_link_name = EXCLUDED.invite_link_name, deleted_at = NULL, updated_at = now()`,
         [req.chat.id, req.from.id, requestedAt, req.invite_link?.invite_link ?? null, req.invite_link?.name ?? null],
       );
-      // A newer request replaces any unfinished one from the same person.
+      // A newer request replaces any unfinished one from the same person for this bot.
       await q.query(
         `UPDATE join_jobs SET state = 'done', approval_status = 'superseded'
-         WHERE chat_id = $1 AND telegram_id = $2 AND state = 'queued' AND update_id <> $3`,
-        [req.chat.id, req.from.id, updateId],
+         WHERE bot_id = $1 AND chat_id = $2 AND telegram_id = $3 AND state = 'queued' AND update_id <> $4`,
+        [botId, req.chat.id, req.from.id, updateId],
       );
       await q.query(
-        `INSERT INTO join_jobs (update_id, chat_id, telegram_id, user_chat_id, requested_at, next_run_at)
-         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (update_id) DO NOTHING`,
-        [updateId, req.chat.id, req.from.id, req.user_chat_id, requestedAt, new Date()],
+        `INSERT INTO join_jobs (bot_id, update_id, chat_id, telegram_id, user_chat_id, requested_at, next_run_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (bot_id, update_id) DO NOTHING`,
+        [botId, updateId, req.chat.id, req.from.id, req.user_chat_id, requestedAt, new Date()],
       );
     });
     void worker.kick();
@@ -84,8 +98,9 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
     if (user.is_bot) return;
     const was = isPresent(change.old_chat_member);
     const is = isPresent(change.new_chat_member);
-    await upsertGroup(db, change.chat);
+    await upsertGroup(db, change.chat, botId);
     await upsertMember(db, user);
+    await ensureMemberBot(db, botId, user.id);
     const when = new Date(change.date * 1000);
 
     if (is) {
@@ -122,15 +137,10 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
     if (change.chat.type === 'private') {
       const blocked = change.new_chat_member.status === 'kicked';
       await upsertMember(db, change.from);
-      await db.query(
-        `UPDATE members SET updated_at = now(), reachability =
-           CASE WHEN $2::boolean THEN 'blocked' WHEN started_at IS NULL THEN 'not_started' ELSE 'reachable' END
-         WHERE telegram_id = $1`,
-        [change.from.id, blocked],
-      );
+      await setMemberBotReachability(db, botId, change.from.id, blocked ? 'blocked' : 'unblocked');
       return;
     }
-    await upsertGroup(db, change.chat);
+    await upsertGroup(db, change.chat, botId);
     await setBotMembership(db, change.chat.id, change.new_chat_member as { status: string; can_invite_users?: boolean });
   }
 
@@ -138,13 +148,11 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
     const from = msg.from;
     if (!from || from.is_bot) return;
     await upsertMember(db, from);
-    await db.query(
-      `UPDATE members SET reachability = 'reachable', started_at = COALESCE(started_at, now()) WHERE telegram_id = $1`,
-      [from.id],
-    );
+    await setMemberBotReachability(db, botId, from.id, 'reachable');
     // Saved before any automatic reply, so the conversation stays in order.
     await saveChatMessage(db, {
       ...describeMessage(msg),
+      botId,
       telegramId: from.id,
       direction: 'in',
       source: 'user',
@@ -162,11 +170,12 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
     const [, name, payload] = command;
     // Reply failures are logged, not thrown: retrying the update would not help the user.
     try {
-      if (name === 'privacy') return await sendText(db, bot.api, msg.chat.id, 'auto', privacyText);
+      if (name === 'privacy') return await sendText(db, botId, bot.api, msg.chat.id, 'auto', privacyText);
       if (name !== 'start') return;
       if (payload && (await sendStartReply(from.id, msg.chat.id, payload))) return;
       await sendText(
         db,
+        botId,
         bot.api,
         msg.chat.id,
         'auto',
@@ -181,14 +190,14 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
   async function onPrivateEdit(msg: Message) {
     const { text, entities } = describeMessage(msg);
     await db.query(
-      `UPDATE chat_messages SET original_text = COALESCE(original_text, text), text = $3, entities = $4::text::jsonb,
-         edited_at = $5, read_at = NULL
-       WHERE telegram_id = $1 AND tg_message_id = $2 AND direction = 'in' AND text <> $3`,
-      [msg.chat.id, msg.message_id, text, JSON.stringify(entities), new Date((msg.edit_date ?? msg.date) * 1000)],
+      `UPDATE chat_messages SET original_text = COALESCE(original_text, text), text = $4, entities = $5::text::jsonb,
+         edited_at = $6, read_at = NULL
+       WHERE bot_id = $1 AND telegram_id = $2 AND tg_message_id = $3 AND direction = 'in' AND text <> $4`,
+      [botId, msg.chat.id, msg.message_id, text, JSON.stringify(entities), new Date((msg.edit_date ?? msg.date) * 1000)],
     );
   }
 
-  /** Sends the follow-up promised by a template's Start button, only to people who received that welcome. */
+  /** Sends the follow-up promised by a template's Start button, only to people who received that welcome from this bot. */
   async function sendStartReply(telegramId: number, chatId: number, payload: string) {
     const id = Number(payload.match(/^w_(\d{1,9})$/)?.[1]);
     if (!id) return false;
@@ -196,19 +205,19 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
       `SELECT t.*, l.chat_id AS group_id, g.title AS group_title FROM message_logs l
        JOIN templates t ON t.id = l.template_id AND t.deleted_at IS NULL
        LEFT JOIN groups g ON g.chat_id = l.chat_id AND g.deleted_at IS NULL AND g.is_approved = true
-       WHERE l.telegram_id = $1 AND l.template_id = $2 AND l.status = 'sent' AND l.kind IN ('welcome', 'test', 'scheduled')
-         AND l.deleted_at IS NULL
+       WHERE l.bot_id = $1 AND l.telegram_id = $2 AND l.template_id = $3 AND l.status = 'sent'
+         AND l.kind IN ('welcome', 'test', 'scheduled') AND l.deleted_at IS NULL
        ORDER BY l.id DESC LIMIT 1`,
-      [telegramId, id],
+      [botId, telegramId, id],
     );
     if (!row?.start_reply.trim()) return false;
     const member = await db.one('SELECT first_name, last_name, username FROM members WHERE telegram_id = $1', [
       telegramId,
     ]);
-    const log = { telegramId, chatId: row.group_id, template: row, kind: 'start_reply' as const };
+    const log = { botId, telegramId, chatId: row.group_id, template: row, kind: 'start_reply' as const };
     try {
       const vars = buildVars(member ?? {}, row.group_title ?? '');
-      await sendText(db, bot.api!, chatId, 'start_reply', row.start_reply, vars);
+      await sendText(db, botId, bot.api!, chatId, 'start_reply', row.start_reply, vars);
       await addLog(db, { ...log, status: 'sent' });
     } catch (err) {
       await addLog(db, { ...log, status: 'failed', detail: describeError(err) });
@@ -233,7 +242,7 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
       return;
     }
     if (msg.migrate_from_chat_id) return;
-    await upsertGroup(db, msg.chat);
+    await upsertGroup(db, msg.chat, botId);
 
     // Record people the bot sees, including members who joined before it was added.
     const joining = msg.new_chat_members ?? [];
@@ -241,6 +250,7 @@ export function createUpdateHandler(db: Db, bot: BotContext, worker: Worker, pri
     for (const user of joining.length ? joining : sender) {
       if (user.is_bot) continue;
       await upsertMember(db, user);
+      await ensureMemberBot(db, botId, user.id);
       const inserted = await db.query(
         `INSERT INTO memberships (chat_id, telegram_id, status, source, joined_at) VALUES ($1, $2, 'joined', $3, $4)
          ON CONFLICT (chat_id, telegram_id) DO NOTHING RETURNING id`,

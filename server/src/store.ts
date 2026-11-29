@@ -28,17 +28,71 @@ export async function upsertMember(q: Queryable, u: TgUser, bio?: string) {
   );
 }
 
-export async function upsertGroup(q: Queryable, chat: { id: number; title?: string; type: string; username?: string }) {
+/** Tracks per-bot reachability (a user can press Start on Bot A while blocking Bot B). */
+export async function ensureMemberBot(q: Queryable, botId: number, telegramId: number) {
   await q.query(
-    `INSERT INTO groups (chat_id, title, type, username) VALUES ($1, $2, $3, $4)
+    `INSERT INTO member_bots (bot_id, telegram_id, reachability) VALUES ($1, $2, 'not_started')
+     ON CONFLICT (bot_id, telegram_id) DO NOTHING`,
+    [botId, telegramId],
+  );
+}
+
+export async function setMemberBotReachability(
+  q: Queryable,
+  botId: number,
+  telegramId: number,
+  state: 'reachable' | 'blocked' | 'unblocked',
+) {
+  if (state === 'reachable') {
+    await q.query(
+      `INSERT INTO member_bots (bot_id, telegram_id, reachability, started_at, updated_at)
+       VALUES ($1, $2, 'reachable', now(), now())
+       ON CONFLICT (bot_id, telegram_id) DO UPDATE SET
+         reachability = 'reachable',
+         started_at = COALESCE(member_bots.started_at, now()),
+         updated_at = now()`,
+      [botId, telegramId],
+    );
+    await q.query(
+      `UPDATE members SET reachability = 'reachable', started_at = COALESCE(started_at, now()), updated_at = now()
+       WHERE telegram_id = $1`,
+      [telegramId],
+    );
+    return;
+  }
+  const blocked = state === 'blocked';
+  await q.query(
+    `INSERT INTO member_bots (bot_id, telegram_id, reachability, updated_at)
+     VALUES ($1, $2, CASE WHEN $3::boolean THEN 'blocked' ELSE 'not_started' END, now())
+     ON CONFLICT (bot_id, telegram_id) DO UPDATE SET
+       reachability = CASE WHEN $3::boolean THEN 'blocked' WHEN member_bots.started_at IS NULL THEN 'not_started' ELSE 'reachable' END,
+       updated_at = now()`,
+    [botId, telegramId, blocked],
+  );
+  await q.query(
+    `UPDATE members SET updated_at = now(), reachability =
+       CASE WHEN $2::boolean THEN 'blocked' WHEN started_at IS NULL THEN 'not_started' ELSE 'reachable' END
+     WHERE telegram_id = $1`,
+    [telegramId, blocked],
+  );
+}
+
+export async function upsertGroup(
+  q: Queryable,
+  chat: { id: number; title?: string; type: string; username?: string },
+  botId?: number,
+) {
+  await q.query(
+    `INSERT INTO groups (chat_id, bot_id, title, type, username) VALUES ($1, $2, $3, $4, $5)
      ON CONFLICT (chat_id) DO UPDATE SET
+       bot_id = COALESCE(EXCLUDED.bot_id, groups.bot_id),
        title = EXCLUDED.title,
        type = EXCLUDED.type,
        username = EXCLUDED.username,
        deleted_at = NULL,
        deleted_by_admin_id = NULL,
        updated_at = now()`,
-    [chat.id, chat.title ?? String(chat.id), chat.type, chat.username ?? null],
+    [chat.id, botId ?? null, chat.title ?? String(chat.id), chat.type, chat.username ?? null],
   );
 }
 
@@ -58,6 +112,7 @@ export async function setBotMembership(
 export async function addLog(
   q: Queryable,
   log: {
+    botId?: number | null;
     telegramId: number;
     chatId?: number | null;
     template?: { id: number; name: string } | null;
@@ -67,9 +122,10 @@ export async function addLog(
   },
 ) {
   await q.query(
-    `INSERT INTO message_logs (telegram_id, chat_id, template_id, template_name, kind, status, detail)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    `INSERT INTO message_logs (bot_id, telegram_id, chat_id, template_id, template_name, kind, status, detail)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
     [
+      log.botId ?? null,
       log.telegramId,
       log.chatId ?? null,
       log.template?.id ?? null,

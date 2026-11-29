@@ -7,6 +7,7 @@ import { ErrorBox } from './components/ui';
 import { api, ApiError, setSignedOutHandler } from './lib/api';
 import { AuthProvider, RequirePermission } from './lib/auth';
 import type { AuthUser } from './lib/types';
+import Bots from './pages/Bots';
 import Dashboard from './pages/Dashboard';
 import Groups from './pages/Groups';
 import Inbox from './pages/Inbox';
@@ -115,6 +116,14 @@ export default function App() {
           <Route path="schedules" element={<Schedules />} />
           <Route path="members" element={<Members />} />
           <Route path="logs" element={<Logs />} />
+          <Route
+            path="bots"
+            element={
+              <RequirePermission permission="bots:manage">
+                <Bots />
+              </RequirePermission>
+            }
+          />
           <Route
             path="users"
             element={

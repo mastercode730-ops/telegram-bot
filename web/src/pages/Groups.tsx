@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, CircleCheck, Copy, Link2, LogOut, Plus, RefreshCw, ShieldAlert, Trash2, TriangleAlert, UsersRound } from 'lucide-react';
+import { Bot, Check, CircleCheck, Copy, Link2, LogOut, Plus, RefreshCw, ShieldAlert, Trash2, TriangleAlert, UsersRound } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
-import { useStatus } from '../components/Layout';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { useBots, useStatus } from '../components/Layout';
 import { useToast } from '../components/toast';
 import { Avatar, Badge, Button, ConfirmButton, EmptyState, ErrorBox, Field, Modal, PageHeader, Skeleton, Switch } from '../components/ui';
-import { api } from '../lib/api';
+import { api, query } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import type { Group, Template } from '../lib/types';
 
@@ -23,12 +23,14 @@ function GroupCard({
   index,
   canManage,
   canDelete,
+  showBotBadge,
 }: {
   group: Group;
   templates: Template[];
   index: number;
   canManage: boolean;
   canDelete: boolean;
+  showBotBadge: boolean;
 }) {
   const toast = useToast();
   const client = useQueryClient();
@@ -91,6 +93,15 @@ function GroupCard({
           </Badge>
         )}
       </div>
+
+      {showBotBadge && (group.bot_username || group.bot_name) && (
+        <div className="flex items-center gap-1.5 text-xs">
+          <Badge tone="gray">
+            <Bot className="size-3" />
+            {group.bot_username ? `@${group.bot_username}` : group.bot_name}
+          </Badge>
+        </div>
+      )}
 
       {!group.is_approved && canManage && (
         <div className="space-y-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200">
@@ -248,22 +259,44 @@ export default function Groups() {
   const toast = useToast();
   const client = useQueryClient();
   const status = useStatus();
+  const bots = useBots();
+  const botList = bots.data ?? [];
   const { user, isSuperAdmin, can } = useAuth();
   const canManage = can('groups:manage');
   const canDelete = can('groups:delete');
-  const groups = useQuery({ queryKey: ['groups'], queryFn: () => api<Group[]>('/groups'), refetchInterval: 8000 });
+  const [params, setParams] = useSearchParams();
+  const botFilter = params.get('botId') ?? '';
+
+  const groups = useQuery({
+    queryKey: ['groups', botFilter],
+    queryFn: () => api<Group[]>(`/groups${query({ botId: botFilter || undefined })}`),
+    refetchInterval: 8000,
+  });
   const templates = useQuery({ queryKey: ['templates'], queryFn: () => api<Template[]>('/templates'), enabled: canManage });
   const [adding, setAdding] = useState(false);
   const [chat, setChat] = useState('');
+  const [addBotId, setAddBotId] = useState('');
+
+  useEffect(() => {
+    if (!adding || addBotId || !botList.length) return;
+    const preferred = botList.find((b) => b.is_active && b.connected) ?? botList[0];
+    if (preferred) setAddBotId(String(preferred.id));
+  }, [adding, addBotId, botList]);
+
   const usedGroups = groups.data?.length ?? 0;
   const atLimit = !isSuperAdmin && usedGroups >= user.maxGroups;
   const add = useMutation({
-    mutationFn: () => api<Group>('/groups', { method: 'POST', body: { chat: chat.trim() } }),
+    mutationFn: () =>
+      api<Group>('/groups', {
+        method: 'POST',
+        body: { chat: chat.trim(), ...(addBotId ? { botId: Number(addBotId) } : {}) },
+      }),
     onSuccess: (g) => {
       toast.success(`Connected “${g.title}”`);
       setAdding(false);
       setChat('');
       client.invalidateQueries({ queryKey: ['groups'] });
+      client.invalidateQueries({ queryKey: ['bots'] });
     },
     onError: toast.error,
   });
@@ -279,15 +312,33 @@ export default function Groups() {
         title="Groups"
         subtitle={isSuperAdmin ? 'Approve groups, assign templates, and control what happens when someone joins' : 'View your Super-Admin-assigned groups'}
         actions={
-          canManage ? (
-            <Button icon={Plus} onClick={() => setAdding(true)}>
-              Add group
-            </Button>
-          ) : (
-            <Badge tone={atLimit ? 'amber' : 'blue'}>
-              Assigned: {usedGroups} / {user.maxGroups}
-            </Badge>
-          )
+          <div className="flex flex-wrap items-center gap-2">
+            {botList.length > 1 && (
+              <select
+                className="field w-auto"
+                aria-label="Filter groups by bot"
+                value={botFilter}
+                onChange={(e) => setParams(e.target.value ? { botId: e.target.value } : {}, { replace: true })}
+              >
+                <option value="">All bots</option>
+                {botList.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                    {b.username ? ` (@${b.username})` : ''}
+                  </option>
+                ))}
+              </select>
+            )}
+            {canManage ? (
+              <Button icon={Plus} onClick={() => setAdding(true)}>
+                Add group
+              </Button>
+            ) : (
+              <Badge tone={atLimit ? 'amber' : 'blue'}>
+                Assigned: {usedGroups} / {user.maxGroups}
+              </Badge>
+            )}
+          </div>
         }
       />
 
@@ -295,9 +346,9 @@ export default function Groups() {
         <details className="card mb-6 p-4 text-sm">
           <summary className="cursor-pointer font-medium">How to connect a group</summary>
           <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-muted">
-            <li>In Telegram, add {bot ? <b className="text-ink">@{bot}</b> : 'your bot'} to the group and make it an admin.</li>
+            <li>In Telegram, add {bot ? <b className="text-ink">@{bot}</b> : 'your bot'} (or any connected bot) to the group and make it an admin.</li>
             <li>Give it the <b className="text-ink">Invite users via link</b> permission.</li>
-            <li>Use <b className="text-ink">Add group</b> with the group&apos;s chat ID or @username, or ask a Super Admin to assign it to your account.</li>
+            <li>Use <b className="text-ink">Add group</b> with the group&apos;s chat ID or @username, and select which bot owns it.</li>
             <li>Turn on <b className="text-ink">Approve new members</b> in the group settings, or share a join link created here.</li>
             <li>Pick a welcome template and turn on the options you want.</li>
           </ol>
@@ -332,14 +383,41 @@ export default function Groups() {
       )}
       <div className="grid gap-4 md:grid-cols-2">
         {groups.data?.map((g, i) => (
-          <GroupCard key={g.chat_id} group={g} templates={templates.data ?? []} index={i} canManage={canManage} canDelete={canDelete} />
+          <GroupCard
+            key={g.chat_id}
+            group={g}
+            templates={templates.data ?? []}
+            index={i}
+            canManage={canManage}
+            canDelete={canDelete}
+            showBotBadge={botList.length > 1}
+          />
         ))}
       </div>
 
       {canManage && (
         <Modal open={adding} onClose={() => setAdding(false)} title="Add a group">
           <form onSubmit={submit} className="space-y-4">
-            <Field label="Chat ID or @username" hint="The bot must already be in the group.">
+            {botList.length > 0 && (
+              <Field label="Telegram bot" hint="Choose the bot that was added as admin to this group.">
+                <select
+                  className="field"
+                  aria-label="Bot for group"
+                  value={addBotId}
+                  onChange={(e) => setAddBotId(e.target.value)}
+                  required
+                >
+                  {botList.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                      {b.username ? ` (@${b.username})` : ''}
+                      {b.connected ? '' : ' — offline'}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
+            <Field label="Chat ID or @username" hint="The selected bot must already be in the group.">
               <input className="field" value={chat} onChange={(e) => setChat(e.target.value)} placeholder="@mygroup or -1001234567890" aria-label="Chat ID or username" required />
             </Field>
             <Button type="submit" className="w-full" loading={add.isPending}>

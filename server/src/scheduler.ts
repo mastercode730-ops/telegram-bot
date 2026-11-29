@@ -1,7 +1,7 @@
 import { GrammyError } from 'grammy';
 import type { Db } from './db.js';
 import { buildVars } from './format.js';
-import { addLog } from './store.js';
+import { addLog, setMemberBotReachability } from './store.js';
 import { describeError, sendTemplate, sendText, type BotContext, type TemplateRow } from './telegram.js';
 
 interface ScheduleRow {
@@ -22,10 +22,10 @@ interface Recipient {
 }
 
 /**
- * Executes due scheduled group broadcasts from `scheduled_messages`.
+ * Executes due scheduled group broadcasts for a single bot from `scheduled_messages`.
  * Uses `scheduled_deliveries` so a restart mid-broadcast resumes without sending duplicates.
  */
-export function createScheduler(db: Db, bot: BotContext) {
+export function createScheduler(db: Db, botId: number, bot: BotContext) {
   let timer: NodeJS.Timeout | undefined;
   let active: Promise<void> | null = null;
   let stopped = false;
@@ -36,9 +36,9 @@ export function createScheduler(db: Db, bot: BotContext) {
       const next = await db.one<ScheduleRow>(
         `SELECT id, chat_id, template_id, custom_text, scheduled_at, repeat_mode, created_by_admin_id
          FROM scheduled_messages
-         WHERE status = 'pending' AND deleted_at IS NULL AND scheduled_at <= $1
+         WHERE bot_id = $1 AND status = 'pending' AND deleted_at IS NULL AND scheduled_at <= $2
          ORDER BY scheduled_at ASC, id ASC LIMIT 1`,
-        [new Date()],
+        [botId, new Date()],
       );
       if (!next) return;
       await runSchedule(next);
@@ -46,7 +46,6 @@ export function createScheduler(db: Db, bot: BotContext) {
   }
 
   async function runSchedule(job: ScheduleRow) {
-    // Claim the schedule atomically.
     const claimed = await db.query(
       `UPDATE scheduled_messages SET status = 'running', started_at = COALESCE(started_at, now()), updated_at = now()
        WHERE id = $1 AND status = 'pending' AND deleted_at IS NULL RETURNING id`,
@@ -82,13 +81,14 @@ export function createScheduler(db: Db, bot: BotContext) {
       `SELECT m.telegram_id, m.first_name, m.last_name, m.username
        FROM memberships x
        JOIN members m ON m.telegram_id = x.telegram_id
+       LEFT JOIN member_bots mb ON mb.bot_id = $2 AND mb.telegram_id = m.telegram_id
        WHERE x.chat_id = $1
          AND x.status = 'joined'
          AND x.deleted_at IS NULL
          AND m.deleted_at IS NULL
-         AND m.reachability = 'reachable'
+         AND COALESCE(mb.reachability, m.reachability) = 'reachable'
        ORDER BY m.telegram_id ASC`,
-      [job.chat_id],
+      [job.chat_id, botId],
     );
 
     const already = new Set(
@@ -108,7 +108,6 @@ export function createScheduler(db: Db, bot: BotContext) {
       if (stopped) return;
       if (already.has(Number(member.telegram_id))) continue;
 
-      // Re-check whether the schedule was cancelled or soft-deleted mid-run.
       const state = await db.one<{ status: string; deleted_at: Date | null }>(
         'SELECT status, deleted_at FROM scheduled_messages WHERE id = $1',
         [job.id],
@@ -118,15 +117,23 @@ export function createScheduler(db: Db, bot: BotContext) {
       const vars = buildVars(member, group.title);
       try {
         if (template) {
-          await sendTemplate(db, { api: bot.api!, info: bot.info! }, member.telegram_id, template, vars, 'scheduled');
+          await sendTemplate(
+            db,
+            { botId, api: bot.api!, info: bot.info! },
+            member.telegram_id,
+            template,
+            vars,
+            'scheduled',
+          );
         } else {
-          await sendText(db, bot.api!, member.telegram_id, 'scheduled', job.custom_text, vars);
+          await sendText(db, botId, bot.api!, member.telegram_id, 'scheduled', job.custom_text, vars);
         }
         await db.query(
           `INSERT INTO scheduled_deliveries (schedule_id, telegram_id, status) VALUES ($1, $2, 'sent') ON CONFLICT DO NOTHING`,
           [job.id, member.telegram_id],
         );
         await addLog(db, {
+          botId,
           telegramId: member.telegram_id,
           chatId: job.chat_id,
           template: template ?? null,
@@ -136,9 +143,7 @@ export function createScheduler(db: Db, bot: BotContext) {
       } catch (err) {
         const detail = describeError(err);
         if (err instanceof GrammyError && err.error_code === 403 && /blocked/i.test(err.description)) {
-          await db.query(`UPDATE members SET reachability = 'blocked', updated_at = now() WHERE telegram_id = $1`, [
-            member.telegram_id,
-          ]);
+          await setMemberBotReachability(db, botId, member.telegram_id, 'blocked');
         }
         await db.query(
           `INSERT INTO scheduled_deliveries (schedule_id, telegram_id, status, detail)
@@ -146,6 +151,7 @@ export function createScheduler(db: Db, bot: BotContext) {
           [job.id, member.telegram_id, detail],
         );
         await addLog(db, {
+          botId,
           telegramId: member.telegram_id,
           chatId: job.chat_id,
           template: template ?? null,
@@ -183,7 +189,6 @@ export function createScheduler(db: Db, bot: BotContext) {
     );
 
     if (job.repeat_mode === 'daily') {
-      // Advance by whole days until strictly in the future so downtime never causes a burst of catch-up sends.
       const nextAt = new Date(job.scheduled_at.getTime());
       const nowMs = Date.now();
       do {
@@ -191,9 +196,9 @@ export function createScheduler(db: Db, bot: BotContext) {
       } while (nextAt.getTime() <= nowMs);
 
       await db.query(
-        `INSERT INTO scheduled_messages (chat_id, template_id, custom_text, scheduled_at, repeat_mode, created_by_admin_id)
-         VALUES ($1, $2, $3, $4, 'daily', $5)`,
-        [job.chat_id, job.template_id, job.custom_text, nextAt, job.created_by_admin_id],
+        `INSERT INTO scheduled_messages (bot_id, chat_id, template_id, custom_text, scheduled_at, repeat_mode, created_by_admin_id)
+         VALUES ($1, $2, $3, $4, $5, 'daily', $6)`,
+        [botId, job.chat_id, job.template_id, job.custom_text, nextAt, job.created_by_admin_id],
       );
     }
   }
@@ -211,9 +216,12 @@ export function createScheduler(db: Db, bot: BotContext) {
     kick,
     async start() {
       stopped = false;
-      // Recover any schedule interrupted by a server restart.
       await db
-        .query(`UPDATE scheduled_messages SET status = 'pending', updated_at = now() WHERE status = 'running' AND deleted_at IS NULL`)
+        .query(
+          `UPDATE scheduled_messages SET status = 'pending', updated_at = now()
+           WHERE bot_id = $1 AND status = 'running' AND deleted_at IS NULL`,
+          [botId],
+        )
         .catch(() => {});
       timer = setInterval(() => void kick(), 5000);
       void kick();
