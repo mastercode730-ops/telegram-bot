@@ -1,6 +1,7 @@
 import { buildApp } from './app.js';
 import { ensureAdmin } from './auth.js';
 import { createBotManager } from './botManager.js';
+import { createBroadcaster } from './broadcaster.js';
 import { loadConfig } from './config.js';
 import { openDb } from './db.js';
 
@@ -10,12 +11,14 @@ await ensureAdmin(db, config.ADMIN_USERNAME, config.ADMIN_PASSWORD);
 
 const bots = createBotManager(db, config);
 await bots.ensureDefaultBot();
+const broadcaster = createBroadcaster(db, bots);
 
-const app = await buildApp({ config, db, bots });
+const app = await buildApp({ config, db, bots, broadcaster });
 await app.listen({ port: config.PORT, host: config.HOST });
 console.log(`API listening on http://localhost:${config.PORT}`);
 
 await bots.startAll();
+broadcaster.start();
 
 // Old update IDs are only needed to detect redelivery.
 const prune = () =>
@@ -30,6 +33,7 @@ async function shutdown() {
   if (closing) return process.exit(1);
   closing = true;
   clearInterval(pruneTimer);
+  await broadcaster.stop();
   await bots.stopAll();
   await app.close();
   await db.close();

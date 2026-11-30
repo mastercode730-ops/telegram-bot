@@ -168,3 +168,91 @@ export async function sendTemplate(
   });
   await recordOutgoing(db, bot.botId, chatId, source, sent, { text: out.plain, buttons });
 }
+
+export interface GroupPost {
+  body: string;
+  imageId: number | null;
+  buttons: { text: string; url: string }[];
+  disableNotification?: boolean;
+  pinMessage?: boolean;
+}
+
+/**
+ * Posts a rich broadcast message (optional image + HTML text + inline URL buttons) directly into a Telegram group/channel.
+ * Does NOT insert into private 1-on-1 `chat_messages`. Reuses cached per-bot Telegram `file_id` for images.
+ */
+export async function sendGroupPost(
+  db: Db,
+  bot: { botId: number; api: Api; info: BotInfo },
+  groupChatId: number,
+  post: GroupPost,
+  vars: Vars,
+): Promise<{ messageId: number }> {
+  const out = render(post.body, vars);
+  if (out.error) throw new Error(out.error);
+  if (out.length > TEXT_LIMIT) throw new Error(`Message is longer than ${TEXT_LIMIT} characters`);
+
+  const kb = new InlineKeyboard();
+  for (const b of post.buttons) {
+    kb.url(b.text, b.url).row();
+  }
+  const reply_markup = post.buttons.length ? kb : undefined;
+  const disable_notification = Boolean(post.disableNotification);
+  const asCaption = out.length <= CAPTION_LIMIT;
+
+  let mainMessageId: number | null = null;
+
+  if (post.imageId) {
+    const image = await db.one<{
+      filename: string;
+      data: Uint8Array;
+      telegram_file_id: string | null;
+      file_id_bot: number | null;
+      cached_file_id: string | null;
+    }>(
+      `SELECT i.filename, i.data, i.telegram_file_id, i.file_id_bot, f.telegram_file_id AS cached_file_id
+       FROM images i
+       LEFT JOIN image_bot_files f ON f.image_id = i.id AND f.bot_id = $2
+       WHERE i.id = $1`,
+      [post.imageId, bot.botId],
+    );
+    if (!image) throw new Error('The attached image no longer exists');
+    const cached = image.cached_file_id ?? (image.file_id_bot === bot.info.id ? image.telegram_file_id : null);
+    await throttle(bot.botId);
+    const sent = await bot.api.sendPhoto(
+      groupChatId,
+      cached ?? new InputFile(Buffer.from(image.data), image.filename),
+      asCaption
+        ? { caption: out.html, parse_mode: 'HTML', reply_markup, disable_notification }
+        : { disable_notification },
+    );
+    const fileId = sent.photo?.at(-1)?.file_id;
+    if (!cached && fileId) {
+      await db.query(
+        `INSERT INTO image_bot_files (image_id, bot_id, telegram_file_id) VALUES ($1, $2, $3)
+         ON CONFLICT (image_id, bot_id) DO UPDATE SET telegram_file_id = EXCLUDED.telegram_file_id`,
+        [post.imageId, bot.botId, fileId],
+      );
+    }
+    mainMessageId = sent.message_id;
+    if (asCaption) {
+      if (post.pinMessage) {
+        await bot.api.pinChatMessage(groupChatId, mainMessageId, { disable_notification }).catch(() => {});
+      }
+      return { messageId: mainMessageId };
+    }
+  }
+
+  await throttle(bot.botId);
+  const sent = await bot.api.sendMessage(groupChatId, out.html, {
+    parse_mode: 'HTML',
+    reply_markup,
+    disable_notification,
+    link_preview_options: { is_disabled: false },
+  });
+  mainMessageId = sent.message_id;
+  if (post.pinMessage) {
+    await bot.api.pinChatMessage(groupChatId, mainMessageId, { disable_notification }).catch(() => {});
+  }
+  return { messageId: mainMessageId };
+}

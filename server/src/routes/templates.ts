@@ -119,6 +119,12 @@ export function templateRoutes(app: FastifyInstance, { db, bots }: Deps) {
            OR EXISTS (
              SELECT 1 FROM templates t WHERE t.image_id = i.id AND t.deleted_at IS NULL AND ${visiblePredicate('$2')}
            )
+           OR EXISTS (
+             SELECT 1 FROM broadcasts bc
+             JOIN broadcast_deliveries bd ON bd.broadcast_id = bc.id
+             JOIN admin_groups ag ON ag.chat_id = bd.chat_id AND ag.admin_id = $2
+             WHERE bc.image_id = i.id AND bc.deleted_at IS NULL
+           )
          )`,
         [imageId, admin.id],
       ),

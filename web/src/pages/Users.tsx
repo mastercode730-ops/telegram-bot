@@ -29,6 +29,8 @@ function AssignmentPickers({
   onCanViewMemberDetailsChange,
   canScheduleMessages,
   onCanScheduleMessagesChange,
+  canBroadcastGroups,
+  onCanBroadcastGroupsChange,
   groups,
   templates,
   selectedGroups,
@@ -42,6 +44,8 @@ function AssignmentPickers({
   onCanViewMemberDetailsChange: (v: boolean) => void;
   canScheduleMessages: boolean;
   onCanScheduleMessagesChange: (v: boolean) => void;
+  canBroadcastGroups: boolean;
+  onCanBroadcastGroupsChange: (v: boolean) => void;
   groups: Group[];
   templates: Template[];
   selectedGroups: number[];
@@ -60,9 +64,15 @@ function AssignmentPickers({
         />
         <Switch
           label="Allow message scheduling"
-          hint="Let this Admin schedule broadcasts to their assigned groups."
+          hint="Let this Admin schedule DM messages to reachable members of their assigned groups."
           checked={canScheduleMessages}
           onChange={onCanScheduleMessagesChange}
+        />
+        <Switch
+          label="Allow group broadcasts"
+          hint="Off (default): Let this Admin post broadcast messages directly into their assigned groups."
+          checked={canBroadcastGroups}
+          onChange={onCanBroadcastGroupsChange}
         />
       </div>
 
@@ -174,6 +184,7 @@ function CreateUserModal({
   const [maxGroups, setMaxGroups] = useState(1);
   const [canViewMemberDetails, setCanViewMemberDetails] = useState(false);
   const [canScheduleMessages, setCanScheduleMessages] = useState(true);
+  const [canBroadcastGroups, setCanBroadcastGroups] = useState(false);
   const [groupIds, setGroupIds] = useState<number[]>([]);
   const [templateIds, setTemplateIds] = useState<number[]>([]);
   const [show, setShow] = useState(false);
@@ -191,6 +202,7 @@ function CreateUserModal({
           maxGroups: role === 'admin' ? maxGroups : 1,
           canViewMemberDetails: role === 'admin' ? canViewMemberDetails : true,
           canScheduleMessages: role === 'admin' ? canScheduleMessages : true,
+          canBroadcastGroups: role === 'admin' ? canBroadcastGroups : true,
           groupIds: role === 'admin' ? groupIds : [],
           templateIds: role === 'admin' ? templateIds : [],
         },
@@ -203,6 +215,7 @@ function CreateUserModal({
       setMaxGroups(1);
       setCanViewMemberDetails(false);
       setCanScheduleMessages(true);
+      setCanBroadcastGroups(false);
       setGroupIds([]);
       setTemplateIds([]);
       setShow(false);
@@ -277,6 +290,8 @@ function CreateUserModal({
             onCanViewMemberDetailsChange={setCanViewMemberDetails}
             canScheduleMessages={canScheduleMessages}
             onCanScheduleMessagesChange={setCanScheduleMessages}
+            canBroadcastGroups={canBroadcastGroups}
+            onCanBroadcastGroupsChange={setCanBroadcastGroups}
             groups={groups}
             templates={templates}
             selectedGroups={groupIds}
@@ -315,6 +330,7 @@ function AccessModal({
   const [maxGroups, setMaxGroups] = useState(1);
   const [canViewMemberDetails, setCanViewMemberDetails] = useState(false);
   const [canScheduleMessages, setCanScheduleMessages] = useState(true);
+  const [canBroadcastGroups, setCanBroadcastGroups] = useState(false);
   const [groupIds, setGroupIds] = useState<number[]>([]);
   const [templateIds, setTemplateIds] = useState<number[]>([]);
 
@@ -323,6 +339,7 @@ function AccessModal({
     setMaxGroups(target.max_groups);
     setCanViewMemberDetails(target.can_view_member_details);
     setCanScheduleMessages(target.can_schedule_messages);
+    setCanBroadcastGroups(Boolean(target.can_broadcast_groups));
     setGroupIds(target.group_ids ?? []);
     setTemplateIds(target.template_ids ?? []);
   }, [target]);
@@ -333,7 +350,7 @@ function AccessModal({
     mutationFn: () =>
       api<AdminAccount>(`/users/${target!.id}`, {
         method: 'PATCH',
-        body: { maxGroups, canViewMemberDetails, canScheduleMessages, groupIds, templateIds },
+        body: { maxGroups, canViewMemberDetails, canScheduleMessages, canBroadcastGroups, groupIds, templateIds },
       }),
     onSuccess: (updated) => {
       toast.success(`Updated permissions & access for “${updated.username}”`);
@@ -359,6 +376,8 @@ function AccessModal({
           onCanViewMemberDetailsChange={setCanViewMemberDetails}
           canScheduleMessages={canScheduleMessages}
           onCanScheduleMessagesChange={setCanScheduleMessages}
+          canBroadcastGroups={canBroadcastGroups}
+          onCanBroadcastGroupsChange={setCanBroadcastGroups}
           groups={groups}
           templates={templates}
           selectedGroups={groupIds}
@@ -566,6 +585,9 @@ export default function Users() {
                           </Badge>
                           <Badge tone={account.can_schedule_messages ? 'blue' : 'gray'}>
                             {account.can_schedule_messages ? 'Scheduling on' : 'Scheduling off'}
+                          </Badge>
+                          <Badge tone={account.can_broadcast_groups ? 'blue' : 'gray'}>
+                            {account.can_broadcast_groups ? 'Broadcast on' : 'Broadcast off'}
                           </Badge>
                         </>
                       )}

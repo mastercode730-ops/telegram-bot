@@ -7,6 +7,7 @@ import {
   Download,
   History,
   KeyRound,
+  Megaphone,
   MessagesSquare,
   MessageSquareText,
   Search,
@@ -30,6 +31,7 @@ const CATEGORIES: { value: AuditCategory; label: string; icon: typeof History; t
   { value: 'members', label: 'Members', icon: Users, tint: 'bg-amber-500/12 text-amber-600 dark:text-amber-300' },
   { value: 'chats', label: 'Inbox', icon: MessagesSquare, tint: 'bg-blue-500/12 text-blue-600 dark:text-blue-300' },
   { value: 'schedules', label: 'Schedules', icon: CalendarClock, tint: 'bg-teal-500/12 text-teal-600 dark:text-teal-300' },
+  { value: 'broadcasts', label: 'Broadcasts', icon: Megaphone, tint: 'bg-orange-500/12 text-orange-600 dark:text-orange-300' },
   { value: 'users', label: 'Users & Roles', icon: ShieldCheck, tint: 'bg-rose-500/12 text-rose-600 dark:text-rose-300' },
 ];
 

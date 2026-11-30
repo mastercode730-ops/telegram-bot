@@ -9,6 +9,7 @@ import { AuthProvider, RequirePermission } from './lib/auth';
 import type { AuthUser } from './lib/types';
 import AuditLogs from './pages/AuditLogs';
 import Bots from './pages/Bots';
+import Broadcasts from './pages/Broadcasts';
 import Dashboard from './pages/Dashboard';
 import Groups from './pages/Groups';
 import Inbox from './pages/Inbox';
@@ -114,6 +115,7 @@ export default function App() {
           <Route path="groups" element={<Groups />} />
           <Route path="templates" element={<Templates />} />
           <Route path="templates/:id" element={<TemplateEditor />} />
+          <Route path="broadcasts" element={<Broadcasts />} />
           <Route path="schedules" element={<Schedules />} />
           <Route path="members" element={<Members />} />
           <Route path="logs" element={<Logs />} />

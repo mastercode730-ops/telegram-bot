@@ -16,6 +16,9 @@ export type Permission =
   | 'schedules:read'
   | 'schedules:write'
   | 'schedules:delete'
+  | 'broadcasts:read'
+  | 'broadcasts:write'
+  | 'broadcasts:delete'
   | 'bots:manage'
   | 'users:manage'
   | 'audit:read'
@@ -28,6 +31,7 @@ export interface AuthUser {
   maxGroups: number;
   canViewMemberDetails: boolean;
   canScheduleMessages: boolean;
+  canBroadcastGroups: boolean;
   permissions: Permission[];
 }
 
@@ -38,6 +42,7 @@ export interface AdminAccount {
   max_groups: number;
   can_view_member_details: boolean;
   can_schedule_messages: boolean;
+  can_broadcast_groups: boolean;
   group_ids: number[];
   template_ids: number[];
   created_at: string;
@@ -286,7 +291,42 @@ export interface ScheduledMessage {
   created_at: string;
 }
 
-export type AuditCategory = 'auth' | 'bots' | 'groups' | 'templates' | 'members' | 'chats' | 'schedules' | 'users';
+export type AuditCategory = 'auth' | 'bots' | 'groups' | 'templates' | 'members' | 'chats' | 'schedules' | 'broadcasts' | 'users';
+
+export interface BroadcastDelivery {
+  id: number;
+  chat_id: number;
+  group_title: string;
+  bot_id: number | null;
+  bot_username: string | null;
+  bot_name: string | null;
+  status: 'pending' | 'sent' | 'failed' | 'cancelled';
+  tg_message_id: number | null;
+  detail: string | null;
+  sent_at: string | null;
+}
+
+export interface Broadcast {
+  id: number;
+  title: string;
+  template_id: number | null;
+  template_name: string | null;
+  body: string;
+  image_id: number | null;
+  buttons: Button_[];
+  disable_notification: boolean;
+  pin_message: boolean;
+  scheduled_at: string | null;
+  status: 'pending' | 'running' | 'completed' | 'cancelled' | 'failed';
+  total_groups: number;
+  sent_count: number;
+  failed_count: number;
+  created_by_username: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+  deliveries: BroadcastDelivery[];
+}
 
 export interface AuditLog {
   id: number;

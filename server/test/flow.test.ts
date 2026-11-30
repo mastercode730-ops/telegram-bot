@@ -1087,6 +1087,98 @@ test('emoji human verification: Start button sends 4 randomized emoji buttons, r
   assert.ok(photoAudit.body.total >= 1);
 });
 
+test('group broadcasts: posts rich text + image + link buttons directly to selected groups, enforces RBAC, supports scheduling/cancel/soft-delete & audit logs', async () => {
+  // Admin (staff2) has canBroadcastGroups=false by default -> 403.
+  assert.equal(
+    (
+      await request(
+        'POST',
+        '/broadcasts',
+        { groupIds: [GROUP.id], body: 'Unauthorized post' },
+        staff2Cookie,
+      )
+    ).status,
+    403,
+  );
+
+  // Connect a second approved group on Bot #1.
+  const grp2 = await request('POST', '/groups', { chat: '-100777' });
+  assert.equal(grp2.status, 200, JSON.stringify(grp2.body));
+
+  // Upload an image for the broadcast.
+  const form = new FormData();
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 4, 5, 6]);
+  form.append('file', new Blob([new Uint8Array(png)]), 'promo.png');
+  const encoded = new Response(form);
+  const imgRes = await app.inject({
+    method: 'POST',
+    url: '/api/images',
+    headers: { cookie, 'x-requested-with': 'admin', 'content-type': encoded.headers.get('content-type')! },
+    payload: Buffer.from(await encoded.arrayBuffer()),
+  });
+  assert.equal(imgRes.statusCode, 200);
+  const imgId: number = imgRes.json().id;
+
+  // Send an immediate rich-text + image + button + silent + pinned broadcast to BOTH groups!
+  calls.length = 0;
+  const sent = await request('POST', '/broadcasts', {
+    title: 'Match Day Promo',
+    groupIds: [GROUP.id, -100777],
+    body: '🔥 <b>Big Match</b> in {group_name}!\n<blockquote>Join now</blockquote>',
+    imageId: imgId,
+    buttons: [{ text: 'Visit Site', url: 'https://example.com' }],
+    disableNotification: true,
+    pinMessage: true,
+  });
+  assert.equal(sent.status, 200, JSON.stringify(sent.body));
+  assert.equal(sent.body.status, 'completed');
+  assert.equal(sent.body.total_groups, 2);
+  assert.equal(sent.body.sent_count, 2);
+  assert.equal(sent.body.failed_count, 0);
+  assert.equal(sent.body.deliveries.length, 2);
+
+  const photoCalls = calls.filter((c) => c.method === 'sendPhoto');
+  const pinCalls = calls.filter((c) => c.method === 'pinChatMessage');
+  assert.equal(photoCalls.length, 2);
+  assert.equal(pinCalls.length, 2);
+  assert.equal(photoCalls[0].payload.chat_id, GROUP.id);
+  assert.equal(photoCalls[0].payload.disable_notification, true);
+  assert.match(photoCalls[0].payload.caption, /<b>Big Match<\/b> in Test &lt;Group&gt;!/);
+  assert.equal(photoCalls[0].payload.reply_markup.inline_keyboard[0][0].url, 'https://example.com');
+  // Second group reuses the cached Telegram file_id!
+  assert.equal(photoCalls[1].payload.chat_id, -100777);
+  assert.equal(photoCalls[1].payload.photo, 'FILE123');
+
+  // Schedule a future group broadcast, cancel it, and soft-delete it (DB row preserved).
+  const futureIso = new Date(Date.now() + 60 * 60_000).toISOString();
+  const schedBc = await request('POST', '/broadcasts', {
+    title: 'Future Post',
+    groupIds: [GROUP.id],
+    body: 'Scheduled announcement',
+    scheduledAt: futureIso,
+  });
+  assert.equal(schedBc.status, 200, JSON.stringify(schedBc.body));
+  assert.equal(schedBc.body.status, 'pending');
+
+  const cancelled = await request('POST', `/broadcasts/${schedBc.body.id}/cancel`);
+  assert.equal(cancelled.status, 200);
+  assert.equal(cancelled.body.status, 'cancelled');
+
+  // Admin cannot delete broadcasts (403); Super Admin soft-deletes cleanly.
+  assert.equal((await request('DELETE', `/broadcasts/${schedBc.body.id}`, undefined, staff2Cookie)).status, 403);
+  assert.equal((await request('DELETE', `/broadcasts/${schedBc.body.id}`)).status, 200);
+  const softBc = await db.one<{ deleted_at: Date | null }>('SELECT deleted_at FROM broadcasts WHERE id = $1', [schedBc.body.id]);
+  assert.ok(softBc?.deleted_at, 'soft-deleted broadcast must stay preserved in DB');
+
+  // Audit logs capture broadcast actions.
+  const bcAudit = await request('GET', '/audit-logs?category=broadcasts');
+  assert.equal(bcAudit.status, 200);
+  const bcActions = new Set(bcAudit.body.items.map((i: any) => i.action));
+  assert.ok(bcActions.has('broadcast.created'));
+  assert.ok(bcActions.has('broadcast.cancelled'));
+  assert.ok(bcActions.has('broadcast.deleted'));
+});
+
 test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {
   const login1 = await request('POST', '/auth/login', { username: 'admin', password: 'password123' }, '');
   assert.equal(login1.status, 200);

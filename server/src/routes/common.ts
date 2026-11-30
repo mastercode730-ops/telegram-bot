@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { BotManager } from '../botManager.js';
+import type { Broadcaster } from '../broadcaster.js';
 import type { Config } from '../config.js';
 import type { Db } from '../db.js';
 import type { BotInfo } from '../telegram.js';
@@ -8,6 +9,7 @@ export interface Deps {
   config: Config;
   db: Db;
   bots: BotManager;
+  broadcaster?: Broadcaster;
   /** Optional token verifier override for tests (defaults to live Telegram getMe). */
   verifyBotToken?: (token: string) => Promise<BotInfo>;
 }

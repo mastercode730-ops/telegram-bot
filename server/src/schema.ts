@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS admins (
   max_groups integer NOT NULL DEFAULT 1,
   can_view_member_details boolean NOT NULL DEFAULT false,
   can_schedule_messages boolean NOT NULL DEFAULT true,
+  can_broadcast_groups boolean NOT NULL DEFAULT false,
   deleted_at timestamptz,
   deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now()
@@ -47,6 +48,11 @@ ALTER TABLE admins ADD COLUMN IF NOT EXISTS can_schedule_messages boolean;
 UPDATE admins SET can_schedule_messages = true WHERE can_schedule_messages IS NULL;
 ALTER TABLE admins ALTER COLUMN can_schedule_messages SET DEFAULT true;
 ALTER TABLE admins ALTER COLUMN can_schedule_messages SET NOT NULL;
+
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS can_broadcast_groups boolean;
+UPDATE admins SET can_broadcast_groups = (role = 'super_admin') WHERE can_broadcast_groups IS NULL;
+ALTER TABLE admins ALTER COLUMN can_broadcast_groups SET DEFAULT false;
+ALTER TABLE admins ALTER COLUMN can_broadcast_groups SET NOT NULL;
 
 ALTER TABLE admins ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 ALTER TABLE admins ADD COLUMN IF NOT EXISTS deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
@@ -393,4 +399,41 @@ CREATE TABLE IF NOT EXISTS verification_challenges (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS verify_challenges_lookup_idx ON verification_challenges (bot_id, telegram_id, status, id DESC);
+
+CREATE TABLE IF NOT EXISTS broadcasts (
+  id serial PRIMARY KEY,
+  title text NOT NULL DEFAULT '',
+  template_id integer REFERENCES templates(id) ON DELETE SET NULL,
+  body text NOT NULL DEFAULT '',
+  image_id integer REFERENCES images(id) ON DELETE SET NULL,
+  buttons jsonb NOT NULL DEFAULT '[]'::jsonb,
+  disable_notification boolean NOT NULL DEFAULT false,
+  pin_message boolean NOT NULL DEFAULT false,
+  scheduled_at timestamptz,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'completed', 'cancelled', 'failed')),
+  total_groups integer NOT NULL DEFAULT 0,
+  sent_count integer NOT NULL DEFAULT 0,
+  failed_count integer NOT NULL DEFAULT 0,
+  created_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
+  started_at timestamptz,
+  completed_at timestamptz,
+  deleted_at timestamptz,
+  deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS broadcast_deliveries (
+  id serial PRIMARY KEY,
+  broadcast_id integer NOT NULL REFERENCES broadcasts(id) ON DELETE CASCADE,
+  chat_id bigint NOT NULL REFERENCES groups(chat_id) ON UPDATE CASCADE ON DELETE CASCADE,
+  bot_id integer REFERENCES bots(id) ON DELETE SET NULL,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed', 'cancelled')),
+  tg_message_id bigint,
+  detail text,
+  sent_at timestamptz,
+  UNIQUE (broadcast_id, chat_id)
+);
+CREATE INDEX IF NOT EXISTS broadcasts_due_idx ON broadcasts (status, scheduled_at) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS broadcast_deliveries_bc_idx ON broadcast_deliveries (broadcast_id, id);
 `;

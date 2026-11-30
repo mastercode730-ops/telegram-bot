@@ -10,6 +10,7 @@ export const AUDIT_CATEGORIES = [
   'members',
   'chats',
   'schedules',
+  'broadcasts',
   'users',
 ] as const;
 

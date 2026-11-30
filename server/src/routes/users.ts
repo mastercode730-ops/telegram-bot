@@ -13,6 +13,7 @@ interface AdminUserRow {
   max_groups: number;
   can_view_member_details: boolean;
   can_schedule_messages: boolean;
+  can_broadcast_groups: boolean;
   created_at: Date;
   group_ids: number[];
   template_ids: number[];
@@ -35,7 +36,7 @@ const maxGroupsSchema = z.coerce.number().int().min(0, 'Group limit cannot be ne
 const idListSchema = z.array(z.coerce.number().int()).max(1000);
 
 const SELECT_USERS = `
-  SELECT a.id, a.username, a.role, a.max_groups, a.can_view_member_details, a.can_schedule_messages, a.created_at,
+  SELECT a.id, a.username, a.role, a.max_groups, a.can_view_member_details, a.can_schedule_messages, a.can_broadcast_groups, a.created_at,
     COALESCE((
       SELECT json_agg(ag.chat_id ORDER BY ag.assigned_at ASC)
       FROM admin_groups ag JOIN groups g ON g.chat_id = ag.chat_id
@@ -70,6 +71,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         maxGroups: maxGroupsSchema.default(1),
         canViewMemberDetails: z.boolean().default(false),
         canScheduleMessages: z.boolean().default(true),
+        canBroadcastGroups: z.boolean().default(false),
         groupIds: idListSchema.default([]),
         templateIds: idListSchema.default([]),
       })
@@ -101,8 +103,8 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         }
 
         const [created] = await q.query<{ id: number }>(
-          `INSERT INTO admins (username, password_hash, role, max_groups, can_view_member_details, can_schedule_messages)
-           VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+          `INSERT INTO admins (username, password_hash, role, max_groups, can_view_member_details, can_schedule_messages, can_broadcast_groups)
+           VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
           [
             body.username,
             passwordHash,
@@ -110,6 +112,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
             body.maxGroups,
             body.role === 'super_admin' ? true : body.canViewMemberDetails,
             body.role === 'super_admin' ? true : body.canScheduleMessages,
+            body.role === 'super_admin' ? true : body.canBroadcastGroups,
           ],
         );
 
@@ -140,6 +143,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
           maxGroups: body.maxGroups,
           canViewMemberDetails: body.role === 'super_admin' ? true : body.canViewMemberDetails,
           canScheduleMessages: body.role === 'super_admin' ? true : body.canScheduleMessages,
+          canBroadcastGroups: body.role === 'super_admin' ? true : body.canBroadcastGroups,
           groupIds,
           templateIds,
         },
@@ -160,6 +164,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         maxGroups: maxGroupsSchema.optional(),
         canViewMemberDetails: z.boolean().optional(),
         canScheduleMessages: z.boolean().optional(),
+        canBroadcastGroups: z.boolean().optional(),
         groupIds: idListSchema.optional(),
         templateIds: idListSchema.optional(),
       })
@@ -170,6 +175,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
           v.maxGroups !== undefined ||
           v.canViewMemberDetails !== undefined ||
           v.canScheduleMessages !== undefined ||
+          v.canBroadcastGroups !== undefined ||
           v.groupIds !== undefined ||
           v.templateIds !== undefined,
         { message: 'Provide at least one field to update' },
@@ -244,7 +250,8 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
            password_hash = COALESCE($3, password_hash),
            max_groups = COALESCE($4, max_groups),
            can_view_member_details = COALESCE($5, can_view_member_details),
-           can_schedule_messages = COALESCE($6, can_schedule_messages)
+           can_schedule_messages = COALESCE($6, can_schedule_messages),
+           can_broadcast_groups = COALESCE($7, can_broadcast_groups)
          WHERE id = $1`,
         [
           id,
@@ -253,6 +260,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
           body.maxGroups ?? null,
           body.canViewMemberDetails ?? null,
           body.canScheduleMessages ?? null,
+          body.canBroadcastGroups ?? null,
         ],
       );
 
@@ -289,6 +297,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
     if (body.maxGroups !== undefined) changes.push(`maxGroups=${body.maxGroups}`);
     if (body.canViewMemberDetails !== undefined) changes.push(`details=${body.canViewMemberDetails ? 'on' : 'off'}`);
     if (body.canScheduleMessages !== undefined) changes.push(`scheduling=${body.canScheduleMessages ? 'on' : 'off'}`);
+    if (body.canBroadcastGroups !== undefined) changes.push(`broadcasts=${body.canBroadcastGroups ? 'on' : 'off'}`);
     if (groupIds !== undefined) changes.push(`${groupIds.length} group(s)`);
     if (templateIds !== undefined) changes.push(`${templateIds.length} template(s)`);
     await recordAudit(db, req, {
@@ -304,6 +313,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         maxGroups: body.maxGroups,
         canViewMemberDetails: body.canViewMemberDetails,
         canScheduleMessages: body.canScheduleMessages,
+        canBroadcastGroups: body.canBroadcastGroups,
         groupIds,
         templateIds,
       },
