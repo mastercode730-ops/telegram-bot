@@ -172,41 +172,104 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
 
     const actorUsername = actor.username?.trim().replace(/^@/, '') || null;
 
-    // If a Super Admin linked to this Telegram account added the bot, leave it owned by Super Admin.
-    const matchedSuper = await db.one(
-      `SELECT id FROM admins
-       WHERE role = 'super_admin' AND deleted_at IS NULL
-         AND (telegram_id = $1 OR ($2::text IS NOT NULL AND lower(telegram_username) = lower($2)))
-       LIMIT 1`,
-      [actor.id, actorUsername],
-    );
-    if (matchedSuper) return;
-
-    // Priority 1: Match Admin by linked Telegram ID or @username.
-    let target = await db.one<{ id: number; username: string; max_groups: number }>(
-      `SELECT id, username, max_groups FROM admins
-       WHERE role = 'admin' AND deleted_at IS NULL
-         AND (telegram_id = $1 OR ($2::text IS NOT NULL AND lower(telegram_username) = lower($2)))
-       ORDER BY id ASC LIMIT 1`,
-      [actor.id, actorUsername],
+    const botRow = await db.one<{ owner_admin_id: number | null; username: string | null }>(
+      'SELECT owner_admin_id, username FROM bots WHERE id = $1 AND deleted_at IS NULL',
+      [botId],
     );
 
-    // Priority 2: Match dedicated Admin owner assigned to this bot.
-    if (!target) {
+    let target: { id: number; username: string; max_groups: number } | undefined;
+
+    if (botRow?.owner_admin_id != null) {
+      // Dedicated bot assigned to a specific Admin: ONLY that Admin's linked Telegram @username (or ID)
+      // can auto-connect groups for this bot to their portal.
+      const owner = await db.one<{
+        id: number;
+        username: string;
+        max_groups: number;
+        telegram_id: number | null;
+        telegram_username: string | null;
+      }>(
+        `SELECT id, username, max_groups, telegram_id, telegram_username
+         FROM admins
+         WHERE id = $1 AND role = 'admin' AND deleted_at IS NULL`,
+        [botRow.owner_admin_id],
+      );
+      if (!owner) return;
+
+      const hasExpectedIdentity = Boolean(owner.telegram_username || owner.telegram_id != null);
+      const matchesId = owner.telegram_id != null && owner.telegram_id === actor.id;
+      const matchesUsername =
+        owner.telegram_username != null &&
+        actorUsername != null &&
+        owner.telegram_username.toLowerCase() === actorUsername.toLowerCase();
+
+      if (!hasExpectedIdentity || !(matchesId || matchesUsername)) {
+        const actorLabel = actorUsername ? `@${actorUsername}` : `Telegram ID ${actor.id}`;
+        const botLabel = botRow.username ? `@${botRow.username}` : `Bot #${botId}`;
+        const reason = !hasExpectedIdentity
+          ? `owner Admin "${owner.username}" has no Telegram @username set`
+          : `added by ${actorLabel}, expected ${owner.telegram_username ? `@${owner.telegram_username}` : `ID ${owner.telegram_id}`}`;
+        await db.query(
+          `INSERT INTO audit_logs (actor_id, actor_username, actor_role, action, category, target_type, target_id, target_label, summary, meta)
+           VALUES ($1, $2, 'admin', 'group.unauthorized_adder', 'groups', 'group', $3, $4, $5, $6::text::jsonb)`,
+          [
+            owner.id,
+            owner.username,
+            String(chatId),
+            groupTitle,
+            `Held Telegram group "${groupTitle}" on ${botLabel} for Super Admin (${reason})`,
+            JSON.stringify({
+              botId,
+              botUsername: botRow.username,
+              chatId,
+              addedByTelegramId: actor.id,
+              addedByUsername: actorUsername,
+              expectedTelegramUsername: owner.telegram_username,
+              expectedTelegramId: owner.telegram_id,
+            }),
+          ],
+        );
+        return;
+      }
+
+      target = { id: owner.id, username: owner.username, max_groups: owner.max_groups };
+    } else {
+      // Shared (unassigned) bot:
+      // If a Super Admin linked to this Telegram account added the bot, leave it owned by Super Admin.
+      const matchedSuper = await db.one(
+        `SELECT id FROM admins
+         WHERE role = 'super_admin' AND deleted_at IS NULL
+           AND (telegram_id = $1 OR ($2::text IS NOT NULL AND lower(telegram_username) = lower($2)))
+         LIMIT 1`,
+        [actor.id, actorUsername],
+      );
+      if (matchedSuper) return;
+
+      // Priority 1: Match Admin by linked Telegram ID or @username.
       target = await db.one<{ id: number; username: string; max_groups: number }>(
-        `SELECT a.id, a.username, a.max_groups
-         FROM bots b JOIN admins a ON a.id = b.owner_admin_id
-         WHERE b.id = $1 AND a.role = 'admin' AND a.deleted_at IS NULL`,
-        [botId],
+        `SELECT id, username, max_groups FROM admins
+         WHERE role = 'admin' AND deleted_at IS NULL
+           AND (telegram_id = $1 OR ($2::text IS NOT NULL AND lower(telegram_username) = lower($2)))
+         ORDER BY id ASC LIMIT 1`,
+        [actor.id, actorUsername],
       );
-    }
 
-    // Priority 3: If there is exactly one active Admin in the portal, attribute cleanly to that Admin.
-    if (!target) {
-      const admins = await db.query<{ id: number; username: string; max_groups: number }>(
-        `SELECT id, username, max_groups FROM admins WHERE role = 'admin' AND deleted_at IS NULL ORDER BY id ASC LIMIT 2`,
-      );
-      if (admins.length === 1) target = admins[0];
+      // Priority 2 (legacy single-admin fallback): Only when there is a single active Admin AND they haven't set a Telegram @username/ID.
+      if (!target) {
+        const admins = await db.query<{
+          id: number;
+          username: string;
+          max_groups: number;
+          telegram_id: number | null;
+          telegram_username: string | null;
+        }>(
+          `SELECT id, username, max_groups, telegram_id, telegram_username
+           FROM admins WHERE role = 'admin' AND deleted_at IS NULL ORDER BY id ASC LIMIT 2`,
+        );
+        if (admins.length === 1 && !admins[0].telegram_username && admins[0].telegram_id == null) {
+          target = admins[0];
+        }
+      }
     }
 
     if (!target) return;

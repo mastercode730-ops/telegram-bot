@@ -50,6 +50,7 @@ export interface AdminAccount {
   telegram_username?: string | null;
   group_ids: number[];
   template_ids: number[];
+  bots?: { id: number; name: string; username: string | null }[];
   created_at: string;
 }
 
@@ -63,6 +64,7 @@ export interface BotAccount {
   is_active: boolean;
   owner_admin_id?: number | null;
   owner_username?: string | null;
+  owner_telegram_username?: string | null;
   token_hint?: string;
   connected: boolean;
   error?: string | null;

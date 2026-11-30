@@ -20,6 +20,7 @@ interface AdminUserRow {
   created_at: Date;
   group_ids: number[];
   template_ids: number[];
+  bots: { id: number; name: string; username: string | null }[];
 }
 
 const usernameSchema = z
@@ -49,7 +50,12 @@ const SELECT_USERS = `
       SELECT json_agg(at.template_id ORDER BY at.assigned_at ASC)
       FROM admin_templates at JOIN templates t ON t.id = at.template_id
       WHERE at.admin_id = a.id AND t.deleted_at IS NULL
-    ), '[]') AS template_ids
+    ), '[]') AS template_ids,
+    COALESCE((
+      SELECT json_agg(json_build_object('id', b.id, 'name', b.name, 'username', b.username) ORDER BY b.id ASC)
+      FROM bots b
+      WHERE b.owner_admin_id = a.id AND b.deleted_at IS NULL
+    ), '[]') AS bots
   FROM admins a
   WHERE a.deleted_at IS NULL
 `;
@@ -215,8 +221,8 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
     const templateIds = body.templateIds !== undefined ? uniq(body.templateIds) : undefined;
 
     await db.tx(async (q) => {
-      const [target] = await q.query<{ id: number; role: Role; max_groups: number }>(
-        'SELECT id, role, max_groups FROM admins WHERE id = $1 AND deleted_at IS NULL',
+      const [target] = await q.query<{ id: number; role: Role; max_groups: number; telegram_username: string | null }>(
+        'SELECT id, role, max_groups, telegram_username FROM admins WHERE id = $1 AND deleted_at IS NULL',
         [id],
       );
       if (!target) throw new ApiError(404, 'User not found');
@@ -272,6 +278,10 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         }
       }
 
+      const telegramUsernameChanged =
+        body.telegramUsername !== undefined &&
+        (body.telegramUsername ?? '').toLowerCase() !== (target.telegram_username ?? '').toLowerCase();
+      const updateTelegramId = body.telegramId !== undefined || telegramUsernameChanged;
       await q.query(
         `UPDATE admins SET
            role = COALESCE($2, role),
@@ -293,7 +303,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
           body.canScheduleMessages ?? null,
           body.canBroadcastGroups ?? null,
           body.canManageGroupTemplates ?? null,
-          body.telegramId !== undefined,
+          updateTelegramId,
           body.telegramId ?? null,
           body.telegramUsername !== undefined,
           body.telegramUsername ?? null,
@@ -336,6 +346,9 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
     if (body.canBroadcastGroups !== undefined) changes.push(`broadcasts=${body.canBroadcastGroups ? 'on' : 'off'}`);
     if (body.canManageGroupTemplates !== undefined) {
       changes.push(`groupTemplates=${body.canManageGroupTemplates ? 'on' : 'off'}`);
+    }
+    if (body.telegramUsername !== undefined) {
+      changes.push(body.telegramUsername ? `telegram=@${body.telegramUsername}` : 'telegram cleared');
     }
     if (groupIds !== undefined) changes.push(`${groupIds.length} group(s)`);
     if (templateIds !== undefined) changes.push(`${templateIds.length} template(s)`);

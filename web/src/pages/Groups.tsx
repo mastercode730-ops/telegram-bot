@@ -283,6 +283,11 @@ export default function Groups() {
     queryFn: () => api<Group[]>(`/groups${query({ botId: botFilter || undefined })}`),
     refetchInterval: 8000,
   });
+  const allGroups = useQuery({
+    queryKey: ['groups', ''],
+    queryFn: () => api<Group[]>('/groups'),
+    enabled: !isSuperAdmin && Boolean(botFilter),
+  });
   const templates = useQuery({ queryKey: ['templates'], queryFn: () => api<Template[]>('/templates'), enabled: canAssignTemplate });
   const [adding, setAdding] = useState(false);
   const [chat, setChat] = useState('');
@@ -294,7 +299,7 @@ export default function Groups() {
     if (preferred) setAddBotId(String(preferred.id));
   }, [adding, addBotId, botList]);
 
-  const usedGroups = groups.data?.length ?? 0;
+  const usedGroups = (botFilter && !isSuperAdmin ? allGroups.data?.length : groups.data?.length) ?? 0;
   const atLimit = !isSuperAdmin && usedGroups >= user.maxGroups;
   const add = useMutation({
     mutationFn: () =>
@@ -367,9 +372,33 @@ export default function Groups() {
         <details className="card mb-6 p-4 text-sm">
           <summary className="cursor-pointer font-medium">How to connect a group</summary>
           <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-muted">
-            <li>In Telegram, add {bot ? <b className="text-ink">@{bot}</b> : 'your bot'} (or any connected bot) to the group and make it an admin.</li>
+            <li>
+              In Telegram, add{' '}
+              {botList.length > 0 ? (
+                <b className="text-ink">
+                  {botList
+                    .map((b) => (b.username ? `@${b.username}` : b.name))
+                    .join(' or ')}
+                </b>
+              ) : bot ? (
+                <b className="text-ink">@{bot}</b>
+              ) : (
+                'your assigned bot'
+              )}{' '}
+              to the group and make it an admin.
+            </li>
             <li>Give it the <b className="text-ink">Invite users via link</b> permission.</li>
-            <li>Click <b className="text-ink">Add group</b> and enter the group&apos;s chat ID or @username.</li>
+            <li>
+              {isSuperAdmin ? (
+                <>
+                  Click <b className="text-ink">Add group</b> and enter the group&apos;s chat ID or @username, or approve auto-detected groups below.
+                </>
+              ) : (
+                <>
+                  Groups added from your linked Telegram <b className="text-ink">@username</b> appear here automatically up to your total limit ({user.maxGroups}). Once the limit is reached, extra groups wait for Super Admin approval.
+                </>
+              )}
+            </li>
             <li>Turn on <b className="text-ink">Approve new members</b> in the group settings, or share a join link created here.</li>
             <li>Pick a welcome template and turn on the options you want.</li>
           </ol>

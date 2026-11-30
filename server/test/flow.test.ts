@@ -1327,6 +1327,190 @@ test('telegram auto-claim: when Admin adds bot in Telegram, group auto-appears i
   );
 });
 
+test('multi-admin multi-bot: assigned bots require owner Telegram @username to auto-connect groups and enforce total max_groups across all bots', async () => {
+  // Create Client A (@alice_tg, maxGroups=2) and Client B (@bob_tg, maxGroups=3).
+  const createA = await request('POST', '/users', {
+    username: 'clientA',
+    password: 'password123',
+    role: 'admin',
+    maxGroups: 2,
+    telegramUsername: '@alice_tg',
+  });
+  assert.equal(createA.status, 200, JSON.stringify(createA.body));
+  const clientAId: number = createA.body.id;
+
+  const createB = await request('POST', '/users', {
+    username: 'clientB',
+    password: 'password123',
+    role: 'admin',
+    maxGroups: 3,
+    telegramUsername: 'bob_tg',
+  });
+  assert.equal(createB.status, 200, JSON.stringify(createB.body));
+  const clientBId: number = createB.body.id;
+
+  const loginA = await app.inject({
+    method: 'POST',
+    url: '/api/auth/login',
+    remoteAddress: '10.0.0.36',
+    headers: { 'x-requested-with': 'admin' },
+    payload: { username: 'clientA', password: 'password123' },
+  });
+  assert.equal(loginA.statusCode, 200);
+  const cookieA = String(loginA.headers['set-cookie']).split(';')[0];
+  const loginB = await app.inject({
+    method: 'POST',
+    url: '/api/auth/login',
+    remoteAddress: '10.0.0.37',
+    headers: { 'x-requested-with': 'admin' },
+    payload: { username: 'clientB', password: 'password123' },
+  });
+  assert.equal(loginB.statusCode, 200);
+  const cookieB = String(loginB.headers['set-cookie']).split(';')[0];
+
+  // Helper to create & register a dedicated fake bot assigned to an Admin.
+  async function createAssignedBot(name: string, tgId: number, ownerAdminId: number) {
+    const token = `${tgId}:TOKEN_${tgId}`;
+    const res = await request('POST', '/bots', { name, token, mode: 'polling', isActive: true, ownerAdminId });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.owner_admin_id, ownerAdminId);
+    const fakeApi = createApi(token);
+    fakeApi.config.use(async (_prev, method, payload) => {
+      const results: Record<string, unknown> = {
+        sendMessage: { message_id: ++sentId },
+        getChat: { id: typeof payload?.chat_id === 'number' ? payload.chat_id : -100599, type: 'supergroup', title: `Chat ${payload?.chat_id}` },
+        getChatMember: { status: 'administrator', can_invite_users: true },
+      };
+      return { ok: true, result: results[method] ?? true } as any;
+    });
+    const ctx: BotContext = {
+      botId: res.body.id,
+      api: fakeApi,
+      info: { id: tgId, username: `bot_${tgId}`, name },
+      error: null,
+    };
+    const reg = bots.registerFake(res.body.id, ctx, { mode: 'polling' });
+    return { id: res.body.id as number, handle: reg.handle };
+  }
+
+  const botA1 = await createAssignedBot('Alice Bot 1', 301001, clientAId);
+  const botA2 = await createAssignedBot('Alice Bot 2', 301002, clientAId);
+  const botB1 = await createAssignedBot('Bob Bot 1', 302001, clientBId);
+
+  // Super Admin's /users shows each Admin's assigned bots.
+  const usersRes = await request('GET', '/users');
+  const rowA = usersRes.body.find((u: any) => u.id === clientAId);
+  const rowB = usersRes.body.find((u: any) => u.id === clientBId);
+  assert.deepEqual(rowA.bots.map((b: any) => b.id), [botA1.id, botA2.id]);
+  assert.deepEqual(rowB.bots.map((b: any) => b.id), [botB1.id]);
+
+  // Bot list is strictly scoped: Client A only sees Bot A1 & A2; Client B only sees Bot B1.
+  const botsA = (await request('GET', '/bots', undefined, cookieA)).body;
+  const botsB = (await request('GET', '/bots', undefined, cookieB)).body;
+  assert.deepEqual(botsA.map((b: any) => b.id), [botA1.id, botA2.id]);
+  assert.deepEqual(botsB.map((b: any) => b.id), [botB1.id]);
+
+  // Client A cannot manually add a group using Client B's bot (403).
+  const stealBot = await request('POST', '/groups', { chat: '-100599', botId: botB1.id }, cookieA);
+  assert.equal(stealBot.status, 403);
+
+  // 1. Unauthorized Telegram user (@stranger) adds Alice's Bot A1 -> HELD (NOT on Alice's portal).
+  await botA1.handle({
+    update_id: ++updateId,
+    my_chat_member: {
+      chat: { id: -100501, type: 'supergroup', title: 'Stranger Group' },
+      from: { id: 88001, is_bot: false, first_name: 'Stranger', username: 'stranger' },
+      date: now(),
+      old_chat_member: { status: 'left' },
+      new_chat_member: { status: 'administrator', can_invite_users: true },
+    },
+  } as unknown as Update);
+  assert.equal((await request('GET', '/groups', undefined, cookieA)).body.length, 0);
+  const heldStranger = (await request('GET', '/groups')).body.find((g: any) => g.chat_id === -100501);
+  assert.ok(heldStranger);
+  assert.equal(heldStranger.is_approved, false);
+
+  // 2. Client B (@bob_tg) adds Client A's Bot A1 -> HELD (neither Alice nor Bob gets it!).
+  await botA1.handle({
+    update_id: ++updateId,
+    my_chat_member: {
+      chat: { id: -100502, type: 'supergroup', title: 'Wrong Admin Group' },
+      from: { id: 88002, is_bot: false, first_name: 'Bob', username: 'bob_tg' },
+      date: now(),
+      old_chat_member: { status: 'left' },
+      new_chat_member: { status: 'administrator', can_invite_users: true },
+    },
+  } as unknown as Update);
+  assert.equal((await request('GET', '/groups', undefined, cookieA)).body.length, 0);
+  assert.equal((await request('GET', '/groups', undefined, cookieB)).body.length, 0);
+
+  // 3. Client A (@ALICE_TG, case-insensitive) adds Bot A1 to Group 1 -> AUTO-CONNECTED (1 / 2)!
+  await botA1.handle({
+    update_id: ++updateId,
+    my_chat_member: {
+      chat: { id: -100503, type: 'supergroup', title: 'Alice Group 1' },
+      from: { id: 88003, is_bot: false, first_name: 'Alice', username: 'ALICE_TG' },
+      date: now(),
+      old_chat_member: { status: 'left' },
+      new_chat_member: { status: 'administrator', can_invite_users: true },
+    },
+  } as unknown as Update);
+
+  // 4. Client A (@alice_tg) adds their SECOND bot (Bot A2) to Group 2 -> AUTO-CONNECTED (2 / 2 total limit)!
+  await botA2.handle({
+    update_id: ++updateId,
+    my_chat_member: {
+      chat: { id: -100504, type: 'channel', title: 'Alice Group 2' },
+      from: { id: 88003, is_bot: false, first_name: 'Alice', username: 'alice_tg' },
+      date: now(),
+      old_chat_member: { status: 'left' },
+      new_chat_member: { status: 'administrator', can_invite_users: true },
+    },
+  } as unknown as Update);
+
+  const aliceGroups = (await request('GET', '/groups', undefined, cookieA)).body;
+  assert.deepEqual(
+    aliceGroups.map((g: any) => g.chat_id).sort((a: number, b: number) => a - b),
+    [-100504, -100503],
+  );
+  assert.equal(aliceGroups.every((g: any) => g.is_approved === true), true);
+
+  // 5. Client A (@alice_tg) adds Bot A2 to Group 3 -> TOTAL LIMIT (2 / 2) REACHED -> HELD for Super Admin!
+  await botA2.handle({
+    update_id: ++updateId,
+    my_chat_member: {
+      chat: { id: -100505, type: 'supergroup', title: 'Alice Group 3 Over Limit' },
+      from: { id: 88003, is_bot: false, first_name: 'Alice', username: 'alice_tg' },
+      date: now(),
+      old_chat_member: { status: 'left' },
+      new_chat_member: { status: 'administrator', can_invite_users: true },
+    },
+  } as unknown as Update);
+  assert.equal((await request('GET', '/groups', undefined, cookieA)).body.length, 2);
+  const heldLimit = (await request('GET', '/groups')).body.find((g: any) => g.chat_id === -100505);
+  assert.ok(heldLimit);
+  assert.equal(heldLimit.is_approved, false);
+
+  // 6. Client B (@bob_tg) adds their assigned Bot B1 to Group B1 -> AUTO-CONNECTED for Bob only!
+  await botB1.handle({
+    update_id: ++updateId,
+    my_chat_member: {
+      chat: { id: -100506, type: 'supergroup', title: 'Bob Group 1' },
+      from: { id: 88002, is_bot: false, first_name: 'Bob', username: 'bob_tg' },
+      date: now(),
+      old_chat_member: { status: 'left' },
+      new_chat_member: { status: 'administrator', can_invite_users: true },
+    },
+  } as unknown as Update);
+  const bobGroups = (await request('GET', '/groups', undefined, cookieB)).body;
+  assert.deepEqual(bobGroups.map((g: any) => g.chat_id), [-100506]);
+  assert.equal((await request('GET', '/groups', undefined, cookieA)).body.length, 2);
+
+  // Audit logs record unauthorized_adder too.
+  const auditRes = await request('GET', '/audit-logs?category=groups&pageSize=50');
+  assert.ok(auditRes.body.items.some((i: any) => i.action === 'group.unauthorized_adder'));
+});
+
 test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {
   const login1 = await request('POST', '/auth/login', { username: 'admin', password: 'password123' }, '');
   assert.equal(login1.status, 200);

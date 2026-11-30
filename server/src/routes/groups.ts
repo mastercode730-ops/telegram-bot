@@ -120,9 +120,37 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
     if (!/^(-\d+|@\w+)$/.test(chat)) {
       throw new ApiError(400, 'Enter a chat ID such as -1001234567890, or a public @username');
     }
+    let targetBotId: number | null = botId ?? null;
     if (!isSuperAdmin(admin)) {
       if (admin.max_groups <= 0) {
         throw new ApiError(403, 'Adding groups is disabled for your account (max groups limit is 0). Contact a Super Admin.');
+      }
+      if (targetBotId != null) {
+        const chosenBot = await db.one<{ id: number; owner_admin_id: number | null }>(
+          'SELECT id, owner_admin_id FROM bots WHERE id = $1 AND deleted_at IS NULL',
+          [targetBotId],
+        );
+        if (!chosenBot) throw new ApiError(404, 'Selected bot was not found');
+        if (chosenBot.owner_admin_id != null && chosenBot.owner_admin_id !== admin.id) {
+          throw new ApiError(403, 'This bot is assigned to another Admin account');
+        }
+      } else {
+        const ownedBot = await db.one<{ id: number }>(
+          'SELECT id FROM bots WHERE owner_admin_id = $1 AND is_active = true AND deleted_at IS NULL ORDER BY id ASC LIMIT 1',
+          [admin.id],
+        );
+        if (ownedBot) {
+          targetBotId = ownedBot.id;
+        } else {
+          const sharedBot = await db.one<{ id: number }>(
+            'SELECT id FROM bots WHERE owner_admin_id IS NULL AND is_active = true AND deleted_at IS NULL ORDER BY id ASC LIMIT 1',
+          );
+          if (sharedBot) {
+            targetBotId = sharedBot.id;
+          } else {
+            throw new ApiError(403, 'No active bot is assigned to your account. Contact a Super Admin.');
+          }
+        }
       }
       const countRow = await db.one<{ n: number }>(
         `SELECT count(*)::int AS n FROM admin_groups ag JOIN groups g ON g.chat_id = ag.chat_id
@@ -137,7 +165,7 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
         );
       }
     }
-    const group = await sync(admin, chat.startsWith('@') ? chat : Number(chat), botId ?? null, true);
+    const group = await sync(admin, chat.startsWith('@') ? chat : Number(chat), targetBotId, true);
     await recordAudit(db, req, {
       action: 'group.added',
       category: 'groups',

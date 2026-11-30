@@ -9,17 +9,16 @@ import { dateTime } from '../lib/format';
 import type { AdminAccount, Group, Role, Template } from '../lib/types';
 
 const ADMIN_ALLOWED = [
-  'View & reply to Inbox chats for their Super-Admin-assigned groups',
-  'Add new templates and edit templates assigned to or created by them',
-  'View & approve pending requests for their assigned groups',
-  'Schedule group messages (only when enabled by Super Admin)',
+  'Auto-connect Telegram groups by adding their assigned bots from their Telegram @username (up to their total group limit)',
+  'View & reply to Inbox chats and approve pending requests for their groups',
+  'Create/edit templates, assign templates to groups, schedule DMs, and broadcast (as enabled by Super Admin)',
 ];
 
 const ADMIN_RESTRICTED = [
-  'Cannot add, modify, or remove groups — all bot & group control is Super Admin only',
+  'Cannot exceed their total Max groups limit — extra groups wait for Super Admin approval',
+  'Cannot claim groups added by other Telegram users or access other Admins’ bots, groups, chats, or logs',
   'Cannot view user personal details (ID, @username, bio, phone, CSV) unless enabled',
-  'Cannot see other admins’ groups, templates, chats, logs, or schedules',
-  'Cannot decline requests, delete records, access settings, or manage users',
+  'Cannot manage bots, decline requests, delete records, access settings, or manage users',
 ];
 
 function AssignmentPickers({
@@ -91,8 +90,8 @@ function AssignmentPickers({
       </div>
 
       <Field
-        label="Admin's Telegram @username (optional)"
-        hint="When this Admin adds the bot to a Telegram group, it auto-connects to their portal up to their Max groups limit."
+        label="Admin's Telegram @username"
+        hint="Only this Telegram @username can add this Admin's assigned bots to Telegram groups and have them auto-appear on their portal (within their total Max groups limit)."
       >
         <input
           className="field"
@@ -640,6 +639,9 @@ export default function Users() {
               const assignedGroupNames = (account.group_ids ?? [])
                 .map((gid) => groupMap.get(gid) ?? String(gid))
                 .join(', ');
+              const assignedBotNames = (account.bots ?? [])
+                .map((b) => (b.username ? `@${b.username}` : b.name))
+                .join(', ');
               return (
                 <li key={account.id} className="flex flex-wrap items-center gap-3 px-4 py-3.5">
                   <Avatar name={account.username} id={account.id} />
@@ -650,6 +652,12 @@ export default function Users() {
                       {isSelf && <Badge tone="green">You</Badge>}
                       {account.role === 'admin' && (
                         <>
+                          <Badge tone={(account.bots?.length ?? 0) > 0 ? 'blue' : 'gray'}>
+                            Bots: {account.bots?.length ?? 0}
+                          </Badge>
+                          {(account.bots?.length ?? 0) > 0 && !account.telegram_username && (
+                            <Badge tone="amber">Set Telegram @username</Badge>
+                          )}
                           <Badge tone={(account.group_ids?.length ?? 0) >= account.max_groups ? 'amber' : 'gray'}>
                             Groups: {account.group_ids?.length ?? 0} / {account.max_groups}
                           </Badge>
@@ -674,6 +682,7 @@ export default function Users() {
                         <>
                           {' · '}
                           {account.telegram_username && `Telegram @${account.telegram_username} · `}
+                          {assignedBotNames && `Bots: ${assignedBotNames} · `}
                           {assignedGroupNames ? `Assigned: ${assignedGroupNames}` : 'No groups assigned yet'}
                           {(account.template_ids?.length ?? 0) > 0 &&
                             ` · ${account.template_ids.length} shared template${account.template_ids.length === 1 ? '' : 's'}`}

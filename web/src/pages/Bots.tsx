@@ -35,7 +35,15 @@ import {
 import { api } from '../lib/api';
 import type { AdminAccount, BotAccount } from '../lib/types';
 
-function AddBotModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+function AddBotModal({
+  open,
+  admins,
+  onClose,
+}: {
+  open: boolean;
+  admins: AdminAccount[];
+  onClose: () => void;
+}) {
   const toast = useToast();
   const client = useQueryClient();
   const [name, setName] = useState('');
@@ -43,12 +51,22 @@ function AddBotModal({ open, onClose }: { open: boolean; onClose: () => void }) 
   const [showToken, setShowToken] = useState(false);
   const [mode, setMode] = useState<'polling' | 'webhook'>('polling');
   const [isActive, setIsActive] = useState(true);
+  const [ownerAdminId, setOwnerAdminId] = useState('');
+
+  const clientAdmins = admins.filter((a) => a.role === 'admin');
+  const selectedOwner = clientAdmins.find((a) => String(a.id) === ownerAdminId);
 
   const create = useMutation({
     mutationFn: () =>
       api<BotAccount>('/bots', {
         method: 'POST',
-        body: { name: name.trim(), token: token.trim(), mode, isActive },
+        body: {
+          name: name.trim(),
+          token: token.trim(),
+          mode,
+          isActive,
+          ownerAdminId: ownerAdminId ? Number(ownerAdminId) : null,
+        },
       }),
     onSuccess: (b) => {
       toast.success(`Connected @${b.username ?? b.name}`);
@@ -57,7 +75,9 @@ function AddBotModal({ open, onClose }: { open: boolean; onClose: () => void }) 
       setShowToken(false);
       setMode('polling');
       setIsActive(true);
+      setOwnerAdminId('');
       client.invalidateQueries({ queryKey: ['bots'] });
+      client.invalidateQueries({ queryKey: ['users'] });
       client.invalidateQueries({ queryKey: ['status'] });
       onClose();
     },
@@ -104,6 +124,31 @@ function AddBotModal({ open, onClose }: { open: boolean; onClose: () => void }) 
             </button>
           </div>
         </Field>
+
+        <Field
+          label="Assign to Admin"
+          hint="Only this Admin's Telegram @username can add this bot to groups and have them auto-appear on their portal (within their total group limit)."
+        >
+          <select className="field" value={ownerAdminId} onChange={(e) => setOwnerAdminId(e.target.value)}>
+            <option value="">Unassigned / Shared</option>
+            {clientAdmins.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.username}
+                {a.telegram_username ? ` (@${a.telegram_username})` : ' (no Telegram @username)'} · limit: {a.max_groups}
+              </option>
+            ))}
+          </select>
+        </Field>
+
+        {selectedOwner && !selectedOwner.telegram_username && (
+          <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+            <b>{selectedOwner.username}</b> does not have a Telegram @username set yet. Add their @username in{' '}
+            <Link to="/users" className="underline">
+              Users &amp; Roles
+            </Link>{' '}
+            so groups they add in Telegram auto-connect to their portal.
+          </p>
+        )}
 
         <Field label="Update mode" hint="Polling works everywhere with zero extra setup. Webhook requires HTTPS PUBLIC_URL.">
           <select className="field" value={mode} onChange={(e) => setMode(e.target.value as 'polling' | 'webhook')}>
@@ -157,6 +202,7 @@ function EditBotModal({
     onSuccess: () => {
       toast.success('Bot settings updated');
       client.invalidateQueries({ queryKey: ['bots'] });
+      client.invalidateQueries({ queryKey: ['users'] });
       client.invalidateQueries({ queryKey: ['status'] });
       onClose();
     },
@@ -207,20 +253,35 @@ function EditBotModal({
         </Field>
 
         <Field
-          label="Dedicated Admin owner (optional)"
-          hint="If set, any Telegram group where this bot is added automatically connects to this Admin (up to their group limit)."
+          label="Assigned Admin"
+          hint="Only this Admin's Telegram @username can add this bot to Telegram groups and have them auto-appear on their portal (up to their total group limit)."
         >
           <select className="field" value={ownerAdminId} onChange={(e) => setOwnerAdminId(e.target.value)}>
-            <option value="">Shared / None</option>
+            <option value="">Unassigned / Shared</option>
             {admins
               .filter((a) => a.role === 'admin')
               .map((a) => (
                 <option key={a.id} value={a.id}>
-                  {a.username} (limit: {a.max_groups} groups)
+                  {a.username}
+                  {a.telegram_username ? ` (@${a.telegram_username})` : ' (no Telegram @username)'} · limit: {a.max_groups}
                 </option>
               ))}
           </select>
         </Field>
+
+        {(() => {
+          const picked = admins.find((a) => a.role === 'admin' && String(a.id) === ownerAdminId);
+          if (!picked || picked.telegram_username) return null;
+          return (
+            <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+              <b>{picked.username}</b> has no Telegram @username set yet. Set it in{' '}
+              <Link to="/users" className="underline">
+                Users &amp; Roles
+              </Link>{' '}
+              so groups they add on Telegram auto-connect to their portal.
+            </p>
+          );
+        })()}
 
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={onClose}>
@@ -242,6 +303,7 @@ function BotCard({ bot, index, onEdit }: { bot: BotAccount; index: number; onEdi
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const refreshAll = () => {
     client.invalidateQueries({ queryKey: ['bots'] });
+    client.invalidateQueries({ queryKey: ['users'] });
     client.invalidateQueries({ queryKey: ['status'] });
   };
 
@@ -350,7 +412,12 @@ function BotCard({ bot, index, onEdit }: { bot: BotAccount; index: number; onEdi
           <b>{bot.chat_count ?? 0}</b>
           <span className="text-muted">chat{(bot.chat_count ?? 0) === 1 ? '' : 's'}</span>
         </Link>
-        {bot.owner_username && <Badge tone="blue">Owner: {bot.owner_username}</Badge>}
+        {bot.owner_username && (
+          <Badge tone={bot.owner_telegram_username ? 'blue' : 'amber'}>
+            Owner: {bot.owner_username}
+            {bot.owner_telegram_username ? ` (@${bot.owner_telegram_username})` : ' (set @username)'}
+          </Badge>
+        )}
       </div>
 
       <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-line pt-4">
@@ -452,9 +519,9 @@ export default function Bots() {
         <summary className="cursor-pointer font-medium">How multi-bot control works</summary>
         <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-muted">
           <li>Open <b className="text-ink">@BotFather</b> in Telegram and run <code className="rounded bg-subtle px-1 py-0.5 text-xs">/newbot</code> to create a bot and copy its token.</li>
-          <li>Click <b className="text-ink">Add bot</b> above — the portal verifies the token with Telegram, encrypts it, and starts listening immediately with no server restart.</li>
-          <li>Only <b className="text-ink">Super Admins</b> can add, edit, rotate tokens, pause, restart, or remove bots.</li>
-          <li>When connecting groups in <b className="text-ink">Groups</b>, choose which bot owns each group. Admins only see bots linked to their assigned groups.</li>
+          <li>Click <b className="text-ink">Add bot</b> above, assign it to an <b className="text-ink">Admin</b>, and make sure that Admin&apos;s Telegram <b className="text-ink">@username</b> is saved in <b className="text-ink">Users &amp; Roles</b>.</li>
+          <li>Each Admin can own multiple bots. Whenever that Admin&apos;s Telegram <b className="text-ink">@username</b> adds any of their assigned bots to a Telegram group, it auto-connects to their portal up to their total group limit — anyone else adding the bot is held for Super Admin review.</li>
+          <li>Only <b className="text-ink">Super Admins</b> can add, assign, edit, rotate tokens, pause, restart, or remove bots.</li>
         </ol>
       </details>
 
@@ -485,7 +552,7 @@ export default function Bots() {
         ))}
       </div>
 
-      <AddBotModal open={adding} onClose={() => setAdding(false)} />
+      <AddBotModal open={adding} admins={users.data ?? []} onClose={() => setAdding(false)} />
       <EditBotModal key={editing?.id ?? 'none'} bot={editing} admins={users.data ?? []} onClose={() => setEditing(null)} />
     </>
   );

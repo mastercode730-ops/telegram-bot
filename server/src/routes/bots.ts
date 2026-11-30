@@ -25,6 +25,7 @@ interface BotDbRow {
   is_active: boolean;
   owner_admin_id: number | null;
   owner_username?: string | null;
+  owner_telegram_username?: string | null;
   group_count: number;
   chat_count: number;
   created_at: Date;
@@ -60,6 +61,7 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
       is_active: row.is_active,
       owner_admin_id: row.owner_admin_id ?? null,
       owner_username: row.owner_username ?? null,
+      owner_telegram_username: row.owner_telegram_username ?? null,
       token_hint: tokenHint,
       connected: row.is_active && state.connected,
       error: row.is_active ? state.error : null,
@@ -74,7 +76,7 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
     const admin = req.admin!;
     if (isSuperAdmin(admin)) {
       const rows = await db.query<BotDbRow>(
-        `SELECT b.*, a.username AS owner_username,
+        `SELECT b.*, a.username AS owner_username, a.telegram_username AS owner_telegram_username,
            (SELECT count(*) FROM groups g WHERE g.bot_id = b.id AND g.deleted_at IS NULL) AS group_count,
            (SELECT count(DISTINCT cm.telegram_id) FROM chat_messages cm
             JOIN members m ON m.telegram_id = cm.telegram_id AND m.deleted_at IS NULL
@@ -87,30 +89,41 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
       return rows.map(formatSuperRow);
     }
 
-    // Admins see minimal non-sensitive info for bots that own their assigned groups (and active bots if they can add groups).
+    // Admins only see bots assigned to them, bots linked to their approved groups,
+    // or shared (unassigned) active bots when they have no dedicated bots of their own.
     const rows = await db.query<{
       id: number;
       name: string;
       username: string | null;
       first_name: string | null;
       is_active: boolean;
+      owner_admin_id: number | null;
     }>(
       admin.max_groups > 0
-        ? `SELECT DISTINCT b.id, b.name, b.username, b.first_name, b.is_active
+        ? `SELECT DISTINCT b.id, b.name, b.username, b.first_name, b.is_active, b.owner_admin_id
            FROM bots b
            WHERE b.deleted_at IS NULL AND (
-             b.is_active = true
+             b.owner_admin_id = $1
+             OR EXISTS (
+               SELECT 1 FROM groups g JOIN admin_groups ag ON ag.chat_id = g.chat_id AND ag.admin_id = $1
+               WHERE g.bot_id = b.id AND g.deleted_at IS NULL AND g.is_approved = true
+             )
+             OR (
+               b.owner_admin_id IS NULL
+               AND b.is_active = true
+               AND NOT EXISTS (SELECT 1 FROM bots ob WHERE ob.owner_admin_id = $1 AND ob.deleted_at IS NULL)
+             )
+           )
+           ORDER BY b.id ASC`
+        : `SELECT DISTINCT b.id, b.name, b.username, b.first_name, b.is_active, b.owner_admin_id
+           FROM bots b
+           WHERE b.deleted_at IS NULL AND (
+             b.owner_admin_id = $1
              OR EXISTS (
                SELECT 1 FROM groups g JOIN admin_groups ag ON ag.chat_id = g.chat_id AND ag.admin_id = $1
                WHERE g.bot_id = b.id AND g.deleted_at IS NULL AND g.is_approved = true
              )
            )
-           ORDER BY b.id ASC`
-        : `SELECT DISTINCT b.id, b.name, b.username, b.first_name, b.is_active
-           FROM bots b
-           JOIN groups g ON g.bot_id = b.id AND g.deleted_at IS NULL AND g.is_approved = true
-           JOIN admin_groups ag ON ag.chat_id = g.chat_id AND ag.admin_id = $1
-           WHERE b.deleted_at IS NULL
            ORDER BY b.id ASC`,
       [admin.id],
     );
@@ -122,6 +135,7 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
         username: state.bot?.username ?? r.username,
         first_name: state.bot?.name ?? r.first_name,
         is_active: r.is_active,
+        owner_admin_id: r.owner_admin_id ?? null,
         connected: r.is_active && state.connected,
       };
     });
@@ -134,11 +148,20 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
         token: botTokenSchema,
         mode: z.enum(['polling', 'webhook']).default('polling'),
         isActive: z.boolean().default(true),
+        ownerAdminId: z.number().int().positive().nullable().optional(),
       })
       .parse(req.body);
 
     if (body.mode === 'webhook' && !config.PUBLIC_URL.startsWith('https://')) {
       throw new ApiError(400, 'Webhook mode requires PUBLIC_URL (https://...) to be set on the server');
+    }
+
+    if (body.ownerAdminId != null) {
+      const owner = await db.one(
+        `SELECT id FROM admins WHERE id = $1 AND role = 'admin' AND deleted_at IS NULL`,
+        [body.ownerAdminId],
+      );
+      if (!owner) throw new ApiError(400, 'Selected owner must be an active Admin account');
     }
 
     const info = await verifyToken(body.token);
@@ -149,8 +172,8 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
 
     const secret = randomBytes(32).toString('hex');
     const created = await db.one<{ id: number }>(
-      `INSERT INTO bots (name, token_enc, tg_bot_id, username, first_name, mode, webhook_secret, is_active, created_by_admin_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+      `INSERT INTO bots (name, token_enc, tg_bot_id, username, first_name, mode, webhook_secret, is_active, owner_admin_id, created_by_admin_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
       [
         body.name,
         encryptToken(body.token, config.encryptionSecret),
@@ -160,6 +183,7 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
         body.mode,
         secret,
         body.isActive,
+        body.ownerAdminId ?? null,
         req.admin!.id,
       ],
     );
@@ -169,17 +193,29 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
     }
 
     const row = await db.one<BotDbRow>(
-      `SELECT b.*, 0::int AS group_count, 0::int AS chat_count FROM bots b WHERE b.id = $1`,
+      `SELECT b.*, a.username AS owner_username, a.telegram_username AS owner_telegram_username,
+         0::int AS group_count, 0::int AS chat_count
+       FROM bots b
+       LEFT JOIN admins a ON a.id = b.owner_admin_id AND a.deleted_at IS NULL
+       WHERE b.id = $1`,
       [created!.id],
     );
     await recordAudit(db, req, {
       action: 'bot.created',
       category: 'bots',
-      summary: `Connected bot "${body.name}" (@${info.username}) in ${body.mode} mode`,
+      summary: `Connected bot "${body.name}" (@${info.username}) in ${body.mode} mode${row?.owner_username ? ` · assigned to ${row.owner_username}` : ''}`,
       targetType: 'bot',
       targetId: created!.id,
       targetLabel: `@${info.username}`,
-      meta: { name: body.name, username: info.username, tgBotId: info.id, mode: body.mode, isActive: body.isActive },
+      meta: {
+        name: body.name,
+        username: info.username,
+        tgBotId: info.id,
+        mode: body.mode,
+        isActive: body.isActive,
+        ownerAdminId: body.ownerAdminId ?? null,
+        ownerUsername: row?.owner_username ?? null,
+      },
     });
     return formatSuperRow(row!);
   });
@@ -210,6 +246,14 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
 
     if (body.mode === 'webhook' && !config.PUBLIC_URL.startsWith('https://')) {
       throw new ApiError(400, 'Webhook mode requires PUBLIC_URL (https://...) to be set on the server');
+    }
+
+    if (body.ownerAdminId != null) {
+      const owner = await db.one(
+        `SELECT id FROM admins WHERE id = $1 AND role = 'admin' AND deleted_at IS NULL`,
+        [body.ownerAdminId],
+      );
+      if (!owner) throw new ApiError(400, 'Selected owner must be an active Admin account');
     }
 
     let tokenEnc: string | null = null;
@@ -259,12 +303,14 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
     }
 
     const row = await db.one<BotDbRow>(
-      `SELECT b.*,
+      `SELECT b.*, a.username AS owner_username, a.telegram_username AS owner_telegram_username,
          (SELECT count(*) FROM groups g WHERE g.bot_id = b.id AND g.deleted_at IS NULL) AS group_count,
          (SELECT count(DISTINCT cm.telegram_id) FROM chat_messages cm
           JOIN members m ON m.telegram_id = cm.telegram_id AND m.deleted_at IS NULL
           WHERE cm.bot_id = b.id AND cm.deleted_at IS NULL) AS chat_count
-       FROM bots b WHERE b.id = $1`,
+       FROM bots b
+       LEFT JOIN admins a ON a.id = b.owner_admin_id AND a.deleted_at IS NULL
+       WHERE b.id = $1`,
       [id],
     );
     const changes: string[] = [];
@@ -273,6 +319,9 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
     if (body.mode !== undefined && body.mode !== existing.mode) changes.push(`switched mode to ${body.mode}`);
     if (body.isActive !== undefined && body.isActive !== existing.is_active) {
       changes.push(body.isActive ? 'resumed bot' : 'paused bot');
+    }
+    if (body.ownerAdminId !== undefined && body.ownerAdminId !== existing.owner_admin_id) {
+      changes.push(row?.owner_username ? `assigned to ${row.owner_username}` : 'unassigned owner');
     }
     await recordAudit(db, req, {
       action: 'bot.updated',
@@ -285,6 +334,8 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
         name: body.name,
         mode: body.mode,
         isActive: body.isActive,
+        ownerAdminId: body.ownerAdminId,
+        ownerUsername: row?.owner_username ?? null,
         tokenRotated: body.token !== undefined,
       },
     });
