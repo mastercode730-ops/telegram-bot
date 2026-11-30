@@ -1307,6 +1307,24 @@ test('telegram auto-claim: when Admin adds bot in Telegram, group auto-appears i
   const actions = new Set(grpAudit.body.items.map((i: any) => i.action));
   assert.ok(actions.has('group.auto_added'));
   assert.ok(actions.has('group.limit_reached'));
+
+  // 3. Re-adding the bot to an existing previously-approved unassigned group (-100777) when Admin has room also auto-assigns it!
+  assert.equal((await request('PATCH', `/users/${staff2Row.id}`, { maxGroups: 4 })).status, 200);
+  await handle({
+    update_id: ++updateId,
+    my_chat_member: {
+      chat: { id: -100777, type: 'channel', title: 'Group -100777' },
+      from: { id: 9100, is_bot: false, first_name: 'Staff2', username: 'staff2_tg' },
+      date: now(),
+      old_chat_member: { status: 'left' },
+      new_chat_member: { status: 'administrator', can_invite_users: true },
+    },
+  } as unknown as Update);
+  const staff2GroupsReadded = (await request('GET', '/groups', undefined, staff2Cookie)).body;
+  assert.ok(
+    staff2GroupsReadded.some((g: any) => g.chat_id === -100777),
+    'Re-adding bot to previously unassigned approved group within limit must auto-assign it to Admin',
+  );
 });
 
 test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {

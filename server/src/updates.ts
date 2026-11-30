@@ -154,13 +154,21 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
     }
   }
 
-  async function tryAutoClaimGroup(chatId: number, groupTitle: string, actor: { id: number; username?: string }) {
+  async function tryAutoClaimGroup(
+    chatId: number,
+    groupTitle: string,
+    actor: { id: number; username?: string },
+    wasFreshlyAdded: boolean,
+  ) {
     const grp = await db.one<{ is_approved: boolean }>(
       'SELECT is_approved FROM groups WHERE chat_id = $1 AND deleted_at IS NULL',
       [chatId],
     );
-    if (!grp || grp.is_approved) return;
+    if (!grp) return;
+    // Never steal a group that is already assigned to an Admin.
     if (await db.one('SELECT 1 FROM admin_groups WHERE chat_id = $1', [chatId])) return;
+    // If the group was already approved and the bot wasn't freshly added/re-added, leave it untouched.
+    if (grp.is_approved && !wasFreshlyAdded) return;
 
     const actorUsername = actor.username?.trim().replace(/^@/, '') || null;
 
@@ -262,7 +270,8 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
     await upsertGroup(db, change.chat, botId);
     await setBotMembership(db, change.chat.id, change.new_chat_member as { status: string; can_invite_users?: boolean });
     if (['administrator', 'creator', 'member'].includes(change.new_chat_member.status)) {
-      await tryAutoClaimGroup(change.chat.id, change.chat.title || String(change.chat.id), change.from);
+      const wasFreshlyAdded = ['left', 'kicked'].includes(change.old_chat_member.status);
+      await tryAutoClaimGroup(change.chat.id, change.chat.title || String(change.chat.id), change.from, wasFreshlyAdded);
     }
   }
 
