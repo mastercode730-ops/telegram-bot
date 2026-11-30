@@ -82,7 +82,7 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
       return rows.map(formatSuperRow);
     }
 
-    // Admins see ONLY minimal non-sensitive info for bots that own their assigned approved groups.
+    // Admins see minimal non-sensitive info for bots that own their assigned groups (and active bots if they can add groups).
     const rows = await db.query<{
       id: number;
       name: string;
@@ -90,12 +90,23 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
       first_name: string | null;
       is_active: boolean;
     }>(
-      `SELECT DISTINCT b.id, b.name, b.username, b.first_name, b.is_active
-       FROM bots b
-       JOIN groups g ON g.bot_id = b.id AND g.deleted_at IS NULL AND g.is_approved = true
-       JOIN admin_groups ag ON ag.chat_id = g.chat_id AND ag.admin_id = $1
-       WHERE b.deleted_at IS NULL
-       ORDER BY b.id ASC`,
+      admin.max_groups > 0
+        ? `SELECT DISTINCT b.id, b.name, b.username, b.first_name, b.is_active
+           FROM bots b
+           WHERE b.deleted_at IS NULL AND (
+             b.is_active = true
+             OR EXISTS (
+               SELECT 1 FROM groups g JOIN admin_groups ag ON ag.chat_id = g.chat_id AND ag.admin_id = $1
+               WHERE g.bot_id = b.id AND g.deleted_at IS NULL AND g.is_approved = true
+             )
+           )
+           ORDER BY b.id ASC`
+        : `SELECT DISTINCT b.id, b.name, b.username, b.first_name, b.is_active
+           FROM bots b
+           JOIN groups g ON g.bot_id = b.id AND g.deleted_at IS NULL AND g.is_approved = true
+           JOIN admin_groups ag ON ag.chat_id = g.chat_id AND ag.admin_id = $1
+           WHERE b.deleted_at IS NULL
+           ORDER BY b.id ASC`,
       [admin.id],
     );
     return rows.map((r) => {

@@ -231,37 +231,35 @@ function GroupCard({
         </div>
       )}
 
-      {canManage && (
-        <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-line pt-4">
-          <Button variant="secondary" size="sm" icon={Link2} disabled={Boolean(issue)} loading={action.isPending && action.variables === 'invite-link'} onClick={() => action.mutate('invite-link')}>
-            {group.invite_link ? 'New join link' : 'Create join link'}
-          </Button>
-          <Button variant="secondary" size="sm" icon={RefreshCw} loading={action.isPending && action.variables === 'refresh'} onClick={() => action.mutate('refresh')}>
-            Refresh
-          </Button>
-          {canDelete && (
-            <ConfirmButton
-              size="sm"
-              className="ml-auto"
-              icon={Trash2}
-              aria-label="Remove group"
-              title="Remove this group from the portal?"
-              message={`This removes “${group.title}” and its join history from the portal view. All records stay safely archived in the database, and nothing changes in Telegram.`}
-              confirmLabel="Remove group"
-              onConfirm={async () => {
-                try {
-                  await api(base, { method: 'DELETE' });
-                  toast.success('Group removed from portal');
-                  refresh();
-                } catch (err) {
-                  toast.error(err);
-                  throw err;
-                }
-              }}
-            />
-          )}
-        </div>
-      )}
+      <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-line pt-4">
+        <Button variant="secondary" size="sm" icon={Link2} disabled={Boolean(issue)} loading={action.isPending && action.variables === 'invite-link'} onClick={() => action.mutate('invite-link')}>
+          {group.invite_link ? 'New join link' : 'Create join link'}
+        </Button>
+        <Button variant="secondary" size="sm" icon={RefreshCw} loading={action.isPending && action.variables === 'refresh'} onClick={() => action.mutate('refresh')}>
+          Refresh
+        </Button>
+        {canDelete && (
+          <ConfirmButton
+            size="sm"
+            className="ml-auto"
+            icon={Trash2}
+            aria-label="Remove group"
+            title="Remove this group from the portal?"
+            message={`This removes “${group.title}” and its join history from the portal view. All records stay safely archived in the database, and nothing changes in Telegram.`}
+            confirmLabel="Remove group"
+            onConfirm={async () => {
+              try {
+                await api(base, { method: 'DELETE' });
+                toast.success('Group removed from portal');
+                refresh();
+              } catch (err) {
+                toast.error(err);
+                throw err;
+              }
+            }}
+          />
+        )}
+      </div>
     </motion.article>
   );
 }
@@ -274,6 +272,7 @@ export default function Groups() {
   const botList = bots.data ?? [];
   const { user, isSuperAdmin, can } = useAuth();
   const canManage = can('groups:manage');
+  const canAddGroup = canManage || user.maxGroups > 0;
   const canAssignTemplate = canManage || can('groups:template');
   const canDelete = can('groups:delete');
   const [params, setParams] = useSearchParams();
@@ -322,7 +321,11 @@ export default function Groups() {
     <>
       <PageHeader
         title="Groups"
-        subtitle={isSuperAdmin ? 'Approve groups, assign templates, and control what happens when someone joins' : 'View your Super-Admin-assigned groups'}
+        subtitle={
+          isSuperAdmin
+            ? 'Approve groups, assign templates, and control what happens when someone joins'
+            : `Connect and manage up to ${user.maxGroups} group${user.maxGroups === 1 ? '' : 's'} assigned to your account`
+        }
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {botList.length > 1 && (
@@ -341,26 +344,32 @@ export default function Groups() {
                 ))}
               </select>
             )}
-            {canManage ? (
-              <Button icon={Plus} onClick={() => setAdding(true)}>
+            {!isSuperAdmin && (
+              <Badge tone={atLimit ? 'amber' : 'blue'}>
+                Groups: {usedGroups} / {user.maxGroups}
+              </Badge>
+            )}
+            {canAddGroup && (
+              <Button
+                icon={Plus}
+                disabled={atLimit}
+                title={atLimit ? `Group limit reached (${usedGroups} / ${user.maxGroups}). Contact a Super Admin to increase your limit.` : undefined}
+                onClick={() => setAdding(true)}
+              >
                 Add group
               </Button>
-            ) : (
-              <Badge tone={atLimit ? 'amber' : 'blue'}>
-                Assigned: {usedGroups} / {user.maxGroups}
-              </Badge>
             )}
           </div>
         }
       />
 
-      {canManage && (
+      {canAddGroup && (
         <details className="card mb-6 p-4 text-sm">
           <summary className="cursor-pointer font-medium">How to connect a group</summary>
           <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-muted">
             <li>In Telegram, add {bot ? <b className="text-ink">@{bot}</b> : 'your bot'} (or any connected bot) to the group and make it an admin.</li>
             <li>Give it the <b className="text-ink">Invite users via link</b> permission.</li>
-            <li>Use <b className="text-ink">Add group</b> with the group&apos;s chat ID or @username, and select which bot owns it.</li>
+            <li>Click <b className="text-ink">Add group</b> and enter the group&apos;s chat ID or @username.</li>
             <li>Turn on <b className="text-ink">Approve new members</b> in the group settings, or share a join link created here.</li>
             <li>Pick a welcome template and turn on the options you want.</li>
           </ol>
@@ -380,12 +389,12 @@ export default function Groups() {
           icon={UsersRound}
           title="No groups yet"
           text={
-            canManage
-              ? 'Make your bot an admin of a group and approve it here, or add it with its chat ID or @username.'
-              : 'No groups have been assigned to your account yet. Contact a Super Admin to assign a group.'
+            canAddGroup && !atLimit
+              ? 'Make the bot an admin of your Telegram group, then click Add group with its chat ID or @username.'
+              : 'No groups have been assigned to your account yet. Contact a Super Admin to assign a group or increase your limit.'
           }
           action={
-            canManage && (
+            canAddGroup && !atLimit && (
               <Button icon={Plus} onClick={() => setAdding(true)}>
                 Add group
               </Button>
@@ -408,7 +417,7 @@ export default function Groups() {
         ))}
       </div>
 
-      {canManage && (
+      {canAddGroup && (
         <Modal open={adding} onClose={() => setAdding(false)} title="Add a group">
           <form onSubmit={submit} className="space-y-4">
             {botList.length > 0 && (

@@ -573,14 +573,15 @@ test('RBAC: Admin sees only assigned groups/templates, personal details stay hid
   assert.equal('database' in adminStatus.body, false);
   assert.equal('privacyText' in adminStatus.body, false);
 
-  // 1. Group scoping & Super Admin lock: staff1 sees ONLY GROUP (-100123), and CANNOT add/modify/link/approve/leave/delete ANY group.
+  // 1. Group scoping & limits: staff1 (max_groups=1) already has GROUP (-100123), so adding another is blocked (403);
+  //    staff1 CANNOT toggle autoApprove, approve/leave, or delete groups, nor refresh/link an unassigned group.
   const staffGroups = await request('GET', '/groups', undefined, adminCookie);
   assert.equal(staffGroups.status, 200);
   assert.deepEqual(staffGroups.body.map((g: any) => g.chat_id), [GROUP.id]);
   assert.equal((await request('POST', '/groups', { chat: '-100777' }, adminCookie)).status, 403);
   assert.equal((await request('PATCH', `/groups/${GROUP.id}`, { autoApprove: true }, adminCookie)).status, 403);
-  assert.equal((await request('POST', `/groups/${GROUP.id}/refresh`, undefined, adminCookie)).status, 403);
-  assert.equal((await request('POST', `/groups/${GROUP.id}/invite-link`, undefined, adminCookie)).status, 403);
+  assert.equal((await request('POST', `/groups/-100500/refresh`, undefined, adminCookie)).status, 403);
+  assert.equal((await request('POST', `/groups/-100500/invite-link`, undefined, adminCookie)).status, 403);
   assert.equal((await request('POST', `/groups/${GROUP.id}/approve`, undefined, adminCookie)).status, 403);
   assert.equal((await request('POST', `/groups/${GROUP.id}/leave`, undefined, adminCookie)).status, 403);
   assert.equal((await request('DELETE', `/groups/${GROUP.id}`, undefined, adminCookie)).status, 403);
@@ -1229,6 +1230,28 @@ test('group template permission & group-wise Inbox filter: Super Admin enables t
   const emptyGrpChats = await request('GET', `/chats?groupId=-100777`);
   assert.equal(emptyGrpChats.status, 200);
   assert.equal(emptyGrpChats.body.total, 0);
+});
+
+test('admin self-service group addition: Admin can add and auto-approve groups up to max_groups without Super Admin approval, cannot exceed limit or hijack existing groups', async () => {
+  const staff2Row = (await request('GET', '/users')).body.find((u: any) => u.username === 'staff2');
+  // Increase staff2 maxGroups from 1 to 2 (already has GROUP -100123 -> 1 slot free!).
+  assert.equal((await request('PATCH', `/users/${staff2Row.id}`, { maxGroups: 2 })).status, 200);
+
+  // Admin cannot hijack a group already owned/approved by Super Admin (-100777) -> 409!
+  assert.equal((await request('POST', '/groups', { chat: '-100777' }, staff2Cookie)).status, 409);
+
+  // Admin CAN add a brand-new group (-100666) -> automatically approved & assigned to staff2!
+  const selfAdded = await request('POST', '/groups', { chat: '-100666' }, staff2Cookie);
+  assert.equal(selfAdded.status, 200, JSON.stringify(selfAdded.body));
+  assert.equal(selfAdded.body.chat_id, -100666);
+  assert.equal(selfAdded.body.is_approved, true);
+
+  // Admin can create invite link & refresh their own newly added group!
+  assert.equal((await request('POST', '/groups/-100666/invite-link', undefined, staff2Cookie)).status, 200);
+  assert.equal((await request('POST', '/groups/-100666/refresh', undefined, staff2Cookie)).status, 200);
+
+  // Now staff2 has 2 / 2 groups -> adding a 3rd group (-100667) is blocked with 403!
+  assert.equal((await request('POST', '/groups', { chat: '-100667' }, staff2Cookie)).status, 403);
 });
 
 test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {

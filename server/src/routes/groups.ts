@@ -60,11 +60,34 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
     return group;
   };
 
-  /** Reads the group's current details and the bot's permissions from Telegram. Super Admin only. */
+  /** Reads the group's current details and the bot's permissions from Telegram. */
   async function sync(admin: AuthAdmin, ref: number | string, botId?: number | null, approve = false) {
     const { botId: resolvedBotId, api, info } = connectedBot(bots, botId);
     const chat = await api.getChat(ref);
     if (chat.type === 'private') throw new ApiError(400, 'That is a private chat, not a group or channel');
+
+    if (!isSuperAdmin(admin) && approve) {
+      const existing = await db.one<{ is_approved: boolean; deleted_at: Date | null }>(
+        'SELECT is_approved, deleted_at FROM groups WHERE chat_id = $1',
+        [chat.id],
+      );
+      if (existing && existing.deleted_at === null) {
+        const assignedToMe = await db.one(
+          'SELECT 1 FROM admin_groups WHERE chat_id = $1 AND admin_id = $2',
+          [chat.id, admin.id],
+        );
+        if (!assignedToMe) {
+          const assignedOther = await db.one('SELECT 1 FROM admin_groups WHERE chat_id = $1', [chat.id]);
+          if (assignedOther) {
+            throw new ApiError(409, 'This group is already assigned to another account. Contact a Super Admin.');
+          }
+          if (existing.is_approved) {
+            throw new ApiError(409, 'This group is already connected in the portal. Contact a Super Admin to assign it.');
+          }
+        }
+      }
+    }
+
     const me = await api.getChatMember(chat.id, info.id);
     await upsertGroup(db, chat, resolvedBotId);
     await setBotMembership(db, chat.id, me as { status: string; can_invite_users?: boolean });
@@ -73,6 +96,12 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
         'UPDATE groups SET bot_id = $2, is_approved = true, created_by_admin_id = COALESCE(created_by_admin_id, $3), updated_at = now() WHERE chat_id = $1',
         [chat.id, resolvedBotId, admin.id],
       );
+      if (!isSuperAdmin(admin)) {
+        await db.query(
+          'INSERT INTO admin_groups (admin_id, chat_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+          [admin.id, chat.id],
+        );
+      }
     }
     return getGroup(admin, chat.id);
   }
@@ -82,15 +111,33 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
     return list(req.admin!, { botId: botId ?? null });
   });
 
-  // Super Admin ONLY: connect/add a group with a chosen bot (automatically marked approved).
-  app.post('/groups', { config: { permission: 'groups:manage' } }, async (req) => {
+  // Super Admin can add unlimited groups; Admins can self-connect & auto-approve groups up to their `max_groups` limit.
+  app.post('/groups', { config: { permission: 'data:read' } }, async (req) => {
+    const admin = req.admin!;
     const { chat, botId } = z
       .object({ chat: z.string().trim().min(2).max(100), botId: z.coerce.number().int().optional() })
       .parse(req.body);
     if (!/^(-\d+|@\w+)$/.test(chat)) {
       throw new ApiError(400, 'Enter a chat ID such as -1001234567890, or a public @username');
     }
-    const group = await sync(req.admin!, chat.startsWith('@') ? chat : Number(chat), botId ?? null, true);
+    if (!isSuperAdmin(admin)) {
+      if (admin.max_groups <= 0) {
+        throw new ApiError(403, 'Adding groups is disabled for your account (max groups limit is 0). Contact a Super Admin.');
+      }
+      const countRow = await db.one<{ n: number }>(
+        `SELECT count(*)::int AS n FROM admin_groups ag JOIN groups g ON g.chat_id = ag.chat_id
+         WHERE ag.admin_id = $1 AND g.deleted_at IS NULL`,
+        [admin.id],
+      );
+      const used = countRow?.n ?? 0;
+      if (used >= admin.max_groups) {
+        throw new ApiError(
+          403,
+          `You have reached your group limit (${used} / ${admin.max_groups}). Contact a Super Admin to increase your limit.`,
+        );
+      }
+    }
+    const group = await sync(admin, chat.startsWith('@') ? chat : Number(chat), botId ?? null, true);
     await recordAudit(db, req, {
       action: 'group.added',
       category: 'groups',
@@ -213,8 +260,8 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
     return { ok: true };
   });
 
-  // Super Admin ONLY: refresh group from Telegram.
-  app.post('/groups/:id/refresh', { config: { permission: 'groups:manage' } }, async (req) => {
+  // Refresh group permissions from Telegram (Super Admin or Admin for their assigned approved groups).
+  app.post('/groups/:id/refresh', { config: { permission: 'data:read' } }, async (req) => {
     const { id } = idParam.parse(req.params);
     const group = await getGroup(req.admin!, id);
     const refreshed = await sync(req.admin!, id, group.bot_id, false);
@@ -230,8 +277,8 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
     return refreshed;
   });
 
-  // Super Admin ONLY: create invite link.
-  app.post('/groups/:id/invite-link', { config: { permission: 'groups:manage' } }, async (req) => {
+  // Create join-request invite link (Super Admin or Admin for their assigned approved groups).
+  app.post('/groups/:id/invite-link', { config: { permission: 'data:read' } }, async (req) => {
     const { id } = idParam.parse(req.params);
     const group = await getGroup(req.admin!, id);
     const { api } = connectedBot(bots, group.bot_id);
