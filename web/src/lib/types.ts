@@ -11,6 +11,7 @@ export type Permission =
   | 'requests:decline'
   | 'data:read'
   | 'groups:manage'
+  | 'groups:template'
   | 'groups:delete'
   | 'members:delete'
   | 'schedules:read'
@@ -32,6 +33,7 @@ export interface AuthUser {
   canViewMemberDetails: boolean;
   canScheduleMessages: boolean;
   canBroadcastGroups: boolean;
+  canManageGroupTemplates: boolean;
   permissions: Permission[];
 }
 
@@ -43,6 +45,7 @@ export interface AdminAccount {
   can_view_member_details: boolean;
   can_schedule_messages: boolean;
   can_broadcast_groups: boolean;
+  can_manage_group_templates: boolean;
   group_ids: number[];
   template_ids: number[];
   created_at: string;

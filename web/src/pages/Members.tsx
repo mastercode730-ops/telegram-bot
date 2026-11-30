@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useBots } from '../components/Layout';
 import { useToast } from '../components/toast';
-import { Avatar, Button, ConfirmButton, EmptyState, ErrorBox, Modal, PageHeader, Pagination, Skeleton, StatusBadge } from '../components/ui';
+import { Avatar, Badge, Button, ConfirmButton, cx, EmptyState, ErrorBox, Modal, PageHeader, Pagination, Skeleton, StatusBadge } from '../components/ui';
 import { api, query } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { dateTime, fullName, SOURCE_LABELS, timeAgo } from '../lib/format';
@@ -235,6 +235,39 @@ export default function Members() {
         <p className="card mb-4 px-4 py-3 text-xs text-muted">
           Personal details (Telegram ID, @username, bio, phone, and CSV export) are hidden by Super Admin. Open any conversation in <b>Inbox</b> to chat.
         </p>
+      )}
+      {(groups.data?.length ?? 0) > 0 && (
+        <div className="mb-3 flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-xs font-medium text-muted">Group:</span>
+          <button
+            type="button"
+            onClick={() => set({ groupId: '' })}
+            className={cx(
+              'rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors',
+              !get('groupId') ? 'border-accent bg-accent-soft text-accent' : 'border-line bg-surface text-muted hover:text-ink',
+            )}
+          >
+            All groups
+          </button>
+          {groups.data!.map((g) => {
+            const active = get('groupId') === String(g.chat_id);
+            const count = Number(g.joined_count ?? 0) + Number(g.pending_count ?? 0);
+            return (
+              <button
+                key={g.chat_id}
+                type="button"
+                onClick={() => set({ groupId: active ? '' : String(g.chat_id) })}
+                className={cx(
+                  'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors',
+                  active ? 'border-accent bg-accent-soft text-accent' : 'border-line bg-surface text-muted hover:text-ink',
+                )}
+              >
+                <span className="max-w-44 truncate">{g.title}</span>
+                <Badge tone={active ? 'blue' : 'gray'}>{count}</Badge>
+              </button>
+            );
+          })}
+        </div>
       )}
       <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
         <div className="relative min-w-52 flex-1">

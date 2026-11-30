@@ -2,7 +2,14 @@ import type { FastifyInstance } from 'fastify';
 import { GrammyError } from 'grammy';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
-import { canAccessGroup, canAccessTemplate, isSuperAdmin, requirePermission, type AuthAdmin } from '../rbac.js';
+import {
+  adminHasPermission,
+  canAccessGroup,
+  canAccessTemplate,
+  isSuperAdmin,
+  requirePermission,
+  type AuthAdmin,
+} from '../rbac.js';
 import { markJoined, setBotMembership, upsertGroup } from '../store.js';
 import { ApiError, connectedBot, idParam, type Deps } from './common.js';
 
@@ -96,8 +103,15 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
     return group;
   });
 
-  // Super Admin ONLY: update group settings (template, auto-send, auto-approve).
-  app.patch('/groups/:id', { config: { permission: 'groups:manage' } }, async (req) => {
+  // Super Admin can update all group settings; Admins with `groups:template` enabled by Super Admin
+  // can update ONLY `templateId` (from their accessible templates) and `autoSend` on their assigned approved groups.
+  app.patch('/groups/:id', { config: { authenticated: true } }, async (req) => {
+    const admin = req.admin!;
+    const canFullManage = adminHasPermission(admin, 'groups:manage');
+    const canAssignTemplate = adminHasPermission(admin, 'groups:template');
+    if (!canFullManage && !canAssignTemplate) {
+      throw new ApiError(403, 'You do not have permission to change group settings');
+    }
     const { id } = idParam.parse(req.params);
     const body = z
       .object({
@@ -106,10 +120,13 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
         autoApprove: z.boolean().optional(),
       })
       .parse(req.body);
-    await getGroup(req.admin!, id);
+    if (!canFullManage && body.autoApprove !== undefined) {
+      throw new ApiError(403, 'Only a Super Admin can change auto-approval settings');
+    }
+    await getGroup(admin, id);
     if (body.templateId) {
-      const ok = await canAccessTemplate(db, req.admin!, body.templateId);
-      if (!ok) throw new ApiError(400, 'That template no longer exists');
+      const ok = await canAccessTemplate(db, admin, body.templateId);
+      if (!ok) throw new ApiError(400, 'That template is not available for your account');
     }
     await db.query(
       `UPDATE groups SET
@@ -118,13 +135,19 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
          auto_approve = COALESCE($5::boolean, auto_approve),
          updated_at = now()
        WHERE chat_id = $1 AND deleted_at IS NULL`,
-      [id, body.templateId !== undefined, body.templateId ?? null, body.autoSend ?? null, body.autoApprove ?? null],
+      [
+        id,
+        body.templateId !== undefined,
+        body.templateId ?? null,
+        body.autoSend ?? null,
+        canFullManage ? (body.autoApprove ?? null) : null,
+      ],
     );
-    const updated = await getGroup(req.admin!, id);
+    const updated = await getGroup(admin, id);
     const changes: string[] = [];
     if (body.templateId !== undefined) changes.push(updated.template_name ? `template="${updated.template_name}"` : 'template cleared');
     if (body.autoSend !== undefined) changes.push(`welcome=${body.autoSend ? 'on' : 'off'}`);
-    if (body.autoApprove !== undefined) changes.push(`autoApprove=${body.autoApprove ? 'on' : 'off'}`);
+    if (canFullManage && body.autoApprove !== undefined) changes.push(`autoApprove=${body.autoApprove ? 'on' : 'off'}`);
     await recordAudit(db, req, {
       action: 'group.updated',
       category: 'groups',

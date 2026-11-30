@@ -21,6 +21,7 @@ const authResponse = (user: AuthAdmin) => ({
   canViewMemberDetails: canViewMemberDetails(user),
   canScheduleMessages: user.role === 'super_admin' || user.can_schedule_messages,
   canBroadcastGroups: user.role === 'super_admin' || user.can_broadcast_groups,
+  canManageGroupTemplates: user.role === 'super_admin' || user.can_manage_group_templates,
   permissions: permissionsForAdmin(user),
 });
 
@@ -40,7 +41,7 @@ export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
         .object({ username: z.string().max(100), password: z.string().max(200) })
         .parse(req.body);
       const admin = await db.one<AuthAdmin & { password_hash: string }>(
-        `SELECT id, username, password_hash, role, max_groups, can_view_member_details, can_schedule_messages, can_broadcast_groups
+        `SELECT id, username, password_hash, role, max_groups, can_view_member_details, can_schedule_messages, can_broadcast_groups, can_manage_group_templates
          FROM admins WHERE username = $1 AND deleted_at IS NULL`,
         [username],
       );

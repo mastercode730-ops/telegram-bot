@@ -136,12 +136,24 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
         search: z.string().trim().max(100).optional(),
         filter: z.enum(['all', 'unread', 'wrote']).default('all'),
         botId: z.coerce.number().int().optional(),
+        groupId: z.coerce.number().int().optional(),
         limit: z.coerce.number().int().min(1).max(1000).default(30),
       })
       .parse(req.query);
     const f = filters();
     f.add('m.deleted_at IS NULL AND ?::boolean', true);
     if (q.botId) f.add('c.bot_id = ?', q.botId);
+    if (q.groupId !== undefined) {
+      f.add(
+        `EXISTS (
+           SELECT 1 FROM memberships mg
+           JOIN groups gg ON gg.chat_id = mg.chat_id AND gg.deleted_at IS NULL
+           ${isSuperAdmin(admin) ? '' : `JOIN admin_groups mag ON mag.chat_id = mg.chat_id AND mag.admin_id = ${Number(admin.id)} AND gg.is_approved = true`}
+           WHERE mg.telegram_id = m.telegram_id AND mg.deleted_at IS NULL AND mg.chat_id = ?
+         )`,
+        q.groupId,
+      );
+    }
     if (!isSuperAdmin(admin)) {
       f.add(`${adminChatBotScopeSql(admin.id, 'm', 'c.bot_id')} AND ?::boolean`, true);
     }

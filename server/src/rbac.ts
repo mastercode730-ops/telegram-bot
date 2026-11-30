@@ -14,6 +14,7 @@ export const PERMISSIONS = [
   'requests:decline',
   'data:read',
   'groups:manage',
+  'groups:template',
   'groups:delete',
   'members:delete',
   'schedules:read',
@@ -38,6 +39,7 @@ export interface AuthAdmin {
   can_view_member_details: boolean;
   can_schedule_messages: boolean;
   can_broadcast_groups: boolean;
+  can_manage_group_templates: boolean;
 }
 
 const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
@@ -48,6 +50,7 @@ const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'chat:access',
     'requests:approve',
     'data:read',
+    'groups:template',
     'schedules:read',
     'schedules:write',
     'broadcasts:read',
@@ -61,7 +64,7 @@ export function permissionsForRole(role: Role): readonly Permission[] {
 
 /** Computes effective permissions for an account, factoring in Super Admin per-account toggles. */
 export function permissionsForAdmin(
-  admin: Pick<AuthAdmin, 'role' | 'can_schedule_messages' | 'can_broadcast_groups'>,
+  admin: Pick<AuthAdmin, 'role' | 'can_schedule_messages' | 'can_broadcast_groups' | 'can_manage_group_templates'>,
 ): Permission[] {
   let base = [...permissionsForRole(admin.role)];
   if (admin.role === 'admin' && !admin.can_schedule_messages) {
@@ -69,6 +72,9 @@ export function permissionsForAdmin(
   }
   if (admin.role === 'admin' && !admin.can_broadcast_groups) {
     base = base.filter((p) => p !== 'broadcasts:write');
+  }
+  if (admin.role === 'admin' && !admin.can_manage_group_templates) {
+    base = base.filter((p) => p !== 'groups:template');
   }
   return base;
 }
@@ -78,13 +84,16 @@ export function hasPermission(role: Role, permission: Permission): boolean {
 }
 
 export function adminHasPermission(
-  admin: Pick<AuthAdmin, 'role' | 'can_schedule_messages' | 'can_broadcast_groups'>,
+  admin: Pick<AuthAdmin, 'role' | 'can_schedule_messages' | 'can_broadcast_groups' | 'can_manage_group_templates'>,
   permission: Permission,
 ): boolean {
   if (admin.role === 'admin' && permission === 'schedules:write' && !admin.can_schedule_messages) {
     return false;
   }
   if (admin.role === 'admin' && permission === 'broadcasts:write' && !admin.can_broadcast_groups) {
+    return false;
+  }
+  if (admin.role === 'admin' && permission === 'groups:template' && !admin.can_manage_group_templates) {
     return false;
   }
   return hasPermission(admin.role, permission);

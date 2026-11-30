@@ -44,7 +44,7 @@ export async function findSession(
   const idleMinutes = opts.idleMinutes ?? DEFAULT_SESSION_IDLE_MINUTES;
   const hash = sha256(token);
   const row = await db.one<AuthAdmin>(
-    `SELECT a.id, a.username, a.role, a.max_groups, a.can_view_member_details, a.can_schedule_messages, a.can_broadcast_groups
+    `SELECT a.id, a.username, a.role, a.max_groups, a.can_view_member_details, a.can_schedule_messages, a.can_broadcast_groups, a.can_manage_group_templates
      FROM sessions s JOIN admins a ON a.id = s.admin_id
      WHERE s.token_hash = $1
        AND s.expires_at > now()
@@ -78,8 +78,8 @@ export async function ensureAdmin(db: Db, username: string, password: string) {
     throw new Error('No admin account yet. Set ADMIN_PASSWORD (8+ characters) in .env, or run: npm run setup');
   }
   await db.query(
-    `INSERT INTO admins (username, password_hash, role, max_groups, can_view_member_details, can_schedule_messages, can_broadcast_groups)
-     VALUES ($1, $2, 'super_admin', 1, true, true, true)`,
+    `INSERT INTO admins (username, password_hash, role, max_groups, can_view_member_details, can_schedule_messages, can_broadcast_groups, can_manage_group_templates)
+     VALUES ($1, $2, 'super_admin', 1, true, true, true, true)`,
     [username, await hashPassword(password)],
   );
 }

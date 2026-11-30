@@ -10,7 +10,7 @@ import { Avatar, Badge, Button, cx, ErrorBox, Skeleton, StatusBadge } from '../c
 import { api, query } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fullName } from '../lib/format';
-import type { ChatList, ChatThread } from '../lib/types';
+import type { ChatList, ChatThread, Group } from '../lib/types';
 
 const FILTERS = [
   ['all', 'All'],
@@ -39,7 +39,10 @@ function ChatListPane({
 }) {
   const bots = useBots();
   const botList = bots.data ?? [];
+  const groups = useQuery({ queryKey: ['groups'], queryFn: () => api<Group[]>('/groups') });
+  const groupList = (groups.data ?? []).filter((g) => g.is_approved);
   const [botFilter, setBotFilter] = useState(initialBotFilter);
+  const [groupFilter, setGroupFilter] = useState('');
   const [search, setSearch] = useState('');
   const [term, setTerm] = useState('');
   const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>('all');
@@ -52,8 +55,11 @@ function ChatListPane({
   }, [search]);
 
   const chats = useQuery({
-    queryKey: ['chats', term, filter, limit, botFilter],
-    queryFn: () => api<ChatList>(`/chats${query({ search: term, filter, limit, botId: botFilter || undefined })}`),
+    queryKey: ['chats', term, filter, limit, botFilter, groupFilter],
+    queryFn: () =>
+      api<ChatList>(
+        `/chats${query({ search: term, filter, limit, botId: botFilter || undefined, groupId: groupFilter || undefined })}`,
+      ),
     placeholderData: keepPreviousData,
     refetchInterval: 4000,
   });
@@ -72,21 +78,40 @@ function ChatListPane({
             </span>
           )}
         </div>
-        {botList.length > 1 && (
-          <select
-            className="field py-1.5 text-xs"
-            aria-label="Filter chats by bot"
-            value={botFilter}
-            onChange={(e) => setBotFilter(e.target.value)}
-          >
-            <option value="">All bots</option>
-            {botList.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-                {b.username ? ` (@${b.username})` : ''}
-              </option>
-            ))}
-          </select>
+        {(botList.length > 1 || groupList.length > 0) && (
+          <div className="flex gap-2">
+            {botList.length > 1 && (
+              <select
+                className="field min-w-0 flex-1 py-1.5 text-xs"
+                aria-label="Filter chats by bot"
+                value={botFilter}
+                onChange={(e) => setBotFilter(e.target.value)}
+              >
+                <option value="">All bots</option>
+                {botList.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                    {b.username ? ` (@${b.username})` : ''}
+                  </option>
+                ))}
+              </select>
+            )}
+            {groupList.length > 0 && (
+              <select
+                className="field min-w-0 flex-1 py-1.5 text-xs"
+                aria-label="Filter chats by group"
+                value={groupFilter}
+                onChange={(e) => setGroupFilter(e.target.value)}
+              >
+                <option value="">All groups</option>
+                {groupList.map((g) => (
+                  <option key={g.chat_id} value={g.chat_id}>
+                    {g.title}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
         )}
         <div className="relative">
           <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" />

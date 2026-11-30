@@ -1179,6 +1179,58 @@ test('group broadcasts: posts rich text + image + link buttons directly to selec
   assert.ok(bcActions.has('broadcast.deleted'));
 });
 
+test('group template permission & group-wise Inbox filter: Super Admin enables template assignment for Admin and Inbox filters by group', async () => {
+  // Find staff2 user row.
+  const staff2Row = (await request('GET', '/users')).body.find((u: any) => u.username === 'staff2');
+  assert.ok(staff2Row);
+
+  // Assign GROUP (-100123) to staff2 with canManageGroupTemplates=false initially.
+  assert.equal((await request('PATCH', `/users/${staff2Row.id}`, { groupIds: [GROUP.id], canManageGroupTemplates: false })).status, 200);
+
+  // staff2 creates their own template.
+  const ownTpl = await request(
+    'POST',
+    '/templates',
+    {
+      name: 'Staff2 Welcome',
+      body: 'Hello from Staff2, {first_name}!',
+      imageId: null,
+      buttons: [],
+      startButtonEnabled: false,
+      startButtonText: '',
+      startReply: '',
+      isActive: true,
+    },
+    staff2Cookie,
+  );
+  assert.equal(ownTpl.status, 200, JSON.stringify(ownTpl.body));
+
+  // While canManageGroupTemplates=false, staff2 gets 403 trying to set template on GROUP.
+  assert.equal(
+    (await request('PATCH', `/groups/${GROUP.id}`, { templateId: ownTpl.body.id }, staff2Cookie)).status,
+    403,
+  );
+
+  // Super Admin enables canManageGroupTemplates=true for staff2.
+  assert.equal((await request('PATCH', `/users/${staff2Row.id}`, { canManageGroupTemplates: true })).status, 200);
+
+  // Now staff2 CAN assign their own template & toggle autoSend on GROUP, but STILL cannot change autoApprove or unassigned group -100777!
+  const okAssign = await request('PATCH', `/groups/${GROUP.id}`, { templateId: ownTpl.body.id, autoSend: true }, staff2Cookie);
+  assert.equal(okAssign.status, 200, JSON.stringify(okAssign.body));
+  assert.equal(okAssign.body.template_id, ownTpl.body.id);
+
+  assert.equal((await request('PATCH', `/groups/${GROUP.id}`, { autoApprove: true }, staff2Cookie)).status, 403);
+  assert.equal((await request('PATCH', `/groups/-100777`, { templateId: ownTpl.body.id }, staff2Cookie)).status, 403);
+
+  // Group-wise Inbox filter (?groupId=...) scopes chats strictly to members of that group.
+  const grpChats = await request('GET', `/chats?groupId=${GROUP.id}`);
+  assert.equal(grpChats.status, 200);
+  assert.ok(grpChats.body.total >= 1);
+  const emptyGrpChats = await request('GET', `/chats?groupId=-100777`);
+  assert.equal(emptyGrpChats.status, 200);
+  assert.equal(emptyGrpChats.body.total, 0);
+});
+
 test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {
   const login1 = await request('POST', '/auth/login', { username: 'admin', password: 'password123' }, '');
   assert.equal(login1.status, 200);

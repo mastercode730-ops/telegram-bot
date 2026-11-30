@@ -22,6 +22,7 @@ function GroupCard({
   templates,
   index,
   canManage,
+  canAssignTemplate,
   canDelete,
   showBotBadge,
 }: {
@@ -29,6 +30,7 @@ function GroupCard({
   templates: Template[];
   index: number;
   canManage: boolean;
+  canAssignTemplate: boolean;
   canDelete: boolean;
   showBotBadge: boolean;
 }) {
@@ -158,7 +160,7 @@ function GroupCard({
         </Link>
       </div>
 
-      {canManage ? (
+      {canAssignTemplate ? (
         <>
           <Field label="Welcome template">
             <select
@@ -182,7 +184,16 @@ function GroupCard({
           </Field>
 
           <Switch label="Send welcome message" hint="Sent privately when someone requests to join" checked={pending.autoSend ?? group.auto_send} onChange={(autoSend) => update.mutate({ autoSend })} />
-          <Switch label="Approve automatically" hint="Off: you approve each request in Members" checked={pending.autoApprove ?? group.auto_approve} onChange={(autoApprove) => update.mutate({ autoApprove })} />
+          {canManage ? (
+            <Switch label="Approve automatically" hint="Off: you approve each request in Members" checked={pending.autoApprove ?? group.auto_approve} onChange={(autoApprove) => update.mutate({ autoApprove })} />
+          ) : (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-line px-3.5 py-2.5 text-sm">
+              <span className="text-muted">Approve automatically (Super Admin)</span>
+              <Badge tone={group.auto_approve ? 'green' : 'gray'} dot>
+                {group.auto_approve ? 'On' : 'Off'}
+              </Badge>
+            </div>
+          )}
         </>
       ) : (
         <dl className="divide-y divide-line rounded-xl border border-line px-3.5 text-sm">
@@ -263,6 +274,7 @@ export default function Groups() {
   const botList = bots.data ?? [];
   const { user, isSuperAdmin, can } = useAuth();
   const canManage = can('groups:manage');
+  const canAssignTemplate = canManage || can('groups:template');
   const canDelete = can('groups:delete');
   const [params, setParams] = useSearchParams();
   const botFilter = params.get('botId') ?? '';
@@ -272,7 +284,7 @@ export default function Groups() {
     queryFn: () => api<Group[]>(`/groups${query({ botId: botFilter || undefined })}`),
     refetchInterval: 8000,
   });
-  const templates = useQuery({ queryKey: ['templates'], queryFn: () => api<Template[]>('/templates'), enabled: canManage });
+  const templates = useQuery({ queryKey: ['templates'], queryFn: () => api<Template[]>('/templates'), enabled: canAssignTemplate });
   const [adding, setAdding] = useState(false);
   const [chat, setChat] = useState('');
   const [addBotId, setAddBotId] = useState('');
@@ -389,6 +401,7 @@ export default function Groups() {
             templates={templates.data ?? []}
             index={i}
             canManage={canManage}
+            canAssignTemplate={canAssignTemplate}
             canDelete={canDelete}
             showBotBadge={botList.length > 1}
           />

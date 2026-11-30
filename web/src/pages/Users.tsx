@@ -31,6 +31,8 @@ function AssignmentPickers({
   onCanScheduleMessagesChange,
   canBroadcastGroups,
   onCanBroadcastGroupsChange,
+  canManageGroupTemplates,
+  onCanManageGroupTemplatesChange,
   groups,
   templates,
   selectedGroups,
@@ -46,6 +48,8 @@ function AssignmentPickers({
   onCanScheduleMessagesChange: (v: boolean) => void;
   canBroadcastGroups: boolean;
   onCanBroadcastGroupsChange: (v: boolean) => void;
+  canManageGroupTemplates: boolean;
+  onCanManageGroupTemplatesChange: (v: boolean) => void;
   groups: Group[];
   templates: Template[];
   selectedGroups: number[];
@@ -61,6 +65,12 @@ function AssignmentPickers({
           hint="Off (default): Admin only sees Inbox conversations. Telegram User ID, @username, bio, phone, profile panel, and CSV export stay hidden."
           checked={canViewMemberDetails}
           onChange={onCanViewMemberDetailsChange}
+        />
+        <Switch
+          label="Allow assigning templates to groups"
+          hint="Off (default): Let this Admin select their templates and toggle welcome messages on their assigned groups."
+          checked={canManageGroupTemplates}
+          onChange={onCanManageGroupTemplatesChange}
         />
         <Switch
           label="Allow message scheduling"
@@ -185,6 +195,7 @@ function CreateUserModal({
   const [canViewMemberDetails, setCanViewMemberDetails] = useState(false);
   const [canScheduleMessages, setCanScheduleMessages] = useState(true);
   const [canBroadcastGroups, setCanBroadcastGroups] = useState(false);
+  const [canManageGroupTemplates, setCanManageGroupTemplates] = useState(false);
   const [groupIds, setGroupIds] = useState<number[]>([]);
   const [templateIds, setTemplateIds] = useState<number[]>([]);
   const [show, setShow] = useState(false);
@@ -203,6 +214,7 @@ function CreateUserModal({
           canViewMemberDetails: role === 'admin' ? canViewMemberDetails : true,
           canScheduleMessages: role === 'admin' ? canScheduleMessages : true,
           canBroadcastGroups: role === 'admin' ? canBroadcastGroups : true,
+          canManageGroupTemplates: role === 'admin' ? canManageGroupTemplates : true,
           groupIds: role === 'admin' ? groupIds : [],
           templateIds: role === 'admin' ? templateIds : [],
         },
@@ -216,6 +228,7 @@ function CreateUserModal({
       setCanViewMemberDetails(false);
       setCanScheduleMessages(true);
       setCanBroadcastGroups(false);
+      setCanManageGroupTemplates(false);
       setGroupIds([]);
       setTemplateIds([]);
       setShow(false);
@@ -292,6 +305,8 @@ function CreateUserModal({
             onCanScheduleMessagesChange={setCanScheduleMessages}
             canBroadcastGroups={canBroadcastGroups}
             onCanBroadcastGroupsChange={setCanBroadcastGroups}
+            canManageGroupTemplates={canManageGroupTemplates}
+            onCanManageGroupTemplatesChange={setCanManageGroupTemplates}
             groups={groups}
             templates={templates}
             selectedGroups={groupIds}
@@ -331,6 +346,7 @@ function AccessModal({
   const [canViewMemberDetails, setCanViewMemberDetails] = useState(false);
   const [canScheduleMessages, setCanScheduleMessages] = useState(true);
   const [canBroadcastGroups, setCanBroadcastGroups] = useState(false);
+  const [canManageGroupTemplates, setCanManageGroupTemplates] = useState(false);
   const [groupIds, setGroupIds] = useState<number[]>([]);
   const [templateIds, setTemplateIds] = useState<number[]>([]);
 
@@ -340,6 +356,7 @@ function AccessModal({
     setCanViewMemberDetails(target.can_view_member_details);
     setCanScheduleMessages(target.can_schedule_messages);
     setCanBroadcastGroups(Boolean(target.can_broadcast_groups));
+    setCanManageGroupTemplates(Boolean(target.can_manage_group_templates));
     setGroupIds(target.group_ids ?? []);
     setTemplateIds(target.template_ids ?? []);
   }, [target]);
@@ -350,7 +367,15 @@ function AccessModal({
     mutationFn: () =>
       api<AdminAccount>(`/users/${target!.id}`, {
         method: 'PATCH',
-        body: { maxGroups, canViewMemberDetails, canScheduleMessages, canBroadcastGroups, groupIds, templateIds },
+        body: {
+          maxGroups,
+          canViewMemberDetails,
+          canScheduleMessages,
+          canBroadcastGroups,
+          canManageGroupTemplates,
+          groupIds,
+          templateIds,
+        },
       }),
     onSuccess: (updated) => {
       toast.success(`Updated permissions & access for “${updated.username}”`);
@@ -378,6 +403,8 @@ function AccessModal({
           onCanScheduleMessagesChange={setCanScheduleMessages}
           canBroadcastGroups={canBroadcastGroups}
           onCanBroadcastGroupsChange={setCanBroadcastGroups}
+          canManageGroupTemplates={canManageGroupTemplates}
+          onCanManageGroupTemplatesChange={setCanManageGroupTemplates}
           groups={groups}
           templates={templates}
           selectedGroups={groupIds}
@@ -467,6 +494,7 @@ export default function Users() {
   const toast = useToast();
   const client = useQueryClient();
   const [creating, setCreating] = useState(false);
+  const [groupFilter, setGroupFilter] = useState('');
   const [accessTarget, setAccessTarget] = useState<AdminAccount | null>(null);
   const [resetTarget, setResetTarget] = useState<AdminAccount | null>(null);
 
@@ -486,6 +514,9 @@ export default function Users() {
   });
 
   const superAdminCount = (users.data ?? []).filter((u) => u.role === 'super_admin').length;
+  const visibleUsers = (users.data ?? []).filter((u) =>
+    groupFilter ? (u.group_ids ?? []).includes(Number(groupFilter)) : true,
+  );
 
   return (
     <>
@@ -556,11 +587,26 @@ export default function Users() {
 
       {users.data && (
         <section className="card overflow-hidden">
-          <div className="border-b border-line px-4 py-3">
-            <h2 className="text-sm font-semibold">Portal accounts ({users.data.length})</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
+            <h2 className="text-sm font-semibold">Portal accounts ({visibleUsers.length})</h2>
+            {(groups.data?.length ?? 0) > 0 && (
+              <select
+                className="field w-auto py-1 text-xs"
+                aria-label="Filter accounts by assigned group"
+                value={groupFilter}
+                onChange={(e) => setGroupFilter(e.target.value)}
+              >
+                <option value="">All groups</option>
+                {groups.data!.map((g) => (
+                  <option key={g.chat_id} value={g.chat_id}>
+                    {g.title}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
           <ul className="divide-y divide-line">
-            {users.data.map((account) => {
+            {visibleUsers.map((account) => {
               const isSelf = account.id === currentUser.id;
               const isLastSuper = account.role === 'super_admin' && superAdminCount <= 1;
               const lockRole = isSelf || isLastSuper;
@@ -588,6 +634,9 @@ export default function Users() {
                           </Badge>
                           <Badge tone={account.can_broadcast_groups ? 'blue' : 'gray'}>
                             {account.can_broadcast_groups ? 'Broadcast on' : 'Broadcast off'}
+                          </Badge>
+                          <Badge tone={account.can_manage_group_templates ? 'green' : 'gray'}>
+                            {account.can_manage_group_templates ? 'Group templates on' : 'Group templates off'}
                           </Badge>
                         </>
                       )}

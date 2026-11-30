@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS admins (
   can_view_member_details boolean NOT NULL DEFAULT false,
   can_schedule_messages boolean NOT NULL DEFAULT true,
   can_broadcast_groups boolean NOT NULL DEFAULT false,
+  can_manage_group_templates boolean NOT NULL DEFAULT false,
   deleted_at timestamptz,
   deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now()
@@ -53,6 +54,11 @@ ALTER TABLE admins ADD COLUMN IF NOT EXISTS can_broadcast_groups boolean;
 UPDATE admins SET can_broadcast_groups = (role = 'super_admin') WHERE can_broadcast_groups IS NULL;
 ALTER TABLE admins ALTER COLUMN can_broadcast_groups SET DEFAULT false;
 ALTER TABLE admins ALTER COLUMN can_broadcast_groups SET NOT NULL;
+
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS can_manage_group_templates boolean;
+UPDATE admins SET can_manage_group_templates = (role = 'super_admin') WHERE can_manage_group_templates IS NULL;
+ALTER TABLE admins ALTER COLUMN can_manage_group_templates SET DEFAULT false;
+ALTER TABLE admins ALTER COLUMN can_manage_group_templates SET NOT NULL;
 
 ALTER TABLE admins ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 ALTER TABLE admins ADD COLUMN IF NOT EXISTS deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
