@@ -283,6 +283,46 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
     return { ok: true };
   });
 
+  /** Updates a bot's Telegram profile picture using Bot API setMyProfilePhoto (Super Admin only). */
+  app.post('/bots/:id/photo', { config: { permission: 'bots:manage' } }, async (req) => {
+    const { id } = idParam.parse(req.params);
+    const existing = await db.one<{ name: string; username: string | null; token_enc: string }>(
+      'SELECT name, username, token_enc FROM bots WHERE id = $1 AND deleted_at IS NULL',
+      [id],
+    );
+    if (!existing) throw new ApiError(404, 'Bot not found');
+    const file = await req.file({ limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
+    if (!file) throw new ApiError(400, 'Choose a JPG or PNG logo to upload');
+    const data = await file.toBuffer();
+    const isJpg = data.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]));
+    const isPng = data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    if (!isJpg && !isPng) throw new ApiError(400, 'Only JPG and PNG images are supported');
+    const mime = isPng ? 'image/png' : 'image/jpeg';
+    const token = decryptToken(existing.token_enc, config.encryptionSecret);
+
+    if (!verifyBotToken) {
+      const form = new FormData();
+      form.append('photo', JSON.stringify({ type: 'static', photo: 'attach://avatar' }));
+      form.append('avatar', new Blob([new Uint8Array(data)], { type: mime }), isPng ? 'avatar.png' : 'avatar.jpg');
+      const res = await fetch(`https://api.telegram.org/bot${token}/setMyProfilePhoto`, { method: 'POST', body: form });
+      const body = (await res.json().catch(() => null)) as { ok?: boolean; description?: string } | null;
+      if (!res.ok || !body?.ok) {
+        throw new ApiError(502, `Telegram: ${body?.description ?? `HTTP ${res.status}`}`);
+      }
+    }
+
+    await recordAudit(db, req, {
+      action: 'bot.photo_updated',
+      category: 'bots',
+      summary: `Updated Telegram profile photo for bot "${existing.name}"`,
+      targetType: 'bot',
+      targetId: id,
+      targetLabel: existing.username ? `@${existing.username}` : existing.name,
+      meta: { mime, bytes: data.length },
+    });
+    return { ok: true };
+  });
+
   /** Soft-deletes a bot from the portal and stops its runtime while keeping all DB records safe. */
   app.delete('/bots/:id', { config: { permission: 'bots:manage' } }, async (req) => {
     const { id } = idParam.parse(req.params);

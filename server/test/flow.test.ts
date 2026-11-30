@@ -985,6 +985,108 @@ test('audit logs: Super Admin sees every Admin & Super Admin action with filters
   assert.match(String(csv.body), /bot\.created/);
 });
 
+test('emoji human verification: Start button sends 4 randomized emoji buttons, retries on wrong tap, delivers reply & approves join on correct tap', async () => {
+  const verifyTpl = await request('POST', '/templates', {
+    name: 'Emoji Verify Template',
+    body: 'Welcome {first_name}! Click below to verify.',
+    imageId: null,
+    buttons: [],
+    startButtonEnabled: true,
+    startButtonText: '✅ Verify Human',
+    startReply: '🎉 Verified {first_name}! Welcome to {group_name}.',
+    verifyEnabled: true,
+    verifyPrompt: 'Aap human hain ya bot? Kripya is emoji ko select karein: {emoji}',
+    verifyWrongText: '❌ Galat emoji! Dobara try karein.',
+    verifyEmojis: ['🍎', '🍉', '🥭', '🍍', '🍌', '🥥'],
+    verifyApproveJoin: true,
+    isActive: true,
+  });
+  assert.equal(verifyTpl.status, 200, JSON.stringify(verifyTpl.body));
+  const vId: number = verifyTpl.body.id;
+
+  // Assign verification template to GROUP with manual approval so verification approves the join!
+  assert.equal((await request('PATCH', `/groups/${GROUP.id}`, { templateId: vId, autoSend: true, autoApprove: false })).status, 200);
+
+  // User 811 requests to join -> gets welcome with Start button, stays pending.
+  await run(joinRequest(811));
+  const pre811 = (await request('GET', '/members/811')).body;
+  assert.equal(pre811.memberships[0].status, 'pending');
+
+  // User 811 taps Start button -> receives 4-emoji verification challenge (NOT the follow-up yet!).
+  const startCalls = await run(startMessage(811, `/start w_${vId}`));
+  assert.deepEqual(startCalls, ['sendMessage']);
+  const challengePayload = calls[0].payload;
+  assert.match(challengePayload.text, /Aap human hain ya bot/);
+  const rowButtons = challengePayload.reply_markup.inline_keyboard[0];
+  assert.equal(rowButtons.length, 4);
+
+  // Fetch active challenge from DB to find wrong vs right index.
+  const ch1 = await db.one<{ id: number; target_emoji: string; options: string[] }>(
+    `SELECT id, target_emoji, options FROM verification_challenges WHERE telegram_id = 811 AND status = 'pending' ORDER BY id DESC LIMIT 1`,
+  );
+  assert.ok(ch1);
+  const wrongIdx = ch1!.options.findIndex((e) => e !== ch1!.target_emoji);
+
+  // Tap WRONG emoji -> answers callback with wrong alert, clears markup, and sends a fresh 4-emoji challenge!
+  const wrongCalls = await run({
+    update_id: ++updateId,
+    callback_query: {
+      id: 'cb_wrong',
+      from: { id: 811, is_bot: false, first_name: 'Asha' },
+      message: { message_id: sentId, chat: { id: 811, type: 'private' }, date: now() },
+      chat_instance: 'ci',
+      data: `ev:${ch1!.id}:${wrongIdx}`,
+    },
+  } as unknown as Update);
+  assert.ok(wrongCalls.includes('answerCallbackQuery'));
+  assert.ok(wrongCalls.includes('sendMessage'));
+  assert.match(calls.find((c) => c.method === 'answerCallbackQuery')!.payload.text, /Galat emoji/);
+
+  // Fetch the newly generated challenge and tap the CORRECT emoji!
+  const ch2 = await db.one<{ id: number; target_emoji: string; options: string[] }>(
+    `SELECT id, target_emoji, options FROM verification_challenges WHERE telegram_id = 811 AND status = 'pending' ORDER BY id DESC LIMIT 1`,
+  );
+  assert.ok(ch2 && ch2.id !== ch1!.id);
+  const rightIdx = ch2!.options.findIndex((e) => e === ch2!.target_emoji);
+
+  const rightCalls = await run({
+    update_id: ++updateId,
+    callback_query: {
+      id: 'cb_right',
+      from: { id: 811, is_bot: false, first_name: 'Asha' },
+      message: { message_id: sentId, chat: { id: 811, type: 'private' }, date: now() },
+      chat_instance: 'ci',
+      data: `ev:${ch2!.id}:${rightIdx}`,
+    },
+  } as unknown as Update);
+  assert.ok(rightCalls.includes('answerCallbackQuery'));
+  assert.ok(rightCalls.includes('sendMessage'));
+  assert.ok(rightCalls.includes('approveChatJoinRequest'), 'correct emoji must approve pending join request when verifyApproveJoin is on');
+  const replyCall = calls.find((c) => c.method === 'sendMessage')!;
+  assert.match(replyCall.payload.text, /Verified/);
+
+  const post811 = (await request('GET', '/members/811')).body;
+  assert.equal(post811.memberships[0].status, 'joined');
+
+  // Bot profile photo upload endpoint: Admin gets 403, Super Admin succeeds & writes audit log.
+  const makePhotoReq = async (authCookie: string) => {
+    const form = new FormData();
+    const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+    form.append('file', new Blob([new Uint8Array(jpg)], { type: 'image/jpeg' }), 'logo.jpg');
+    const encoded = new Response(form);
+    return app.inject({
+      method: 'POST',
+      url: '/api/bots/1/photo',
+      headers: { cookie: authCookie, 'x-requested-with': 'admin', 'content-type': encoded.headers.get('content-type')! },
+      payload: Buffer.from(await encoded.arrayBuffer()),
+    });
+  };
+  assert.equal((await makePhotoReq(staff2Cookie)).statusCode, 403);
+  assert.equal((await makePhotoReq(cookie)).statusCode, 200);
+  const photoAudit = await request('GET', '/audit-logs?category=bots&search=profile%20photo');
+  assert.ok(photoAudit.body.total >= 1);
+});
+
 test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {
   const login1 = await request('POST', '/auth/login', { username: 'admin', password: 'password123' }, '');
   assert.equal(login1.status, 200);

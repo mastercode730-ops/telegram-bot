@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Bot,
+  Camera,
   Eye,
   EyeOff,
   ExternalLink,
@@ -15,7 +16,7 @@ import {
   UsersRound,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useBots } from '../components/Layout';
 import { useToast } from '../components/toast';
@@ -208,10 +209,29 @@ function EditBotModal({ bot, onClose }: { bot: BotAccount | null; onClose: () =>
 function BotCard({ bot, index, onEdit }: { bot: BotAccount; index: number; onEdit: () => void }) {
   const toast = useToast();
   const client = useQueryClient();
+  const photoInput = useRef<HTMLInputElement>(null);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const refreshAll = () => {
     client.invalidateQueries({ queryKey: ['bots'] });
     client.invalidateQueries({ queryKey: ['status'] });
   };
+
+  async function uploadPhoto(file?: File) {
+    if (!file) return;
+    if (!['image/jpeg', 'image/png'].includes(file.type)) return toast.error('Only JPG and PNG images are supported');
+    if (file.size > 5 * 1024 * 1024) return toast.error('Logo must be 5 MB or smaller');
+    setUploadingPhoto(true);
+    try {
+      const body = new FormData();
+      body.append('file', file);
+      await api(`/bots/${bot.id}/photo`, { method: 'POST', body });
+      toast.success(`Profile photo updated for ${bot.name}`);
+    } catch (err) {
+      toast.error(err);
+    } finally {
+      setUploadingPhoto(false);
+    }
+  }
 
   const toggle = useMutation({
     mutationFn: (isActive: boolean) => api(`/bots/${bot.id}`, { method: 'PATCH', body: { isActive } }),
@@ -325,6 +345,26 @@ function BotCard({ bot, index, onEdit }: { bot: BotAccount; index: number; onEdi
         </Button>
         <Button variant="secondary" size="sm" icon={Pencil} onClick={onEdit}>
           Edit
+        </Button>
+        <input
+          ref={photoInput}
+          type="file"
+          accept="image/jpeg,image/png"
+          hidden
+          onChange={(e) => {
+            void uploadPhoto(e.target.files?.[0]);
+            e.target.value = '';
+          }}
+        />
+        <Button
+          variant="secondary"
+          size="sm"
+          icon={Camera}
+          loading={uploadingPhoto}
+          title="Change Telegram profile picture"
+          onClick={() => photoInput.current?.click()}
+        >
+          Photo
         </Button>
         <ConfirmButton
           size="sm"

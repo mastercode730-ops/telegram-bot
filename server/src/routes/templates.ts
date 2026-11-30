@@ -5,6 +5,7 @@ import { buildVars, render, TEXT_LIMIT } from '../format.js';
 import { canAccessMember, isSuperAdmin, resolveMemberTelegramId, type AuthAdmin } from '../rbac.js';
 import { addLog } from '../store.js';
 import { describeError, sendTemplate, type TemplateRow } from '../telegram.js';
+import { DEFAULT_VERIFY_EMOJIS, DEFAULT_VERIFY_PROMPT, DEFAULT_VERIFY_WRONG } from '../updates.js';
 import { ApiError, connectedBot, idParam, type Deps } from './common.js';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -26,6 +27,11 @@ const templateInput = z
     startButtonEnabled: z.boolean(),
     startButtonText: z.string().trim().max(64),
     startReply: z.string().trim().max(8000),
+    verifyEnabled: z.boolean().default(false),
+    verifyPrompt: z.string().trim().max(1000).default(DEFAULT_VERIFY_PROMPT),
+    verifyWrongText: z.string().trim().max(180).default(DEFAULT_VERIFY_WRONG),
+    verifyEmojis: z.array(z.string().trim().min(1).max(16)).max(24).default(DEFAULT_VERIFY_EMOJIS),
+    verifyApproveJoin: z.boolean().default(false),
     isActive: z.boolean(),
   })
   .superRefine((t, ctx) => {
@@ -35,6 +41,7 @@ const templateInput = z
     for (const [label, text] of [
       ['Message', t.body],
       ['Follow-up reply', t.startReply],
+      ...(t.verifyEnabled ? ([['Verification prompt', t.verifyPrompt.replaceAll('{emoji}', '🍎')]] as const) : []),
     ]) {
       const out = render(text, longest);
       if (out.error) fail(`${label}: ${out.error}`);
@@ -43,6 +50,11 @@ const templateInput = z
       }
     }
     if (t.startButtonEnabled && !t.startButtonText) fail('Write a label for the Start button');
+    if (t.verifyEnabled) {
+      if (!t.verifyPrompt.trim()) fail('Write a verification prompt message');
+      const uniqueEmojis = [...new Set(t.verifyEmojis.map((e) => e.trim()).filter(Boolean))];
+      if (uniqueEmojis.length < 4) fail('Provide at least 4 distinct emojis for verification');
+    }
   });
 
 /** Detects the real file type from its first bytes instead of trusting the upload's label. */
@@ -118,6 +130,7 @@ export function templateRoutes(app: FastifyInstance, { db, bots }: Deps) {
     if (t.imageId && !(await canUseImage(admin, t.imageId))) {
       throw new ApiError(400, 'The image is no longer available. Please upload it again.');
     }
+    const uniqueEmojis = [...new Set(t.verifyEmojis.map((e) => e.trim()).filter(Boolean))];
     return [
       t.name,
       t.body,
@@ -126,6 +139,11 @@ export function templateRoutes(app: FastifyInstance, { db, bots }: Deps) {
       t.startButtonEnabled,
       t.startButtonText,
       t.startReply,
+      t.verifyEnabled,
+      t.verifyPrompt || DEFAULT_VERIFY_PROMPT,
+      t.verifyWrongText || DEFAULT_VERIFY_WRONG,
+      JSON.stringify(uniqueEmojis.length >= 4 ? uniqueEmojis : DEFAULT_VERIFY_EMOJIS),
+      t.verifyApproveJoin,
       t.isActive,
     ];
   }
@@ -148,8 +166,9 @@ export function templateRoutes(app: FastifyInstance, { db, bots }: Deps) {
   app.post('/templates', { config: { permission: 'templates:write' } }, async (req) => {
     const vals = await values(req.admin!, req.body);
     const row = await db.one<{ id: number }>(
-      `INSERT INTO templates (name, body, image_id, buttons, start_button_enabled, start_button_text, start_reply, is_active, created_by_admin_id)
-       VALUES ($1, $2, $3, $4::text::jsonb, $5, $6, $7, $8, $9) RETURNING id`,
+      `INSERT INTO templates (name, body, image_id, buttons, start_button_enabled, start_button_text, start_reply,
+         verify_enabled, verify_prompt, verify_wrong_text, verify_emojis, verify_approve_join, is_active, created_by_admin_id)
+       VALUES ($1, $2, $3, $4::text::jsonb, $5, $6, $7, $8, $9, $10, $11::text::jsonb, $12, $13, $14) RETURNING id`,
       [...vals, req.admin!.id],
     );
     const created = await getTemplate(req.admin!, row!.id);
@@ -160,7 +179,7 @@ export function templateRoutes(app: FastifyInstance, { db, bots }: Deps) {
       targetType: 'template',
       targetId: created.id,
       targetLabel: created.name,
-      meta: { hasImage: Boolean(created.image_id), isActive: created.is_active },
+      meta: { hasImage: Boolean(created.image_id), isActive: created.is_active, verifyEnabled: Boolean(created.verify_enabled) },
     });
     return created;
   });
@@ -170,7 +189,9 @@ export function templateRoutes(app: FastifyInstance, { db, bots }: Deps) {
     await getTemplate(req.admin!, id);
     await db.query(
       `UPDATE templates SET name = $1, body = $2, image_id = $3, buttons = $4::text::jsonb, start_button_enabled = $5,
-         start_button_text = $6, start_reply = $7, is_active = $8, updated_at = now() WHERE id = $9 AND deleted_at IS NULL`,
+         start_button_text = $6, start_reply = $7, verify_enabled = $8, verify_prompt = $9, verify_wrong_text = $10,
+         verify_emojis = $11::text::jsonb, verify_approve_join = $12, is_active = $13, updated_at = now()
+       WHERE id = $14 AND deleted_at IS NULL`,
       [...(await values(req.admin!, req.body)), id],
     );
     const updated = await getTemplate(req.admin!, id);
@@ -181,7 +202,7 @@ export function templateRoutes(app: FastifyInstance, { db, bots }: Deps) {
       targetType: 'template',
       targetId: updated.id,
       targetLabel: updated.name,
-      meta: { hasImage: Boolean(updated.image_id), isActive: updated.is_active },
+      meta: { hasImage: Boolean(updated.image_id), isActive: updated.is_active, verifyEnabled: Boolean(updated.verify_enabled) },
     });
     return updated;
   });

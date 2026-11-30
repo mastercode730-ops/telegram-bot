@@ -13,6 +13,10 @@ import { useAuth } from '../lib/auth';
 import { fullName } from '../lib/format';
 import type { Button_, Member, Page, Template } from '../lib/types';
 
+const DEFAULT_VERIFY_EMOJIS = ['🍎', '🍉', '🥭', '🍍', '🍌', '🥥', '🥝', '🥑', '🍇', '🍓', '🍊', '🍒'];
+const DEFAULT_VERIFY_PROMPT = 'Aap human hain ya bot? Kripya is emoji ko select karein: {emoji}';
+const DEFAULT_VERIFY_WRONG = '❌ Galat emoji! Dobara try karein.';
+
 interface Form {
   name: string;
   body: string;
@@ -21,6 +25,11 @@ interface Form {
   startButtonEnabled: boolean;
   startButtonText: string;
   startReply: string;
+  verifyEnabled: boolean;
+  verifyPrompt: string;
+  verifyWrongText: string;
+  verifyEmojis: string[];
+  verifyApproveJoin: boolean;
   isActive: boolean;
 }
 
@@ -30,8 +39,13 @@ const BLANK: Form = {
   imageId: null,
   buttons: [],
   startButtonEnabled: false,
-  startButtonText: '🎁 Get my free guide',
-  startReply: 'Thanks {first_name}! Here is your guide: ',
+  startButtonText: '✅ Verify & Continue',
+  startReply: 'Thanks {first_name}! Here is your link: ',
+  verifyEnabled: false,
+  verifyPrompt: DEFAULT_VERIFY_PROMPT,
+  verifyWrongText: DEFAULT_VERIFY_WRONG,
+  verifyEmojis: DEFAULT_VERIFY_EMOJIS,
+  verifyApproveJoin: false,
   isActive: true,
 };
 
@@ -43,8 +57,17 @@ const toForm = (t: Template): Form => ({
   startButtonEnabled: t.start_button_enabled,
   startButtonText: t.start_button_text || BLANK.startButtonText,
   startReply: t.start_reply,
+  verifyEnabled: Boolean(t.verify_enabled),
+  verifyPrompt: t.verify_prompt || DEFAULT_VERIFY_PROMPT,
+  verifyWrongText: t.verify_wrong_text || DEFAULT_VERIFY_WRONG,
+  verifyEmojis: t.verify_emojis?.length ? t.verify_emojis : DEFAULT_VERIFY_EMOJIS,
+  verifyApproveJoin: Boolean(t.verify_approve_join),
   isActive: t.is_active,
 });
+
+function parseEmojiList(input: string): string[] {
+  return [...new Set(input.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean))].slice(0, 24);
+}
 
 function ImageUpload({ imageId, onChange }: { imageId: number | null; onChange: (id: number | null) => void }) {
   const toast = useToast();
@@ -219,6 +242,7 @@ function Editor({ id, initial }: { id: number | null; initial: Form }) {
   const canDelete = can('templates:delete');
   const [form, setForm] = useState(initial);
   const [saved, setSaved] = useState(initial);
+  const [emojiText, setEmojiText] = useState(() => initial.verifyEmojis.join(' '));
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [leaving, setLeaving] = useState(false);
@@ -348,7 +372,87 @@ function Editor({ id, initial }: { id: number | null; initial: Form }) {
                     <Field label="Button label">
                       <input className="field" maxLength={64} aria-label="Start button label" value={form.startButtonText} onChange={(e) => set({ startButtonText: e.target.value })} />
                     </Field>
-                    <Field label="Reply sent after they press Start" hint="Leave empty to send only a short confirmation.">
+
+                    <div className="space-y-4 rounded-xl border border-line bg-subtle/40 p-4">
+                      <Switch
+                        label="Require Emoji Human Verification"
+                        hint="When clicked, the bot asks the user to tap a matching emoji from 4 randomized buttons before sending the reply"
+                        checked={form.verifyEnabled}
+                        onChange={(verifyEnabled) => set({ verifyEnabled })}
+                      />
+                      <AnimatePresence initial={false}>
+                        {form.verifyEnabled && (
+                          <motion.div
+                            initial={{ opacity: 0, height: 0 }}
+                            animate={{ opacity: 1, height: 'auto' }}
+                            exit={{ opacity: 0, height: 0 }}
+                            className="overflow-hidden"
+                          >
+                            <div className="space-y-3.5 pt-1">
+                              <Field
+                                label="Verification question"
+                                hint="Use {emoji} where the target emoji should appear (e.g. Aap human hain ya bot? Kripya is emoji ko select karein: {emoji})."
+                              >
+                                <input
+                                  className="field"
+                                  maxLength={1000}
+                                  value={form.verifyPrompt}
+                                  onChange={(e) => set({ verifyPrompt: e.target.value })}
+                                />
+                              </Field>
+
+                              <Field
+                                label="Emoji pool (space separated, at least 4)"
+                                hint={`Currently ${form.verifyEmojis.length} emojis. Each check picks 4 random emojis from this list.`}
+                              >
+                                <div className="flex gap-2">
+                                  <input
+                                    className="field flex-1"
+                                    value={emojiText}
+                                    onChange={(e) => {
+                                      setEmojiText(e.target.value);
+                                      set({ verifyEmojis: parseEmojiList(e.target.value) });
+                                    }}
+                                    placeholder="🍎 🍉 🥭 🍍 🍌 🥥 🥝 🥑"
+                                  />
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={() => {
+                                      setEmojiText(DEFAULT_VERIFY_EMOJIS.join(' '));
+                                      set({ verifyEmojis: DEFAULT_VERIFY_EMOJIS });
+                                    }}
+                                  >
+                                    Reset
+                                  </Button>
+                                </div>
+                              </Field>
+
+                              <Field label="Wrong emoji alert" hint="Shown if they tap the wrong emoji, before sending a new random set.">
+                                <input
+                                  className="field"
+                                  maxLength={180}
+                                  value={form.verifyWrongText}
+                                  onChange={(e) => set({ verifyWrongText: e.target.value })}
+                                />
+                              </Field>
+
+                              <Switch
+                                label="Approve pending group join request after verification"
+                                hint="If Auto-approve is off on the group, passing the emoji check automatically approves their join request"
+                                checked={form.verifyApproveJoin}
+                                onChange={(verifyApproveJoin) => set({ verifyApproveJoin })}
+                              />
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </div>
+
+                    <Field
+                      label={form.verifyEnabled ? 'Reply sent after they pick the right emoji' : 'Reply sent after they press Start'}
+                      hint="Leave empty to send a short confirmation."
+                    >
                       <MessageInput label="Follow-up reply" rows={4} value={form.startReply} onChange={(startReply) => set({ startReply })} />
                     </Field>
                   </div>
@@ -365,6 +469,7 @@ function Editor({ id, initial }: { id: number | null; initial: Form }) {
             body={form.body}
             imageUrl={form.imageId ? `/api/images/${form.imageId}` : null}
             buttons={previewButtons}
+            verify={form.startButtonEnabled && form.verifyEnabled ? { prompt: form.verifyPrompt, emojis: form.verifyEmojis } : undefined}
             followUp={form.startButtonEnabled ? form.startReply : undefined}
           />
           <p className="mt-3 text-center text-xs text-muted">Sample names are used. Telegram may look slightly different.</p>

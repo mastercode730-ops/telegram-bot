@@ -118,12 +118,14 @@ export function MessagePreview({
   imageUrl,
   buttons,
   followUp,
+  verify,
 }: {
   botName: string;
   body: string;
   imageUrl: string | null;
   buttons: string[];
   followUp?: string;
+  verify?: { prompt: string; emojis: string[] };
 }) {
   const split = imageUrl !== null && visibleLength(body) > 1024;
   const image = imageUrl && <img src={imageUrl} alt="Message attachment" className="max-h-56 w-full object-cover" />;
@@ -132,6 +134,14 @@ export function MessagePreview({
       {body ? formatMessage(body) : <span className="text-slate-400">Your message will appear here…</span>}
     </div>
   );
+  const sampleEmojis = verify ? (verify.emojis.length >= 4 ? verify.emojis.slice(0, 4) : ['🍍', '🍌', '🥥', '🍎']) : [];
+  const sampleTarget = sampleEmojis[3] ?? '🍎';
+  const verifyPrompt = verify
+    ? verify.prompt.includes('{emoji}')
+      ? verify.prompt.replaceAll('{emoji}', sampleTarget)
+      : `${verify.prompt} ${sampleTarget}`
+    : '';
+
   return (
     <div className="mx-auto w-full max-w-xs overflow-hidden rounded-[2rem] border-8 border-slate-900 shadow-xl dark:border-slate-700">
       <div className="flex items-center gap-2.5 bg-white px-4 py-3 dark:bg-slate-900">
@@ -158,9 +168,31 @@ export function MessagePreview({
         {buttons.map((label, i) => (
           <KeyButton key={i} label={label || 'Button'} />
         ))}
+        {verify && (
+          <>
+            <p className="mx-auto mt-3 w-fit rounded-full bg-slate-900/25 px-3 py-1 text-[11px] text-white">
+              After they tap Start
+            </p>
+            <Bubble>
+              <div className="px-3 py-2 break-words whitespace-pre-wrap">{formatMessage(verifyPrompt)}</div>
+            </Bubble>
+            <div className="grid max-w-[92%] grid-cols-4 gap-1">
+              {sampleEmojis.map((em, idx) => (
+                <div
+                  key={`${em}-${idx}`}
+                  className="rounded-lg bg-slate-900/35 py-2 text-center text-base text-white backdrop-blur"
+                >
+                  {em}
+                </div>
+              ))}
+            </div>
+          </>
+        )}
         {followUp && (
           <>
-            <p className="mx-auto mt-3 w-fit rounded-full bg-slate-900/25 px-3 py-1 text-[11px] text-white">After they tap Start</p>
+            <p className="mx-auto mt-3 w-fit rounded-full bg-slate-900/25 px-3 py-1 text-[11px] text-white">
+              {verify ? 'After they pick the right emoji' : 'After they tap Start'}
+            </p>
             <Bubble>
               <div className="px-3 py-2 break-words whitespace-pre-wrap">{formatMessage(followUp)}</div>
             </Bubble>

@@ -106,6 +106,11 @@ export interface Template {
   start_button_enabled: boolean;
   start_button_text: string;
   start_reply: string;
+  verify_enabled?: boolean;
+  verify_prompt?: string;
+  verify_wrong_text?: string;
+  verify_emojis?: string[];
+  verify_approve_join?: boolean;
   is_active: boolean;
   updated_at: string;
   group_count: number;

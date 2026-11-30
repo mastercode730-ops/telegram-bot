@@ -114,6 +114,11 @@ CREATE TABLE IF NOT EXISTS templates (
   start_button_enabled boolean NOT NULL DEFAULT false,
   start_button_text text NOT NULL DEFAULT '',
   start_reply text NOT NULL DEFAULT '',
+  verify_enabled boolean NOT NULL DEFAULT false,
+  verify_prompt text NOT NULL DEFAULT 'Aap human hain ya bot? Kripya is emoji ko select karein: {emoji}',
+  verify_wrong_text text NOT NULL DEFAULT '❌ Galat emoji! Dobara try karein.',
+  verify_emojis jsonb NOT NULL DEFAULT '["🍎","🍉","🥭","🍍","🍌","🥥","🥝","🥑","🍇","🍓","🍊","🍒"]'::jsonb,
+  verify_approve_join boolean NOT NULL DEFAULT false,
   is_active boolean NOT NULL DEFAULT true,
   created_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
   deleted_at timestamptz,
@@ -124,6 +129,11 @@ CREATE TABLE IF NOT EXISTS templates (
 ALTER TABLE templates ADD COLUMN IF NOT EXISTS created_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
 ALTER TABLE templates ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 ALTER TABLE templates ADD COLUMN IF NOT EXISTS deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
+ALTER TABLE templates ADD COLUMN IF NOT EXISTS verify_enabled boolean NOT NULL DEFAULT false;
+ALTER TABLE templates ADD COLUMN IF NOT EXISTS verify_prompt text NOT NULL DEFAULT 'Aap human hain ya bot? Kripya is emoji ko select karein: {emoji}';
+ALTER TABLE templates ADD COLUMN IF NOT EXISTS verify_wrong_text text NOT NULL DEFAULT '❌ Galat emoji! Dobara try karein.';
+ALTER TABLE templates ADD COLUMN IF NOT EXISTS verify_emojis jsonb NOT NULL DEFAULT '["🍎","🍉","🥭","🍍","🍌","🥥","🥝","🥑","🍇","🍓","🍊","🍒"]'::jsonb;
+ALTER TABLE templates ADD COLUMN IF NOT EXISTS verify_approve_join boolean NOT NULL DEFAULT false;
 
 CREATE TABLE IF NOT EXISTS groups (
   chat_id bigint PRIMARY KEY,
@@ -367,4 +377,20 @@ CREATE INDEX IF NOT EXISTS audit_logs_created_idx ON audit_logs (created_at DESC
 CREATE INDEX IF NOT EXISTS audit_logs_actor_idx ON audit_logs (actor_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS audit_logs_category_idx ON audit_logs (category, created_at DESC);
 CREATE INDEX IF NOT EXISTS audit_logs_action_idx ON audit_logs (action, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS verification_challenges (
+  id serial PRIMARY KEY,
+  bot_id integer NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+  telegram_id bigint NOT NULL REFERENCES members(telegram_id) ON DELETE CASCADE,
+  template_id integer NOT NULL REFERENCES templates(id) ON DELETE CASCADE,
+  group_id bigint,
+  group_title text NOT NULL DEFAULT '',
+  target_emoji text NOT NULL,
+  options jsonb NOT NULL DEFAULT '[]'::jsonb,
+  message_id bigint,
+  status text NOT NULL DEFAULT 'pending',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS verify_challenges_lookup_idx ON verification_challenges (bot_id, telegram_id, status, id DESC);
 `;

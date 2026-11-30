@@ -27,6 +27,11 @@ export interface TemplateRow {
   start_button_enabled: boolean;
   start_button_text: string;
   start_reply: string;
+  verify_enabled?: boolean;
+  verify_prompt?: string;
+  verify_wrong_text?: string;
+  verify_emojis?: string[];
+  verify_approve_join?: boolean;
   is_active: boolean;
 }
 
@@ -79,12 +84,18 @@ export async function sendText(
   source: ChatSource,
   body: string,
   vars: Vars = buildVars({}, ''),
+  reply_markup?: InlineKeyboard,
 ) {
   const out = render(body, vars);
   if (out.length > TEXT_LIMIT) throw new Error(`Message is longer than ${TEXT_LIMIT} characters`);
   await throttle(botId);
-  const sent = await api.sendMessage(chatId, out.html, { parse_mode: 'HTML' });
-  await recordOutgoing(db, botId, chatId, source, sent, { text: out.plain });
+  const sent = await api.sendMessage(chatId, out.html, {
+    parse_mode: 'HTML',
+    ...(reply_markup ? { reply_markup } : {}),
+  });
+  const buttons = reply_markup?.inline_keyboard.flat().map((b) => ({ text: b.text, url: 'url' in b ? b.url : undefined }));
+  await recordOutgoing(db, botId, chatId, source, sent, { text: out.plain, buttons });
+  return sent;
 }
 
 /** Sends exactly what an admin typed, with no formatting or placeholders. */

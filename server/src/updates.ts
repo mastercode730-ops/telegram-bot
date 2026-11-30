@@ -1,3 +1,5 @@
+import { randomInt } from 'node:crypto';
+import { GrammyError, InlineKeyboard } from 'grammy';
 import type { Update } from 'grammy/types';
 import { describeMessage, saveChatMessage } from './chat.js';
 import type { Db } from './db.js';
@@ -17,10 +19,28 @@ import type { Worker } from './worker.js';
 export const ALLOWED_UPDATES = [
   'message',
   'edited_message',
+  'callback_query',
   'chat_join_request',
   'chat_member',
   'my_chat_member',
 ] as const;
+
+export const DEFAULT_VERIFY_EMOJIS = ['🍎', '🍉', '🥭', '🍍', '🍌', '🥥', '🥝', '🥑', '🍇', '🍓', '🍊', '🍒'];
+export const DEFAULT_VERIFY_PROMPT = 'Aap human hain ya bot? Kripya is emoji ko select karein: {emoji}';
+export const DEFAULT_VERIFY_WRONG = '❌ Galat emoji! Dobara try karein.';
+
+function pickChallenge(pool?: string[] | null): { target: string; options: string[] } {
+  const unique = [...new Set((pool ?? []).map((e) => e.trim()).filter(Boolean))];
+  const source = unique.length >= 4 ? [...unique] : [...DEFAULT_VERIFY_EMOJIS];
+  // Fisher-Yates shuffle with crypto.randomInt
+  for (let i = source.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1);
+    [source[i], source[j]] = [source[j], source[i]];
+  }
+  const options = source.slice(0, 4);
+  const target = options[randomInt(options.length)];
+  return { target, options };
+}
 
 type Message = NonNullable<Update['message']>;
 
@@ -52,6 +72,7 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
   };
 
   async function route(update: Update) {
+    if (update.callback_query) return onCallbackQuery(update.callback_query);
     if (update.chat_join_request) return onJoinRequest(update.update_id, update.chat_join_request);
     if (update.chat_member) return onChatMember(update.chat_member);
     if (update.my_chat_member) return onMyChatMember(update.my_chat_member);
@@ -172,7 +193,7 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
     try {
       if (name === 'privacy') return await sendText(db, botId, bot.api, msg.chat.id, 'auto', privacyText);
       if (name !== 'start') return;
-      if (payload && (await sendStartReply(from.id, msg.chat.id, payload))) return;
+      if (await sendStartReply(from.id, msg.chat.id, payload)) return;
       await sendText(
         db,
         botId,
@@ -197,31 +218,173 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
     );
   }
 
-  /** Sends the follow-up promised by a template's Start button, only to people who received that welcome from this bot. */
-  async function sendStartReply(telegramId: number, chatId: number, payload: string) {
-    const id = Number(payload.match(/^w_(\d{1,9})$/)?.[1]);
-    if (!id) return false;
-    const row = await db.one<TemplateRow & { group_id: number | null; group_title: string | null }>(
-      `SELECT t.*, l.chat_id AS group_id, g.title AS group_title FROM message_logs l
-       JOIN templates t ON t.id = l.template_id AND t.deleted_at IS NULL
-       LEFT JOIN groups g ON g.chat_id = l.chat_id AND g.deleted_at IS NULL AND g.is_approved = true
-       WHERE l.bot_id = $1 AND l.telegram_id = $2 AND l.template_id = $3 AND l.status = 'sent'
-         AND l.kind IN ('welcome', 'test', 'scheduled') AND l.deleted_at IS NULL
-       ORDER BY l.id DESC LIMIT 1`,
-      [botId, telegramId, id],
-    );
-    if (!row?.start_reply.trim()) return false;
+  type StartTemplateRow = TemplateRow & { group_id: number | null; group_title: string | null };
+
+  async function deliverStartReply(telegramId: number, chatId: number, row: StartTemplateRow) {
     const member = await db.one('SELECT first_name, last_name, username FROM members WHERE telegram_id = $1', [
       telegramId,
     ]);
+    const replyBody = row.start_reply.trim() || "✅ Verified! You're all set.";
     const log = { botId, telegramId, chatId: row.group_id, template: row, kind: 'start_reply' as const };
     try {
       const vars = buildVars(member ?? {}, row.group_title ?? '');
-      await sendText(db, botId, bot.api!, chatId, 'start_reply', row.start_reply, vars);
+      await sendText(db, botId, bot.api!, chatId, 'start_reply', replyBody, vars);
       await addLog(db, { ...log, status: 'sent' });
     } catch (err) {
       await addLog(db, { ...log, status: 'failed', detail: describeError(err) });
     }
+  }
+
+  async function sendEmojiChallenge(telegramId: number, chatId: number, row: StartTemplateRow) {
+    const { target, options } = pickChallenge(row.verify_emojis);
+    await db.query(
+      `UPDATE verification_challenges SET status = 'superseded', updated_at = now()
+       WHERE bot_id = $1 AND telegram_id = $2 AND status = 'pending'`,
+      [botId, telegramId],
+    );
+    const created = await db.one<{ id: number }>(
+      `INSERT INTO verification_challenges (bot_id, telegram_id, template_id, group_id, group_title, target_emoji, options)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::text::jsonb) RETURNING id`,
+      [botId, telegramId, row.id, row.group_id, row.group_title ?? '', target, JSON.stringify(options)],
+    );
+    const kb = new InlineKeyboard();
+    options.forEach((emoji, idx) => kb.text(emoji, `ev:${created!.id}:${idx}`));
+    const member = await db.one('SELECT first_name, last_name, username FROM members WHERE telegram_id = $1', [
+      telegramId,
+    ]);
+    const promptTpl = (row.verify_prompt || DEFAULT_VERIFY_PROMPT).trim();
+    const promptText = promptTpl.includes('{emoji}') ? promptTpl.replaceAll('{emoji}', target) : `${promptTpl} ${target}`;
+    const vars = buildVars(member ?? {}, row.group_title ?? '');
+    const sent = await sendText(db, botId, bot.api!, chatId, 'auto', promptText, vars, kb);
+    await db.query('UPDATE verification_challenges SET message_id = $2 WHERE id = $1', [created!.id, sent.message_id]);
+  }
+
+  async function onCallbackQuery(cq: NonNullable<Update['callback_query']>) {
+    if (!bot.api) return;
+    const data = cq.data ?? '';
+    const match = data.match(/^ev:(\d+):(\d)$/);
+    if (!match) {
+      await bot.api.answerCallbackQuery(cq.id).catch(() => {});
+      return;
+    }
+    const challengeId = Number(match[1]);
+    const chosenIdx = Number(match[2]);
+    const telegramId = cq.from.id;
+    const chatId = cq.message?.chat.id ?? telegramId;
+
+    await upsertMember(db, cq.from);
+    await setMemberBotReachability(db, botId, telegramId, 'reachable');
+
+    const ch = await db.one<{
+      id: number;
+      template_id: number;
+      group_id: number | null;
+      group_title: string;
+      target_emoji: string;
+      options: string[];
+      message_id: number | null;
+      status: string;
+    }>(
+      `SELECT id, template_id, group_id, group_title, target_emoji, options, message_id, status
+       FROM verification_challenges WHERE id = $1 AND bot_id = $2 AND telegram_id = $3`,
+      [challengeId, botId, telegramId],
+    );
+    if (!ch || ch.status !== 'pending') {
+      await bot.api.answerCallbackQuery(cq.id, { text: 'This verification has already been completed or expired.' }).catch(() => {});
+      return;
+    }
+
+    const tpl = await db.one<TemplateRow>('SELECT * FROM templates WHERE id = $1 AND deleted_at IS NULL', [ch.template_id]);
+    const chosen = ch.options[chosenIdx];
+    const clearButtons = async () => {
+      const msgId = cq.message?.message_id ?? ch.message_id;
+      if (msgId) {
+        await bot.api!.editMessageReplyMarkup(chatId, msgId, { reply_markup: { inline_keyboard: [] } }).catch(() => {});
+      }
+    };
+
+    if (chosen === ch.target_emoji) {
+      await db.query(`UPDATE verification_challenges SET status = 'passed', updated_at = now() WHERE id = $1`, [ch.id]);
+      await bot.api.answerCallbackQuery(cq.id, { text: '✅ Verified!' }).catch(() => {});
+      await clearButtons();
+      if (tpl) {
+        await deliverStartReply(telegramId, chatId, {
+          ...tpl,
+          group_id: ch.group_id,
+          group_title: ch.group_title || null,
+        });
+        // Optional: also approve their pending group join request once verified as human.
+        if (tpl.verify_approve_join && ch.group_id) {
+          const pending = await db.one<{ id: number }>(
+            `SELECT id FROM memberships WHERE chat_id = $1 AND telegram_id = $2 AND status = 'pending' AND deleted_at IS NULL`,
+            [ch.group_id, telegramId],
+          );
+          if (pending) {
+            try {
+              await bot.api.approveChatJoinRequest(ch.group_id, telegramId);
+              await markJoined(db, ch.group_id, telegramId);
+              await db.query(
+                `UPDATE join_jobs SET approval_status = 'approved'
+                 WHERE chat_id = $1 AND telegram_id = $2 AND approval_status IN ('waiting_manual', 'failed')`,
+                [ch.group_id, telegramId],
+              );
+            } catch (err) {
+              if (err instanceof GrammyError && /USER_ALREADY_PARTICIPANT/.test(err.description)) {
+                await markJoined(db, ch.group_id, telegramId);
+              }
+            }
+          }
+        }
+      }
+      return;
+    }
+
+    // Wrong emoji tapped: notify user and send a fresh randomized emoji challenge.
+    await db.query(`UPDATE verification_challenges SET status = 'failed', updated_at = now() WHERE id = $1`, [ch.id]);
+    const wrongText = (tpl?.verify_wrong_text || DEFAULT_VERIFY_WRONG).slice(0, 190);
+    await bot.api.answerCallbackQuery(cq.id, { text: wrongText }).catch(() => {});
+    await clearButtons();
+    if (tpl) {
+      await sendEmojiChallenge(telegramId, chatId, {
+        ...tpl,
+        group_id: ch.group_id,
+        group_title: ch.group_title || null,
+      });
+    }
+  }
+
+  /** Sends the follow-up (or emoji human verification first) promised by a template's Start button. */
+  async function sendStartReply(telegramId: number, chatId: number, payload?: string) {
+    const explicitId = payload ? Number(payload.match(/^w_(\d{1,9})$/)?.[1]) : 0;
+    if (payload && !explicitId) return false;
+
+    const row = explicitId
+      ? await db.one<StartTemplateRow>(
+          `SELECT t.*, l.chat_id AS group_id, g.title AS group_title FROM message_logs l
+           JOIN templates t ON t.id = l.template_id AND t.deleted_at IS NULL
+           LEFT JOIN groups g ON g.chat_id = l.chat_id AND g.deleted_at IS NULL AND g.is_approved = true
+           WHERE l.bot_id = $1 AND l.telegram_id = $2 AND l.template_id = $3 AND l.status = 'sent'
+             AND l.kind IN ('welcome', 'test', 'scheduled') AND l.deleted_at IS NULL
+           ORDER BY l.id DESC LIMIT 1`,
+          [botId, telegramId, explicitId],
+        )
+      : await db.one<StartTemplateRow>(
+          `SELECT t.*, l.chat_id AS group_id, g.title AS group_title FROM message_logs l
+           JOIN templates t ON t.id = l.template_id AND t.deleted_at IS NULL AND t.verify_enabled = true
+           LEFT JOIN groups g ON g.chat_id = l.chat_id AND g.deleted_at IS NULL AND g.is_approved = true
+           WHERE l.bot_id = $1 AND l.telegram_id = $2 AND l.status = 'sent'
+             AND l.kind IN ('welcome', 'test', 'scheduled') AND l.deleted_at IS NULL
+           ORDER BY l.id DESC LIMIT 1`,
+          [botId, telegramId],
+        );
+
+    if (!row) return false;
+    if (row.verify_enabled) {
+      await sendEmojiChallenge(telegramId, chatId, row);
+      return true;
+    }
+    if (!row.start_reply.trim()) return false;
+    await deliverStartReply(telegramId, chatId, row);
     return true;
   }
 
