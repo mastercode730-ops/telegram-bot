@@ -23,6 +23,8 @@ interface BotDbRow {
   first_name: string | null;
   mode: 'polling' | 'webhook';
   is_active: boolean;
+  owner_admin_id: number | null;
+  owner_username?: string | null;
   group_count: number;
   chat_count: number;
   created_at: Date;
@@ -56,6 +58,8 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
       first_name: state.bot?.name ?? row.first_name,
       mode: row.mode,
       is_active: row.is_active,
+      owner_admin_id: row.owner_admin_id ?? null,
+      owner_username: row.owner_username ?? null,
       token_hint: tokenHint,
       connected: row.is_active && state.connected,
       error: row.is_active ? state.error : null,
@@ -70,12 +74,13 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
     const admin = req.admin!;
     if (isSuperAdmin(admin)) {
       const rows = await db.query<BotDbRow>(
-        `SELECT b.*,
+        `SELECT b.*, a.username AS owner_username,
            (SELECT count(*) FROM groups g WHERE g.bot_id = b.id AND g.deleted_at IS NULL) AS group_count,
            (SELECT count(DISTINCT cm.telegram_id) FROM chat_messages cm
             JOIN members m ON m.telegram_id = cm.telegram_id AND m.deleted_at IS NULL
             WHERE cm.bot_id = b.id AND cm.deleted_at IS NULL) AS chat_count
          FROM bots b
+         LEFT JOIN admins a ON a.id = b.owner_admin_id AND a.deleted_at IS NULL
          WHERE b.deleted_at IS NULL
          ORDER BY b.id ASC`,
       );
@@ -187,9 +192,15 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
         token: botTokenSchema.optional(),
         mode: z.enum(['polling', 'webhook']).optional(),
         isActive: z.boolean().optional(),
+        ownerAdminId: z.number().int().positive().nullable().optional(),
       })
       .refine(
-        (v) => v.name !== undefined || v.token !== undefined || v.mode !== undefined || v.isActive !== undefined,
+        (v) =>
+          v.name !== undefined ||
+          v.token !== undefined ||
+          v.mode !== undefined ||
+          v.isActive !== undefined ||
+          v.ownerAdminId !== undefined,
         { message: 'Provide at least one field to update' },
       )
       .parse(req.body);
@@ -222,6 +233,7 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
          first_name = COALESCE($6, first_name),
          mode = COALESCE($7, mode),
          is_active = COALESCE($8, is_active),
+         owner_admin_id = CASE WHEN $9::boolean THEN $10::integer ELSE owner_admin_id END,
          updated_at = now()
        WHERE id = $1`,
       [
@@ -233,6 +245,8 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
         info?.name ?? null,
         body.mode ?? null,
         body.isActive ?? null,
+        body.ownerAdminId !== undefined,
+        body.ownerAdminId ?? null,
       ],
     );
 

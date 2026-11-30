@@ -33,6 +33,8 @@ function AssignmentPickers({
   onCanBroadcastGroupsChange,
   canManageGroupTemplates,
   onCanManageGroupTemplatesChange,
+  telegramUsername,
+  onTelegramUsernameChange,
   groups,
   templates,
   selectedGroups,
@@ -50,6 +52,8 @@ function AssignmentPickers({
   onCanBroadcastGroupsChange: (v: boolean) => void;
   canManageGroupTemplates: boolean;
   onCanManageGroupTemplatesChange: (v: boolean) => void;
+  telegramUsername: string;
+  onTelegramUsernameChange: (v: string) => void;
   groups: Group[];
   templates: Template[];
   selectedGroups: number[];
@@ -85,6 +89,19 @@ function AssignmentPickers({
           onChange={onCanBroadcastGroupsChange}
         />
       </div>
+
+      <Field
+        label="Admin's Telegram @username (optional)"
+        hint="When this Admin adds the bot to a Telegram group, it auto-connects to their portal up to their Max groups limit."
+      >
+        <input
+          className="field"
+          maxLength={64}
+          placeholder="e.g. @client_handle"
+          value={telegramUsername}
+          onChange={(e) => onTelegramUsernameChange(e.target.value)}
+        />
+      </Field>
 
       <Field
         label="Max groups limit"
@@ -196,6 +213,7 @@ function CreateUserModal({
   const [canScheduleMessages, setCanScheduleMessages] = useState(true);
   const [canBroadcastGroups, setCanBroadcastGroups] = useState(false);
   const [canManageGroupTemplates, setCanManageGroupTemplates] = useState(false);
+  const [telegramUsername, setTelegramUsername] = useState('');
   const [groupIds, setGroupIds] = useState<number[]>([]);
   const [templateIds, setTemplateIds] = useState<number[]>([]);
   const [show, setShow] = useState(false);
@@ -215,6 +233,7 @@ function CreateUserModal({
           canScheduleMessages: role === 'admin' ? canScheduleMessages : true,
           canBroadcastGroups: role === 'admin' ? canBroadcastGroups : true,
           canManageGroupTemplates: role === 'admin' ? canManageGroupTemplates : true,
+          telegramUsername: role === 'admin' ? telegramUsername.trim() || null : null,
           groupIds: role === 'admin' ? groupIds : [],
           templateIds: role === 'admin' ? templateIds : [],
         },
@@ -229,6 +248,7 @@ function CreateUserModal({
       setCanScheduleMessages(true);
       setCanBroadcastGroups(false);
       setCanManageGroupTemplates(false);
+      setTelegramUsername('');
       setGroupIds([]);
       setTemplateIds([]);
       setShow(false);
@@ -307,6 +327,8 @@ function CreateUserModal({
             onCanBroadcastGroupsChange={setCanBroadcastGroups}
             canManageGroupTemplates={canManageGroupTemplates}
             onCanManageGroupTemplatesChange={setCanManageGroupTemplates}
+            telegramUsername={telegramUsername}
+            onTelegramUsernameChange={setTelegramUsername}
             groups={groups}
             templates={templates}
             selectedGroups={groupIds}
@@ -347,6 +369,7 @@ function AccessModal({
   const [canScheduleMessages, setCanScheduleMessages] = useState(true);
   const [canBroadcastGroups, setCanBroadcastGroups] = useState(false);
   const [canManageGroupTemplates, setCanManageGroupTemplates] = useState(false);
+  const [telegramUsername, setTelegramUsername] = useState('');
   const [groupIds, setGroupIds] = useState<number[]>([]);
   const [templateIds, setTemplateIds] = useState<number[]>([]);
 
@@ -357,6 +380,7 @@ function AccessModal({
     setCanScheduleMessages(target.can_schedule_messages);
     setCanBroadcastGroups(Boolean(target.can_broadcast_groups));
     setCanManageGroupTemplates(Boolean(target.can_manage_group_templates));
+    setTelegramUsername(target.telegram_username ? `@${target.telegram_username}` : '');
     setGroupIds(target.group_ids ?? []);
     setTemplateIds(target.template_ids ?? []);
   }, [target]);
@@ -373,6 +397,7 @@ function AccessModal({
           canScheduleMessages,
           canBroadcastGroups,
           canManageGroupTemplates,
+          telegramUsername: telegramUsername.trim() || null,
           groupIds,
           templateIds,
         },
@@ -405,6 +430,8 @@ function AccessModal({
           onCanBroadcastGroupsChange={setCanBroadcastGroups}
           canManageGroupTemplates={canManageGroupTemplates}
           onCanManageGroupTemplatesChange={setCanManageGroupTemplates}
+          telegramUsername={telegramUsername}
+          onTelegramUsernameChange={setTelegramUsername}
           groups={groups}
           templates={templates}
           selectedGroups={groupIds}
@@ -646,6 +673,7 @@ export default function Users() {
                       {account.role === 'admin' && (
                         <>
                           {' · '}
+                          {account.telegram_username && `Telegram @${account.telegram_username} · `}
                           {assignedGroupNames ? `Assigned: ${assignedGroupNames}` : 'No groups assigned yet'}
                           {(account.template_ids?.length ?? 0) > 0 &&
                             ` · ${account.template_ids.length} shared template${account.template_ids.length === 1 ? '' : 's'}`}

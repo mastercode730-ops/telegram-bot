@@ -1254,6 +1254,61 @@ test('admin self-service group addition: Admin can add and auto-approve groups u
   assert.equal((await request('POST', '/groups', { chat: '-100667' }, staff2Cookie)).status, 403);
 });
 
+test('telegram auto-claim: when Admin adds bot in Telegram, group auto-appears in portal within limit, and waits for Super Admin once limit is hit', async () => {
+  const staff2Row = (await request('GET', '/users')).body.find((u: any) => u.username === 'staff2');
+  // Link staff2's Telegram handle (@staff2_tg) and raise maxGroups from 2 to 3 (currently 2 / 3 -> 1 free slot!).
+  assert.equal(
+    (await request('PATCH', `/users/${staff2Row.id}`, { maxGroups: 3, telegramUsername: '@staff2_tg' })).status,
+    200,
+  );
+
+  // 1. staff2 adds the bot to a brand-new Telegram group (-100910) -> within limit (3/3), auto-approved & auto-assigned!
+  await handle({
+    update_id: ++updateId,
+    my_chat_member: {
+      chat: { id: -100910, type: 'supergroup', title: 'Auto Added Group' },
+      from: { id: 9100, is_bot: false, first_name: 'Staff2', username: 'staff2_tg' },
+      date: now(),
+      old_chat_member: { status: 'left' },
+      new_chat_member: { status: 'administrator', can_invite_users: true },
+    },
+  } as unknown as Update);
+
+  const staff2GroupsAfter = (await request('GET', '/groups', undefined, staff2Cookie)).body;
+  const autoGrp = staff2GroupsAfter.find((g: any) => g.chat_id === -100910);
+  assert.ok(autoGrp, 'Telegram-added group within limit must automatically appear in Admin portal');
+  assert.equal(autoGrp.is_approved, true);
+
+  // 2. Now staff2 is at 3 / 3 limit -> adding another Telegram group (-100911) must NOT auto-add; it waits for Super Admin!
+  await handle({
+    update_id: ++updateId,
+    my_chat_member: {
+      chat: { id: -100911, type: 'supergroup', title: 'Over Limit Group' },
+      from: { id: 9100, is_bot: false, first_name: 'Staff2', username: 'staff2_tg' },
+      date: now(),
+      old_chat_member: { status: 'left' },
+      new_chat_member: { status: 'administrator', can_invite_users: true },
+    },
+  } as unknown as Update);
+
+  const staff2GroupsOverflow = (await request('GET', '/groups', undefined, staff2Cookie)).body;
+  assert.equal(
+    staff2GroupsOverflow.some((g: any) => g.chat_id === -100911),
+    false,
+    'Over-limit group must NOT auto-appear for Admin',
+  );
+  const superGroups = (await request('GET', '/groups')).body;
+  const heldGrp = superGroups.find((g: any) => g.chat_id === -100911);
+  assert.ok(heldGrp, 'Super Admin must see over-limit group');
+  assert.equal(heldGrp.is_approved, false, 'Over-limit group must stay awaiting Super Admin approval');
+
+  // Audit logs record both group.auto_added and group.limit_reached!
+  const grpAudit = await request('GET', '/audit-logs?category=groups&pageSize=50');
+  const actions = new Set(grpAudit.body.items.map((i: any) => i.action));
+  assert.ok(actions.has('group.auto_added'));
+  assert.ok(actions.has('group.limit_reached'));
+});
+
 test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {
   const login1 = await request('POST', '/auth/login', { username: 'admin', password: 'password123' }, '');
   assert.equal(login1.status, 200);

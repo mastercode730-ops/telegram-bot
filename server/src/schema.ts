@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS admins (
   can_schedule_messages boolean NOT NULL DEFAULT true,
   can_broadcast_groups boolean NOT NULL DEFAULT false,
   can_manage_group_templates boolean NOT NULL DEFAULT false,
+  telegram_id bigint,
+  telegram_username text,
   deleted_at timestamptz,
   deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now()
@@ -60,6 +62,9 @@ UPDATE admins SET can_manage_group_templates = (role = 'super_admin') WHERE can_
 ALTER TABLE admins ALTER COLUMN can_manage_group_templates SET DEFAULT false;
 ALTER TABLE admins ALTER COLUMN can_manage_group_templates SET NOT NULL;
 
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS telegram_id bigint;
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS telegram_username text;
+
 ALTER TABLE admins ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 ALTER TABLE admins ADD COLUMN IF NOT EXISTS deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
 
@@ -88,12 +93,14 @@ CREATE TABLE IF NOT EXISTS bots (
   mode text NOT NULL DEFAULT 'polling' CHECK (mode IN ('polling', 'webhook')),
   webhook_secret text NOT NULL DEFAULT '',
   is_active boolean NOT NULL DEFAULT true,
+  owner_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
   created_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
   deleted_at timestamptz,
   deleted_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE bots ADD COLUMN IF NOT EXISTS owner_admin_id integer REFERENCES admins(id) ON DELETE SET NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS bots_tg_bot_id_active_idx ON bots (tg_bot_id) WHERE deleted_at IS NULL AND tg_bot_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS images (

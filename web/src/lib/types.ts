@@ -46,6 +46,8 @@ export interface AdminAccount {
   can_schedule_messages: boolean;
   can_broadcast_groups: boolean;
   can_manage_group_templates: boolean;
+  telegram_id?: number | null;
+  telegram_username?: string | null;
   group_ids: number[];
   template_ids: number[];
   created_at: string;
@@ -59,6 +61,8 @@ export interface BotAccount {
   first_name: string | null;
   mode?: 'polling' | 'webhook';
   is_active: boolean;
+  owner_admin_id?: number | null;
+  owner_username?: string | null;
   token_hint?: string;
   connected: boolean;
   error?: string | null;

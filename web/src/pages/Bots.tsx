@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Bot,
   Camera,
@@ -33,7 +33,7 @@ import {
   Switch,
 } from '../components/ui';
 import { api } from '../lib/api';
-import type { BotAccount } from '../lib/types';
+import type { AdminAccount, BotAccount } from '../lib/types';
 
 function AddBotModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const toast = useToast();
@@ -127,17 +127,30 @@ function AddBotModal({ open, onClose }: { open: boolean; onClose: () => void }) 
   );
 }
 
-function EditBotModal({ bot, onClose }: { bot: BotAccount | null; onClose: () => void }) {
+function EditBotModal({
+  bot,
+  admins,
+  onClose,
+}: {
+  bot: BotAccount | null;
+  admins: AdminAccount[];
+  onClose: () => void;
+}) {
   const toast = useToast();
   const client = useQueryClient();
   const [name, setName] = useState(bot?.name ?? '');
   const [token, setToken] = useState('');
   const [showToken, setShowToken] = useState(false);
   const [mode, setMode] = useState<'polling' | 'webhook'>(bot?.mode ?? 'polling');
+  const [ownerAdminId, setOwnerAdminId] = useState<string>(bot?.owner_admin_id ? String(bot.owner_admin_id) : '');
 
   const save = useMutation({
     mutationFn: () => {
-      const body: Record<string, unknown> = { name: name.trim(), mode };
+      const body: Record<string, unknown> = {
+        name: name.trim(),
+        mode,
+        ownerAdminId: ownerAdminId ? Number(ownerAdminId) : null,
+      };
       if (token.trim()) body.token = token.trim();
       return api<BotAccount>(`/bots/${bot!.id}`, { method: 'PATCH', body });
     },
@@ -190,6 +203,22 @@ function EditBotModal({ bot, onClose }: { bot: BotAccount | null; onClose: () =>
           <select className="field" value={mode} onChange={(e) => setMode(e.target.value as 'polling' | 'webhook')}>
             <option value="polling">Polling</option>
             <option value="webhook">Webhook</option>
+          </select>
+        </Field>
+
+        <Field
+          label="Dedicated Admin owner (optional)"
+          hint="If set, any Telegram group where this bot is added automatically connects to this Admin (up to their group limit)."
+        >
+          <select className="field" value={ownerAdminId} onChange={(e) => setOwnerAdminId(e.target.value)}>
+            <option value="">Shared / None</option>
+            {admins
+              .filter((a) => a.role === 'admin')
+              .map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.username} (limit: {a.max_groups} groups)
+                </option>
+              ))}
           </select>
         </Field>
 
@@ -310,7 +339,7 @@ function BotCard({ bot, index, onEdit }: { bot: BotAccount; index: number; onEdi
         </div>
       </dl>
 
-      <div className="flex gap-5 text-sm">
+      <div className="flex flex-wrap items-center gap-5 text-sm">
         <Link to={`/groups?botId=${bot.id}`} className="inline-flex items-center gap-1.5 hover:text-accent">
           <UsersRound className="size-4 text-muted" />
           <b>{bot.group_count ?? 0}</b>
@@ -321,6 +350,7 @@ function BotCard({ bot, index, onEdit }: { bot: BotAccount; index: number; onEdi
           <b>{bot.chat_count ?? 0}</b>
           <span className="text-muted">chat{(bot.chat_count ?? 0) === 1 ? '' : 's'}</span>
         </Link>
+        {bot.owner_username && <Badge tone="blue">Owner: {bot.owner_username}</Badge>}
       </div>
 
       <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-line pt-4">
@@ -392,6 +422,7 @@ function BotCard({ bot, index, onEdit }: { bot: BotAccount; index: number; onEdi
 
 export default function Bots() {
   const bots = useBots();
+  const users = useQuery({ queryKey: ['users'], queryFn: () => api<AdminAccount[]>('/users') });
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<BotAccount | null>(null);
 
@@ -455,7 +486,7 @@ export default function Bots() {
       </div>
 
       <AddBotModal open={adding} onClose={() => setAdding(false)} />
-      <EditBotModal key={editing?.id ?? 'none'} bot={editing} onClose={() => setEditing(null)} />
+      <EditBotModal key={editing?.id ?? 'none'} bot={editing} admins={users.data ?? []} onClose={() => setEditing(null)} />
     </>
   );
 }

@@ -154,6 +154,104 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
     }
   }
 
+  async function tryAutoClaimGroup(chatId: number, groupTitle: string, actor: { id: number; username?: string }) {
+    const grp = await db.one<{ is_approved: boolean }>(
+      'SELECT is_approved FROM groups WHERE chat_id = $1 AND deleted_at IS NULL',
+      [chatId],
+    );
+    if (!grp || grp.is_approved) return;
+    if (await db.one('SELECT 1 FROM admin_groups WHERE chat_id = $1', [chatId])) return;
+
+    const actorUsername = actor.username?.trim().replace(/^@/, '') || null;
+
+    // If a Super Admin linked to this Telegram account added the bot, leave it owned by Super Admin.
+    const matchedSuper = await db.one(
+      `SELECT id FROM admins
+       WHERE role = 'super_admin' AND deleted_at IS NULL
+         AND (telegram_id = $1 OR ($2::text IS NOT NULL AND lower(telegram_username) = lower($2)))
+       LIMIT 1`,
+      [actor.id, actorUsername],
+    );
+    if (matchedSuper) return;
+
+    // Priority 1: Match Admin by linked Telegram ID or @username.
+    let target = await db.one<{ id: number; username: string; max_groups: number }>(
+      `SELECT id, username, max_groups FROM admins
+       WHERE role = 'admin' AND deleted_at IS NULL
+         AND (telegram_id = $1 OR ($2::text IS NOT NULL AND lower(telegram_username) = lower($2)))
+       ORDER BY id ASC LIMIT 1`,
+      [actor.id, actorUsername],
+    );
+
+    // Priority 2: Match dedicated Admin owner assigned to this bot.
+    if (!target) {
+      target = await db.one<{ id: number; username: string; max_groups: number }>(
+        `SELECT a.id, a.username, a.max_groups
+         FROM bots b JOIN admins a ON a.id = b.owner_admin_id
+         WHERE b.id = $1 AND a.role = 'admin' AND a.deleted_at IS NULL`,
+        [botId],
+      );
+    }
+
+    // Priority 3: If there is exactly one active Admin in the portal, attribute cleanly to that Admin.
+    if (!target) {
+      const admins = await db.query<{ id: number; username: string; max_groups: number }>(
+        `SELECT id, username, max_groups FROM admins WHERE role = 'admin' AND deleted_at IS NULL ORDER BY id ASC LIMIT 2`,
+      );
+      if (admins.length === 1) target = admins[0];
+    }
+
+    if (!target) return;
+
+    const countRow = await db.one<{ n: number }>(
+      `SELECT count(*)::int AS n FROM admin_groups ag JOIN groups g ON g.chat_id = ag.chat_id
+       WHERE ag.admin_id = $1 AND g.deleted_at IS NULL`,
+      [target.id],
+    );
+    const used = countRow?.n ?? 0;
+
+    if (used < target.max_groups) {
+      await db.tx(async (q) => {
+        await q.query(
+          `UPDATE groups SET is_approved = true, created_by_admin_id = COALESCE(created_by_admin_id, $2), updated_at = now()
+           WHERE chat_id = $1`,
+          [chatId, target!.id],
+        );
+        await q.query('INSERT INTO admin_groups (admin_id, chat_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [
+          target!.id,
+          chatId,
+        ]);
+      });
+      await db.query(
+        `INSERT INTO audit_logs (actor_id, actor_username, actor_role, action, category, target_type, target_id, target_label, summary, meta)
+         VALUES ($1, $2, 'admin', 'group.auto_added', 'groups', 'group', $3, $4, $5, $6::text::jsonb)`,
+        [
+          target.id,
+          target.username,
+          String(chatId),
+          groupTitle,
+          `Auto-connected Telegram group "${groupTitle}" (${used + 1} / ${target.max_groups} limit)`,
+          JSON.stringify({ botId, chatId, addedByTelegramId: actor.id, addedByUsername: actorUsername, used: used + 1, maxGroups: target.max_groups }),
+        ],
+      );
+      return;
+    }
+
+    // Limit reached: leave `is_approved = false` so Super Admin decides whether to approve/assign or leave.
+    await db.query(
+      `INSERT INTO audit_logs (actor_id, actor_username, actor_role, action, category, target_type, target_id, target_label, summary, meta)
+       VALUES ($1, $2, 'admin', 'group.limit_reached', 'groups', 'group', $3, $4, $5, $6::text::jsonb)`,
+      [
+        target.id,
+        target.username,
+        String(chatId),
+        groupTitle,
+        `Telegram group "${groupTitle}" held for Super Admin approval (group limit reached: ${used} / ${target.max_groups})`,
+        JSON.stringify({ botId, chatId, addedByTelegramId: actor.id, addedByUsername: actorUsername, used, maxGroups: target.max_groups }),
+      ],
+    );
+  }
+
   async function onMyChatMember(change: NonNullable<Update['my_chat_member']>) {
     if (change.chat.type === 'private') {
       const blocked = change.new_chat_member.status === 'kicked';
@@ -163,6 +261,9 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
     }
     await upsertGroup(db, change.chat, botId);
     await setBotMembership(db, change.chat.id, change.new_chat_member as { status: string; can_invite_users?: boolean });
+    if (['administrator', 'creator', 'member'].includes(change.new_chat_member.status)) {
+      await tryAutoClaimGroup(change.chat.id, change.chat.title || String(change.chat.id), change.from);
+    }
   }
 
   async function onPrivateMessage(msg: Message) {

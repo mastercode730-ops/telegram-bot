@@ -15,6 +15,8 @@ interface AdminUserRow {
   can_schedule_messages: boolean;
   can_broadcast_groups: boolean;
   can_manage_group_templates: boolean;
+  telegram_id: number | null;
+  telegram_username: string | null;
   created_at: Date;
   group_ids: number[];
   template_ids: number[];
@@ -37,7 +39,7 @@ const maxGroupsSchema = z.coerce.number().int().min(0, 'Group limit cannot be ne
 const idListSchema = z.array(z.coerce.number().int()).max(1000);
 
 const SELECT_USERS = `
-  SELECT a.id, a.username, a.role, a.max_groups, a.can_view_member_details, a.can_schedule_messages, a.can_broadcast_groups, a.can_manage_group_templates, a.created_at,
+  SELECT a.id, a.username, a.role, a.max_groups, a.can_view_member_details, a.can_schedule_messages, a.can_broadcast_groups, a.can_manage_group_templates, a.telegram_id, a.telegram_username, a.created_at,
     COALESCE((
       SELECT json_agg(ag.chat_id ORDER BY ag.assigned_at ASC)
       FROM admin_groups ag JOIN groups g ON g.chat_id = ag.chat_id
@@ -74,6 +76,14 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         canScheduleMessages: z.boolean().default(true),
         canBroadcastGroups: z.boolean().default(false),
         canManageGroupTemplates: z.boolean().default(false),
+        telegramId: z.coerce.number().int().positive().nullable().optional(),
+        telegramUsername: z
+          .string()
+          .trim()
+          .max(64)
+          .transform((v) => v.replace(/^@/, '') || null)
+          .nullable()
+          .optional(),
         groupIds: idListSchema.default([]),
         templateIds: idListSchema.default([]),
       })
@@ -105,8 +115,8 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         }
 
         const [created] = await q.query<{ id: number }>(
-          `INSERT INTO admins (username, password_hash, role, max_groups, can_view_member_details, can_schedule_messages, can_broadcast_groups, can_manage_group_templates)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+          `INSERT INTO admins (username, password_hash, role, max_groups, can_view_member_details, can_schedule_messages, can_broadcast_groups, can_manage_group_templates, telegram_id, telegram_username)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
           [
             body.username,
             passwordHash,
@@ -116,6 +126,8 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
             body.role === 'super_admin' ? true : body.canScheduleMessages,
             body.role === 'super_admin' ? true : body.canBroadcastGroups,
             body.role === 'super_admin' ? true : body.canManageGroupTemplates,
+            body.telegramId ?? null,
+            body.telegramUsername ?? null,
           ],
         );
 
@@ -170,6 +182,14 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         canScheduleMessages: z.boolean().optional(),
         canBroadcastGroups: z.boolean().optional(),
         canManageGroupTemplates: z.boolean().optional(),
+        telegramId: z.coerce.number().int().positive().nullable().optional(),
+        telegramUsername: z
+          .string()
+          .trim()
+          .max(64)
+          .transform((v) => v.replace(/^@/, '') || null)
+          .nullable()
+          .optional(),
         groupIds: idListSchema.optional(),
         templateIds: idListSchema.optional(),
       })
@@ -182,6 +202,8 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
           v.canScheduleMessages !== undefined ||
           v.canBroadcastGroups !== undefined ||
           v.canManageGroupTemplates !== undefined ||
+          v.telegramId !== undefined ||
+          v.telegramUsername !== undefined ||
           v.groupIds !== undefined ||
           v.templateIds !== undefined,
         { message: 'Provide at least one field to update' },
@@ -258,7 +280,9 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
            can_view_member_details = COALESCE($5, can_view_member_details),
            can_schedule_messages = COALESCE($6, can_schedule_messages),
            can_broadcast_groups = COALESCE($7, can_broadcast_groups),
-           can_manage_group_templates = COALESCE($8, can_manage_group_templates)
+           can_manage_group_templates = COALESCE($8, can_manage_group_templates),
+           telegram_id = CASE WHEN $9::boolean THEN $10::bigint ELSE telegram_id END,
+           telegram_username = CASE WHEN $11::boolean THEN $12::text ELSE telegram_username END
          WHERE id = $1`,
         [
           id,
@@ -269,6 +293,10 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
           body.canScheduleMessages ?? null,
           body.canBroadcastGroups ?? null,
           body.canManageGroupTemplates ?? null,
+          body.telegramId !== undefined,
+          body.telegramId ?? null,
+          body.telegramUsername !== undefined,
+          body.telegramUsername ?? null,
         ],
       );
 
