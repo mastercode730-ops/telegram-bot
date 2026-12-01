@@ -100,6 +100,12 @@ export interface Group {
   auto_send: boolean;
   auto_approve: boolean;
   invite_link: string | null;
+  description?: string;
+  pinned_message_id?: number | null;
+  pinned_text?: string;
+  pinned_button_text?: string;
+  pinned_button_url?: string;
+  pinned_updated_at?: string | null;
   is_approved: boolean;
   joined_count: number;
   pending_count: number;

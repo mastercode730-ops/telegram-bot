@@ -229,6 +229,7 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
         mode: z.enum(['polling', 'webhook']).optional(),
         isActive: z.boolean().optional(),
         ownerAdminId: z.number().int().positive().nullable().optional(),
+        syncTelegramName: z.boolean().optional(),
       })
       .refine(
         (v) =>
@@ -268,6 +269,20 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
       tokenEnc = encryptToken(body.token, config.encryptionSecret);
     }
 
+    let syncedTelegramName: string | null = null;
+    if (body.syncTelegramName && body.name) {
+      const nextTgName = body.name.trim().slice(0, 64);
+      const tokenToUse = body.token ?? decryptToken(existing.token_enc, config.encryptionSecret);
+      if (!verifyBotToken) {
+        try {
+          await createApi(tokenToUse).setMyName(nextTgName);
+        } catch (err) {
+          throw new ApiError(400, `Could not update bot name on Telegram: ${describeError(err)}`);
+        }
+      }
+      syncedTelegramName = nextTgName;
+    }
+
     await db.query(
       `UPDATE bots SET
          name = COALESCE($2, name),
@@ -286,7 +301,7 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
         tokenEnc,
         info?.id ?? null,
         info?.username ?? null,
-        info?.name ?? null,
+        syncedTelegramName ?? info?.name ?? null,
         body.mode ?? null,
         body.isActive ?? null,
         body.ownerAdminId !== undefined,

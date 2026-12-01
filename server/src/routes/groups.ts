@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
-import { GrammyError } from 'grammy';
+import { GrammyError, InlineKeyboard } from 'grammy';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
+import { buildVars, render, TEXT_LIMIT } from '../format.js';
 import {
   adminHasPermission,
   canAccessGroup,
@@ -11,6 +12,7 @@ import {
   type AuthAdmin,
 } from '../rbac.js';
 import { markJoined, setBotMembership, upsertGroup } from '../store.js';
+import { describeError } from '../telegram.js';
 import { ApiError, connectedBot, idParam, type Deps } from './common.js';
 
 export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
@@ -91,6 +93,12 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
     const me = await api.getChatMember(chat.id, info.id);
     await upsertGroup(db, chat, resolvedBotId);
     await setBotMembership(db, chat.id, me as { status: string; can_invite_users?: boolean });
+    if ('description' in chat && typeof chat.description === 'string') {
+      await db.query('UPDATE groups SET description = $2, updated_at = now() WHERE chat_id = $1', [
+        chat.id,
+        chat.description,
+      ]);
+    }
     if (approve) {
       await db.query(
         'UPDATE groups SET bot_id = $2, is_approved = true, created_by_admin_id = COALESCE(created_by_admin_id, $3), updated_at = now() WHERE chat_id = $1',
@@ -321,6 +329,188 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
       targetId: id,
       targetLabel: group.title,
       meta: { inviteLink: link.invite_link },
+    });
+    return updated;
+  });
+
+  /** Updates the Telegram group/channel description directly from the portal (requires bot admin "Change Info" permission). */
+  app.put('/groups/:id/description', { config: { permission: 'data:read' } }, async (req) => {
+    const { id } = idParam.parse(req.params);
+    const { description } = z
+      .object({ description: z.string().max(255, 'Telegram group descriptions can be at most 255 characters') })
+      .parse(req.body);
+    const group = await getGroup(req.admin!, id);
+    const { api } = connectedBot(bots, group.bot_id);
+    const trimmed = description.trim();
+    try {
+      await api.setChatDescription(id, trimmed);
+    } catch (err) {
+      if (err instanceof GrammyError) {
+        if (/chat description is not modified/i.test(err.description)) {
+          // Already matches in Telegram; still sync local DB below.
+        } else if (/not enough rights|can't change chat info|CHAT_ADMIN_REQUIRED/i.test(err.description)) {
+          throw new ApiError(
+            400,
+            'The bot needs the “Change Group/Channel Info” admin permission in Telegram to update the description.',
+          );
+        } else {
+          throw new ApiError(400, `Telegram rejected description update: ${err.description}`);
+        }
+      } else {
+        throw err;
+      }
+    }
+    await db.query('UPDATE groups SET description = $2, updated_at = now() WHERE chat_id = $1 AND deleted_at IS NULL', [
+      id,
+      trimmed,
+    ]);
+    const updated = await getGroup(req.admin!, id);
+    await recordAudit(db, req, {
+      action: 'group.description_updated',
+      category: 'groups',
+      summary: trimmed
+        ? `Updated Telegram description for "${group.title}"`
+        : `Cleared Telegram description for "${group.title}"`,
+      targetType: 'group',
+      targetId: id,
+      targetLabel: group.title,
+      meta: { length: trimmed.length },
+    });
+    return updated;
+  });
+
+  /** Posts (or updates in-place) a rich-text pinned message with masked link & optional inline URL button inside the group. */
+  app.put('/groups/:id/pinned-message', { config: { permission: 'data:read' } }, async (req) => {
+    const { id } = idParam.parse(req.params);
+    const body = z
+      .object({
+        text: z.string().trim().min(1, 'Enter the message text to post and pin').max(4000),
+        buttonText: z.string().trim().max(64).default(''),
+        buttonUrl: z.string().trim().max(500).default(''),
+        disableNotification: z.boolean().default(true),
+        pin: z.boolean().default(true),
+      })
+      .parse(req.body);
+    const group = await getGroup(req.admin!, id);
+    const { api, info } = connectedBot(bots, group.bot_id);
+    const defaultBotLink = `https://t.me/${info.username}?start=grp_${id}`;
+
+    const resolvedButtonUrl = body.buttonText ? body.buttonUrl || defaultBotLink : '';
+    if (resolvedButtonUrl && !/^(https?:\/\/|tg:\/\/)/i.test(resolvedButtonUrl)) {
+      throw new ApiError(400, 'Button URL must start with https://, http://, or tg://');
+    }
+
+    const prepared = body.text.replaceAll('{bot_link}', defaultBotLink).replaceAll('{group}', '{group_name}');
+    const out = render(prepared, buildVars({}, group.title));
+    if (out.error) throw new ApiError(400, out.error);
+    if (out.length > TEXT_LIMIT) throw new ApiError(400, `Message is longer than ${TEXT_LIMIT} characters`);
+
+    const reply_markup = body.buttonText
+      ? new InlineKeyboard().url(body.buttonText, resolvedButtonUrl)
+      : undefined;
+
+    let messageId: number | null = group.pinned_message_id ? Number(group.pinned_message_id) : null;
+    let editedInPlace = false;
+
+    if (messageId) {
+      try {
+        await api.editMessageText(id, messageId, out.html, {
+          parse_mode: 'HTML',
+          reply_markup,
+          link_preview_options: { is_disabled: true },
+        });
+        editedInPlace = true;
+      } catch (err) {
+        if (err instanceof GrammyError && /message is not modified/i.test(err.description)) {
+          editedInPlace = true;
+        } else {
+          // Previous message was deleted or cannot be edited — post a fresh one below.
+          messageId = null;
+        }
+      }
+    }
+
+    if (!messageId) {
+      try {
+        const sent = await api.sendMessage(id, out.html, {
+          parse_mode: 'HTML',
+          reply_markup,
+          disable_notification: body.disableNotification,
+          link_preview_options: { is_disabled: true },
+        });
+        messageId = sent.message_id;
+      } catch (err) {
+        if (err instanceof GrammyError) {
+          throw new ApiError(400, `Could not post message in Telegram: ${err.description}`);
+        }
+        throw err;
+      }
+    }
+
+    let pinWarning: string | null = null;
+    if (body.pin && messageId) {
+      try {
+        await api.pinChatMessage(id, messageId, { disable_notification: body.disableNotification });
+      } catch (err) {
+        const msg = describeError(err);
+        pinWarning = /not enough rights|can't pin|CHAT_ADMIN_REQUIRED/i.test(msg)
+          ? 'Message posted, but the bot needs the “Pin Messages” admin permission in Telegram to pin it.'
+          : `Message posted, but could not pin it: ${msg}`;
+      }
+    }
+
+    await db.query(
+      `UPDATE groups
+       SET pinned_message_id = $2,
+           pinned_text = $3,
+           pinned_button_text = $4,
+           pinned_button_url = $5,
+           pinned_updated_at = now(),
+           updated_at = now()
+       WHERE chat_id = $1 AND deleted_at IS NULL`,
+      [id, messageId, body.text, body.buttonText, body.buttonUrl],
+    );
+    const updated = await getGroup(req.admin!, id);
+    await recordAudit(db, req, {
+      action: 'group.pinned_updated',
+      category: 'groups',
+      summary: `${editedInPlace ? 'Updated' : 'Posted'} pinned message in "${group.title}"`,
+      targetType: 'group',
+      targetId: id,
+      targetLabel: group.title,
+      meta: { messageId, editedInPlace, pinned: body.pin && !pinWarning, hasButton: Boolean(body.buttonText) },
+    });
+    return { ...updated, pin_warning: pinWarning };
+  });
+
+  /** Unpins (and optionally deletes) the bot's pinned message in Telegram. */
+  app.delete('/groups/:id/pinned-message', { config: { permission: 'data:read' } }, async (req) => {
+    const { id } = idParam.parse(req.params);
+    const { deleteMessage } = z
+      .object({ deleteMessage: z.coerce.boolean().optional().default(false) })
+      .parse(req.query);
+    const group = await getGroup(req.admin!, id);
+    const { api } = connectedBot(bots, group.bot_id);
+    const msgId = group.pinned_message_id ? Number(group.pinned_message_id) : null;
+    if (msgId) {
+      await api.unpinChatMessage(id, msgId).catch(() => {});
+      if (deleteMessage) {
+        await api.deleteMessage(id, msgId).catch(() => {});
+      }
+    }
+    await db.query(
+      `UPDATE groups SET pinned_message_id = NULL, updated_at = now() WHERE chat_id = $1 AND deleted_at IS NULL`,
+      [id],
+    );
+    const updated = await getGroup(req.admin!, id);
+    await recordAudit(db, req, {
+      action: 'group.pinned_removed',
+      category: 'groups',
+      summary: `${deleteMessage ? 'Unpinned & deleted' : 'Unpinned'} bot message in "${group.title}"`,
+      targetType: 'group',
+      targetId: id,
+      targetLabel: group.title,
+      meta: { messageId: msgId, deleteMessage },
     });
     return updated;
   });

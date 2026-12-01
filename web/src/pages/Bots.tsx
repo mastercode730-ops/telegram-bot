@@ -188,6 +188,7 @@ function EditBotModal({
   const [showToken, setShowToken] = useState(false);
   const [mode, setMode] = useState<'polling' | 'webhook'>(bot?.mode ?? 'polling');
   const [ownerAdminId, setOwnerAdminId] = useState<string>(bot?.owner_admin_id ? String(bot.owner_admin_id) : '');
+  const [syncTelegramName, setSyncTelegramName] = useState(false);
 
   const save = useMutation({
     mutationFn: () => {
@@ -195,6 +196,7 @@ function EditBotModal({
         name: name.trim(),
         mode,
         ownerAdminId: ownerAdminId ? Number(ownerAdminId) : null,
+        syncTelegramName,
       };
       if (token.trim()) body.token = token.trim();
       return api<BotAccount>(`/bots/${bot!.id}`, { method: 'PATCH', body });
@@ -223,6 +225,13 @@ function EditBotModal({
         <Field label="Display name">
           <input className="field" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} required />
         </Field>
+
+        <Switch
+          label="Also update Telegram display name"
+          hint="Changes the name users see at the top of this bot's chat in Telegram (e.g. Support)."
+          checked={syncTelegramName}
+          onChange={setSyncTelegramName}
+        />
 
         <Field label="Rotate bot token (optional)" hint={`Current token: ${bot.token_hint ?? '••••••'}. Leave blank to keep existing token.`}>
           <div className="relative">

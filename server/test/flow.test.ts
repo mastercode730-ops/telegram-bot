@@ -1511,6 +1511,81 @@ test('multi-admin multi-bot: assigned bots require owner Telegram @username to a
   assert.ok(auditRes.body.items.some((i: any) => i.action === 'group.unauthorized_adder'));
 });
 
+test('group description & pinned message control: edits description, posts/updates masked-link pinned message, handles /start grp_ deep link, and enforces RBAC', async () => {
+  // Super Admin updates description on GROUP (-100123).
+  calls.length = 0;
+  const descRes = await request('PUT', `/groups/${GROUP.id}/description`, {
+    description: 'Official group! Check pinned message to chat with Support.',
+  });
+  assert.equal(descRes.status, 200, JSON.stringify(descRes.body));
+  assert.equal(descRes.body.description, 'Official group! Check pinned message to chat with Support.');
+  assert.ok(
+    calls.some(
+      (c) =>
+        c.method === 'setChatDescription' &&
+        c.payload.chat_id === GROUP.id &&
+        c.payload.description === 'Official group! Check pinned message to chat with Support.',
+    ),
+  );
+
+  // Over 255 chars is rejected cleanly with 400.
+  assert.equal((await request('PUT', `/groups/${GROUP.id}/description`, { description: 'x'.repeat(256) })).status, 400);
+
+  // Post & pin a masked-link message + inline URL button (defaulting to group deep link).
+  calls.length = 0;
+  const pinRes = await request('PUT', `/groups/${GROUP.id}/pinned-message`, {
+    text: 'Talk to <a href="{bot_link}"><b>{group_name}</b></a> directly!',
+    buttonText: '💬 Chat with Support',
+    buttonUrl: '',
+    pin: true,
+    disableNotification: true,
+  });
+  assert.equal(pinRes.status, 200, JSON.stringify(pinRes.body));
+  const pinnedMsgId = Number(pinRes.body.pinned_message_id);
+  assert.ok(pinnedMsgId > 0);
+  const sendCall = calls.find((c) => c.method === 'sendMessage' && c.payload.chat_id === GROUP.id);
+  assert.ok(sendCall, 'must call sendMessage');
+  assert.match(String(sendCall!.payload.text), /<a href="https:\/\/t\.me\/test_bot\?start=grp_-100123"><b>Test &lt;Group&gt;<\/b><\/a>/);
+  assert.equal(
+    sendCall!.payload.reply_markup?.inline_keyboard?.[0]?.[0]?.url,
+    'https://t.me/test_bot?start=grp_-100123',
+  );
+  assert.ok(calls.some((c) => c.method === 'pinChatMessage' && c.payload.message_id === pinnedMsgId));
+
+  // Updating pinned message edits it IN PLACE (editMessageText) instead of sending a duplicate.
+  calls.length = 0;
+  const editPinRes = await request('PUT', `/groups/${GROUP.id}/pinned-message`, {
+    text: 'Updated: <a href="{bot_link}">{group}</a>',
+    buttonText: 'Open Chat',
+    buttonUrl: '',
+    pin: true,
+    disableNotification: true,
+  });
+  assert.equal(editPinRes.status, 200, JSON.stringify(editPinRes.body));
+  assert.equal(Number(editPinRes.body.pinned_message_id), pinnedMsgId);
+  assert.ok(calls.some((c) => c.method === 'editMessageText' && c.payload.message_id === pinnedMsgId));
+  assert.equal(calls.some((c) => c.method === 'sendMessage'), false);
+
+  // Clicking the group deep link sends /start grp_-100123 -> bot welcomes user with that group's context.
+  calls.length = 0;
+  await handle(startMessage(99101, `/start grp_${GROUP.id}`));
+  assert.ok(calls.some((c) => c.method === 'sendMessage' && c.payload.chat_id === 99101));
+
+  // Unpin & delete removes the pinned message cleanly.
+  calls.length = 0;
+  const delPinRes = await request('DELETE', `/groups/${GROUP.id}/pinned-message?deleteMessage=true`);
+  assert.equal(delPinRes.status, 200, JSON.stringify(delPinRes.body));
+  assert.equal(delPinRes.body.pinned_message_id, null);
+  assert.ok(calls.some((c) => c.method === 'unpinChatMessage' && c.payload.message_id === pinnedMsgId));
+  assert.ok(calls.some((c) => c.method === 'deleteMessage' && c.payload.message_id === pinnedMsgId));
+
+  // RBAC: staff2 (who is NOT assigned to -100506) gets 403 when trying to update another Admin's group description.
+  assert.equal(
+    (await request('PUT', '/groups/-100506/description', { description: 'Hacked' }, staff2Cookie)).status,
+    403,
+  );
+});
+
 test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {
   const login1 = await request('POST', '/auth/login', { username: 'admin', password: 'password123' }, '');
   assert.equal(login1.status, 200);

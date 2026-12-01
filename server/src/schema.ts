@@ -166,6 +166,12 @@ CREATE TABLE IF NOT EXISTS groups (
   auto_send boolean NOT NULL DEFAULT true,
   auto_approve boolean NOT NULL DEFAULT false,
   invite_link text,
+  description text NOT NULL DEFAULT '',
+  pinned_message_id bigint,
+  pinned_text text NOT NULL DEFAULT '',
+  pinned_button_text text NOT NULL DEFAULT '',
+  pinned_button_url text NOT NULL DEFAULT '',
+  pinned_updated_at timestamptz,
   is_approved boolean NOT NULL DEFAULT false,
   created_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
   deleted_at timestamptz,
@@ -174,6 +180,12 @@ CREATE TABLE IF NOT EXISTS groups (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE groups ADD COLUMN IF NOT EXISTS bot_id integer REFERENCES bots(id) ON DELETE SET NULL;
+ALTER TABLE groups ADD COLUMN IF NOT EXISTS description text NOT NULL DEFAULT '';
+ALTER TABLE groups ADD COLUMN IF NOT EXISTS pinned_message_id bigint;
+ALTER TABLE groups ADD COLUMN IF NOT EXISTS pinned_text text NOT NULL DEFAULT '';
+ALTER TABLE groups ADD COLUMN IF NOT EXISTS pinned_button_text text NOT NULL DEFAULT '';
+ALTER TABLE groups ADD COLUMN IF NOT EXISTS pinned_button_url text NOT NULL DEFAULT '';
+ALTER TABLE groups ADD COLUMN IF NOT EXISTS pinned_updated_at timestamptz;
 -- Existing groups in an upgraded database are marked approved; brand-new Telegram-discovered groups default to false.
 ALTER TABLE groups ADD COLUMN IF NOT EXISTS is_approved boolean;
 UPDATE groups SET is_approved = true WHERE is_approved IS NULL;

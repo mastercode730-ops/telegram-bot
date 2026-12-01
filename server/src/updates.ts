@@ -526,8 +526,47 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
     }
   }
 
-  /** Sends the follow-up (or emoji human verification first) promised by a template's Start button. */
+  /** Sends the follow-up (or emoji human verification first) promised by a template's Start button or a group deep link (?start=grp_<chatId>). */
   async function sendStartReply(telegramId: number, chatId: number, payload?: string) {
+    const grpMatch = payload?.match(/^grp_(-\d+)$/);
+    if (grpMatch) {
+      const targetChatId = Number(grpMatch[1]);
+      const grp = await db.one<{ chat_id: number; title: string; template_id: number | null }>(
+        `SELECT chat_id, title, template_id FROM groups
+         WHERE chat_id = $1 AND bot_id = $2 AND deleted_at IS NULL AND is_approved = true`,
+        [targetChatId, botId],
+      );
+      if (!grp) return false;
+      if (grp.template_id) {
+        const tpl = await db.one<TemplateRow>(
+          'SELECT * FROM templates WHERE id = $1 AND deleted_at IS NULL AND is_active = true',
+          [grp.template_id],
+        );
+        if (tpl && tpl.verify_enabled) {
+          await sendEmojiChallenge(telegramId, chatId, { ...tpl, group_id: grp.chat_id, group_title: grp.title });
+          return true;
+        }
+        if (tpl && tpl.start_reply.trim()) {
+          await deliverStartReply(telegramId, chatId, { ...tpl, group_id: grp.chat_id, group_title: grp.title });
+          return true;
+        }
+      }
+      const member = await db.one('SELECT first_name, last_name, username FROM members WHERE telegram_id = $1', [
+        telegramId,
+      ]);
+      const vars = buildVars(member ?? {}, grp.title);
+      await sendText(
+        db,
+        botId,
+        bot.api!,
+        chatId,
+        'auto',
+        `👋 Welcome to <b>{group_name}</b>!\n\nSend your message here and our team will reply shortly.`,
+        vars,
+      );
+      return true;
+    }
+
     const explicitId = payload ? Number(payload.match(/^w_(\d{1,9})$/)?.[1]) : 0;
     if (payload && !explicitId) return false;
 

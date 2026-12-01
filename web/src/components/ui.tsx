@@ -191,12 +191,13 @@ export function Avatar({ name, id, className }: { name: string; id: number; clas
 }
 
 /** A dialog, or a panel that slides in from the right when `side` is set. */
-export function Modal({ open, onClose, title, children, side }: {
+export function Modal({ open, onClose, title, children, side, wide }: {
   open: boolean;
   onClose: () => void;
   title: string;
   children: ReactNode;
   side?: boolean;
+  wide?: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
@@ -239,7 +240,11 @@ export function Modal({ open, onClose, title, children, side }: {
             transition={{ type: 'spring', stiffness: 380, damping: 36 }}
             className={cx(
               'relative flex flex-col border-line bg-surface shadow-2xl outline-none',
-              side ? 'h-full w-full max-w-md border-l' : 'max-h-[90vh] w-full max-w-md rounded-2xl border',
+              side
+                ? 'h-full w-full max-w-md border-l'
+                : wide
+                  ? 'max-h-[90vh] w-full max-w-4xl rounded-2xl border'
+                  : 'max-h-[90vh] w-full max-w-md rounded-2xl border',
             )}
           >
             <div className="flex items-center justify-between border-b border-line px-5 py-4">
