@@ -76,6 +76,64 @@ function keyboard(t: TemplateRow, botUsername: string) {
   return rows ? kb : undefined;
 }
 
+export interface ChatThreadOptions {
+  groupChatId?: number | null;
+  messageThreadId?: number | null;
+}
+
+/**
+ * Ensures a dedicated Telegram Private Chat Topic (Threaded Mode) exists for `(botId, telegramId, groupChatId)`.
+ * When Threaded Mode is enabled for the bot in @BotFather, Telegram creates a separate chat tab named after the group.
+ * If Threaded Mode is not enabled yet, gracefully returns `threadId: null` so Portal Inbox still separates chats per group.
+ */
+export async function ensurePrivateGroupTopic(
+  db: Db,
+  botId: number,
+  api: Api,
+  telegramId: number,
+  groupChatId: number,
+  groupTitle: string,
+  forceRecreate = false,
+): Promise<{ threadId: number | null; created: boolean }> {
+  if (!forceRecreate) {
+    const existing = await db.one<{ tg_thread_id: number | null }>(
+      'SELECT tg_thread_id FROM chat_group_topics WHERE bot_id = $1 AND telegram_id = $2 AND group_chat_id = $3',
+      [botId, telegramId, groupChatId],
+    );
+    if (existing?.tg_thread_id) {
+      await db.query(
+        'UPDATE chat_group_topics SET updated_at = now() WHERE bot_id = $1 AND telegram_id = $2 AND group_chat_id = $3',
+        [botId, telegramId, groupChatId],
+      );
+      return { threadId: Number(existing.tg_thread_id), created: false };
+    }
+  }
+
+  let threadId: number | null = null;
+  let created = false;
+  const topicName = (groupTitle || 'Support').trim().slice(0, 128) || 'Support';
+  try {
+    const topic = await api.createForumTopic(telegramId, topicName);
+    if (topic && typeof topic.message_thread_id === 'number' && topic.message_thread_id > 0) {
+      threadId = topic.message_thread_id;
+      created = true;
+    }
+  } catch {
+    // Threaded Mode may not be enabled on this bot in @BotFather yet — fall back cleanly.
+    threadId = null;
+  }
+
+  await db.query(
+    `INSERT INTO chat_group_topics (bot_id, telegram_id, group_chat_id, tg_thread_id, updated_at)
+     VALUES ($1, $2, $3, $4, now())
+     ON CONFLICT (bot_id, telegram_id, group_chat_id) DO UPDATE SET
+       tg_thread_id = COALESCE(EXCLUDED.tg_thread_id, chat_group_topics.tg_thread_id),
+       updated_at = now()`,
+    [botId, telegramId, groupChatId, threadId],
+  );
+  return { threadId, created };
+}
+
 export async function sendText(
   db: Db,
   botId: number,
@@ -85,24 +143,94 @@ export async function sendText(
   body: string,
   vars: Vars = buildVars({}, ''),
   reply_markup?: InlineKeyboard,
+  thread?: ChatThreadOptions,
 ) {
   const out = render(body, vars);
   if (out.length > TEXT_LIMIT) throw new Error(`Message is longer than ${TEXT_LIMIT} characters`);
   await throttle(botId);
-  const sent = await api.sendMessage(chatId, out.html, {
-    parse_mode: 'HTML',
+  const msgOpts = {
+    parse_mode: 'HTML' as const,
     ...(reply_markup ? { reply_markup } : {}),
-  });
+    ...(thread?.messageThreadId ? { message_thread_id: thread.messageThreadId } : {}),
+  };
+  let sent;
+  try {
+    sent = await api.sendMessage(chatId, out.html, msgOpts);
+  } catch (err) {
+    if (
+      thread?.messageThreadId &&
+      err instanceof GrammyError &&
+      /message thread not found|TOPIC_DELETED|TOPIC_CLOSED/i.test(err.description)
+    ) {
+      // Topic was deleted by the user — retry in main chat cleanly.
+      sent = await api.sendMessage(chatId, out.html, {
+        parse_mode: 'HTML',
+        ...(reply_markup ? { reply_markup } : {}),
+      });
+    } else {
+      throw err;
+    }
+  }
   const buttons = reply_markup?.inline_keyboard.flat().map((b) => ({ text: b.text, url: 'url' in b ? b.url : undefined }));
-  await recordOutgoing(db, botId, chatId, source, sent, { text: out.plain, buttons });
+  await recordOutgoing(db, botId, chatId, source, sent, {
+    text: out.plain,
+    buttons,
+    groupChatId: thread?.groupChatId ?? null,
+    tgThreadId: thread?.messageThreadId ?? sent?.message_thread_id ?? null,
+  });
   return sent;
 }
 
 /** Sends exactly what an admin typed, with no formatting or placeholders. */
-export async function sendReply(db: Db, botId: number, api: Api, chatId: number, text: string, adminName: string) {
+export async function sendReply(
+  db: Db,
+  botId: number,
+  api: Api,
+  chatId: number,
+  text: string,
+  adminName: string,
+  thread?: ChatThreadOptions & { groupTitle?: string | null },
+) {
   await throttle(botId);
-  const sent = await api.sendMessage(chatId, text);
-  await recordOutgoing(db, botId, chatId, 'reply', sent, { text, adminName });
+  let targetThreadId = thread?.messageThreadId ?? null;
+  let sent;
+  try {
+    sent = await api.sendMessage(
+      chatId,
+      text,
+      targetThreadId ? { message_thread_id: targetThreadId } : undefined,
+    );
+  } catch (err) {
+    if (
+      targetThreadId &&
+      err instanceof GrammyError &&
+      /message thread not found|TOPIC_DELETED|TOPIC_CLOSED/i.test(err.description)
+    ) {
+      // Recreate topic if possible, else send in main chat.
+      targetThreadId = null;
+      if (thread?.groupChatId && thread.groupTitle) {
+        await db.query(
+          'UPDATE chat_group_topics SET tg_thread_id = NULL, updated_at = now() WHERE bot_id = $1 AND telegram_id = $2 AND group_chat_id = $3',
+          [botId, chatId, thread.groupChatId],
+        );
+        const recreated = await ensurePrivateGroupTopic(db, botId, api, chatId, thread.groupChatId, thread.groupTitle, true);
+        targetThreadId = recreated.threadId;
+      }
+      sent = await api.sendMessage(
+        chatId,
+        text,
+        targetThreadId ? { message_thread_id: targetThreadId } : undefined,
+      );
+    } else {
+      throw err;
+    }
+  }
+  await recordOutgoing(db, botId, chatId, 'reply', sent, {
+    text,
+    adminName,
+    groupChatId: thread?.groupChatId ?? null,
+    tgThreadId: targetThreadId ?? sent?.message_thread_id ?? null,
+  });
 }
 
 /**

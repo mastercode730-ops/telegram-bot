@@ -262,6 +262,8 @@ export interface ChatList {
     bot_id: number;
     bot_name: string | null;
     bot_username: string | null;
+    group_chat_id?: number | null;
+    group_title?: string | null;
     telegram_id: number;
     first_name: string;
     last_name: string | null;
@@ -278,6 +280,7 @@ export interface ChatList {
 
 export interface ChatThread {
   bot: { id: number; name: string; username: string | null } | null;
+  group?: { chat_id: number; title: string } | null;
   member: Pick<Member, 'telegram_id' | 'first_name' | 'last_name' | 'username' | 'reachability'>;
   messages: ChatMessage[];
   total: number;

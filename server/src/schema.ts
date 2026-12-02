@@ -236,9 +236,23 @@ CREATE TABLE IF NOT EXISTS member_bots (
   telegram_id bigint NOT NULL REFERENCES members(telegram_id) ON DELETE CASCADE,
   reachability text NOT NULL DEFAULT 'not_started',
   started_at timestamptz,
+  active_group_chat_id bigint,
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (bot_id, telegram_id)
 );
+ALTER TABLE member_bots ADD COLUMN IF NOT EXISTS active_group_chat_id bigint;
+
+CREATE TABLE IF NOT EXISTS chat_group_topics (
+  bot_id integer NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+  telegram_id bigint NOT NULL REFERENCES members(telegram_id) ON DELETE CASCADE,
+  group_chat_id bigint NOT NULL REFERENCES groups(chat_id) ON UPDATE CASCADE ON DELETE CASCADE,
+  tg_thread_id integer,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (bot_id, telegram_id, group_chat_id)
+);
+CREATE INDEX IF NOT EXISTS chat_group_topics_thread_idx
+  ON chat_group_topics (bot_id, telegram_id, tg_thread_id)
+  WHERE tg_thread_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS memberships (
   id serial PRIMARY KEY,
@@ -319,6 +333,8 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   id serial PRIMARY KEY,
   bot_id integer REFERENCES bots(id) ON DELETE SET NULL,
   telegram_id bigint NOT NULL REFERENCES members(telegram_id) ON DELETE CASCADE,
+  group_chat_id bigint,
+  tg_thread_id integer,
   direction text NOT NULL,
   source text NOT NULL,
   tg_message_id bigint,
@@ -340,10 +356,13 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS bot_id integer REFERENCES bots(id) ON DELETE SET NULL;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS group_chat_id bigint;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS tg_thread_id integer;
 ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 ALTER TABLE chat_messages DROP CONSTRAINT IF EXISTS chat_messages_telegram_id_tg_message_id_key;
 DROP INDEX IF EXISTS chat_messages_bot_user_msg_idx;
 CREATE UNIQUE INDEX IF NOT EXISTS chat_messages_bot_user_msg_idx ON chat_messages (bot_id, telegram_id, tg_message_id);
+CREATE INDEX IF NOT EXISTS chat_messages_group_idx ON chat_messages (bot_id, telegram_id, group_chat_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS scheduled_messages (
   id serial PRIMARY KEY,

@@ -3,7 +3,7 @@ import { GrammyError, InlineKeyboard } from 'grammy';
 import type { Update } from 'grammy/types';
 import { describeMessage, saveChatMessage } from './chat.js';
 import type { Db } from './db.js';
-import { buildVars } from './format.js';
+import { escapeHtml, buildVars } from './format.js';
 import {
   addLog,
   ensureMemberBot,
@@ -13,7 +13,14 @@ import {
   upsertGroup,
   upsertMember,
 } from './store.js';
-import { describeError, sendText, type BotContext, type TemplateRow } from './telegram.js';
+import {
+  describeError,
+  ensurePrivateGroupTopic,
+  sendText,
+  type BotContext,
+  type ChatThreadOptions,
+  type TemplateRow,
+} from './telegram.js';
 import type { Worker } from './worker.js';
 
 export const ALLOWED_UPDATES = [
@@ -343,11 +350,72 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
     if (!from || from.is_bot) return;
     await upsertMember(db, from);
     await setMemberBotReachability(db, botId, from.id, 'reachable');
+
+    const incomingThreadId = typeof msg.message_thread_id === 'number' ? msg.message_thread_id : null;
+    const command = msg.text?.match(/^\/(\w+)(?:@\w+)?(?:\s+(\S+))?/);
+    const grpPayloadMatch = command?.[1] === 'start' ? command[2]?.match(/^grp_(-\d+)$/) : null;
+
+    let resolvedGroupChatId: number | null = null;
+    let resolvedThreadId: number | null = incomingThreadId;
+    let deepLinkGroup: { chat_id: number; title: string; template_id: number | null } | null = null;
+    let topicThreadId: number | null = null;
+
+    if (grpPayloadMatch) {
+      const targetChatId = Number(grpPayloadMatch[1]);
+      deepLinkGroup =
+        (await db.one<{ chat_id: number; title: string; template_id: number | null }>(
+          `SELECT chat_id, title, template_id FROM groups
+           WHERE chat_id = $1 AND bot_id = $2 AND deleted_at IS NULL AND is_approved = true`,
+          [targetChatId, botId],
+        )) ?? null;
+      if (deepLinkGroup) {
+        resolvedGroupChatId = deepLinkGroup.chat_id;
+        await db.query(
+          'UPDATE member_bots SET active_group_chat_id = $3, updated_at = now() WHERE bot_id = $1 AND telegram_id = $2',
+          [botId, from.id, deepLinkGroup.chat_id],
+        );
+        if (bot.api) {
+          const topic = await ensurePrivateGroupTopic(
+            db,
+            botId,
+            bot.api,
+            from.id,
+            deepLinkGroup.chat_id,
+            deepLinkGroup.title,
+          );
+          topicThreadId = topic.threadId;
+          if (topicThreadId) resolvedThreadId = topicThreadId;
+        }
+      }
+    } else if (incomingThreadId) {
+      const mapped = await db.one<{ group_chat_id: number }>(
+        'SELECT group_chat_id FROM chat_group_topics WHERE bot_id = $1 AND telegram_id = $2 AND tg_thread_id = $3 LIMIT 1',
+        [botId, from.id, incomingThreadId],
+      );
+      if (mapped) {
+        resolvedGroupChatId = Number(mapped.group_chat_id);
+        await db.query(
+          'UPDATE member_bots SET active_group_chat_id = $3, updated_at = now() WHERE bot_id = $1 AND telegram_id = $2',
+          [botId, from.id, resolvedGroupChatId],
+        );
+      }
+    } else {
+      const active = await db.one<{ active_group_chat_id: number | null }>(
+        'SELECT active_group_chat_id FROM member_bots WHERE bot_id = $1 AND telegram_id = $2',
+        [botId, from.id],
+      );
+      if (active?.active_group_chat_id) {
+        resolvedGroupChatId = Number(active.active_group_chat_id);
+      }
+    }
+
     // Saved before any automatic reply, so the conversation stays in order.
     await saveChatMessage(db, {
       ...describeMessage(msg),
       botId,
       telegramId: from.id,
+      groupChatId: resolvedGroupChatId,
+      tgThreadId: resolvedThreadId,
       direction: 'in',
       source: 'user',
       tgMessageId: msg.message_id,
@@ -359,14 +427,43 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
       await db.query('UPDATE members SET phone = $2 WHERE telegram_id = $1', [from.id, msg.contact.phone_number]);
     }
 
-    const command = msg.text?.match(/^\/(\w+)(?:@\w+)?(?:\s+(\S+))?/);
     if (!command || !bot.api) return;
     const [, name, payload] = command;
+    const threadOpts: ChatThreadOptions = {
+      groupChatId: resolvedGroupChatId,
+      messageThreadId: topicThreadId ?? incomingThreadId,
+    };
     // Reply failures are logged, not thrown: retrying the update would not help the user.
     try {
-      if (name === 'privacy') return await sendText(db, botId, bot.api, msg.chat.id, 'auto', privacyText);
+      if (name === 'privacy') {
+        return await sendText(db, botId, bot.api, msg.chat.id, 'auto', privacyText, undefined, undefined, threadOpts);
+      }
       if (name !== 'start') return;
-      if (await sendStartReply(from.id, msg.chat.id, payload)) return;
+      if (deepLinkGroup) {
+        await sendGroupDeepLinkReply(from.id, msg.chat.id, deepLinkGroup, {
+          groupChatId: deepLinkGroup.chat_id,
+          messageThreadId: topicThreadId,
+        });
+        if (topicThreadId && incomingThreadId !== topicThreadId && bot.info?.username) {
+          const kb = new InlineKeyboard().url(
+            `💬 Open ${deepLinkGroup.title.slice(0, 48)}`,
+            `https://t.me/${bot.info.username}/${topicThreadId}`,
+          );
+          await bot.api
+            .sendMessage(
+              msg.chat.id,
+              `📂 Your dedicated chat for <b>${escapeHtml(deepLinkGroup.title)}</b> is ready — tap below to continue there:`,
+              {
+                parse_mode: 'HTML',
+                reply_markup: kb,
+                ...(incomingThreadId ? { message_thread_id: incomingThreadId } : {}),
+              },
+            )
+            .catch(() => {});
+        }
+        return;
+      }
+      if (await sendStartReply(from.id, msg.chat.id, payload, threadOpts)) return;
       await sendText(
         db,
         botId,
@@ -374,6 +471,9 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
         msg.chat.id,
         'auto',
         "✅ You're all set! You may now receive updates from us.\n\nSend /privacy to see what we store.",
+        undefined,
+        undefined,
+        threadOpts,
       );
     } catch (err) {
       console.error('Could not reply to a private message:', describeError(err));
@@ -393,7 +493,12 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
 
   type StartTemplateRow = TemplateRow & { group_id: number | null; group_title: string | null };
 
-  async function deliverStartReply(telegramId: number, chatId: number, row: StartTemplateRow) {
+  async function deliverStartReply(
+    telegramId: number,
+    chatId: number,
+    row: StartTemplateRow,
+    thread?: ChatThreadOptions,
+  ) {
     const member = await db.one('SELECT first_name, last_name, username FROM members WHERE telegram_id = $1', [
       telegramId,
     ]);
@@ -401,14 +506,19 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
     const log = { botId, telegramId, chatId: row.group_id, template: row, kind: 'start_reply' as const };
     try {
       const vars = buildVars(member ?? {}, row.group_title ?? '');
-      await sendText(db, botId, bot.api!, chatId, 'start_reply', replyBody, vars);
+      await sendText(db, botId, bot.api!, chatId, 'start_reply', replyBody, vars, undefined, thread);
       await addLog(db, { ...log, status: 'sent' });
     } catch (err) {
       await addLog(db, { ...log, status: 'failed', detail: describeError(err) });
     }
   }
 
-  async function sendEmojiChallenge(telegramId: number, chatId: number, row: StartTemplateRow) {
+  async function sendEmojiChallenge(
+    telegramId: number,
+    chatId: number,
+    row: StartTemplateRow,
+    thread?: ChatThreadOptions,
+  ) {
     const { target, options } = pickChallenge(row.verify_emojis);
     await db.query(
       `UPDATE verification_challenges SET status = 'superseded', updated_at = now()
@@ -428,7 +538,7 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
     const promptTpl = (row.verify_prompt || DEFAULT_VERIFY_PROMPT).trim();
     const promptText = promptTpl.includes('{emoji}') ? promptTpl.replaceAll('{emoji}', target) : `${promptTpl} ${target}`;
     const vars = buildVars(member ?? {}, row.group_title ?? '');
-    const sent = await sendText(db, botId, bot.api!, chatId, 'auto', promptText, vars, kb);
+    const sent = await sendText(db, botId, bot.api!, chatId, 'auto', promptText, vars, kb, thread);
     await db.query('UPDATE verification_challenges SET message_id = $2 WHERE id = $1', [created!.id, sent.message_id]);
   }
 
@@ -476,16 +586,30 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
       }
     };
 
+    const cqThreadId =
+      cq.message && 'message_thread_id' in cq.message && typeof cq.message.message_thread_id === 'number'
+        ? cq.message.message_thread_id
+        : null;
+    const cqThread: ChatThreadOptions = {
+      groupChatId: cqThreadId && ch.group_id ? ch.group_id : null,
+      messageThreadId: cqThreadId,
+    };
+
     if (chosen === ch.target_emoji) {
       await db.query(`UPDATE verification_challenges SET status = 'passed', updated_at = now() WHERE id = $1`, [ch.id]);
       await bot.api.answerCallbackQuery(cq.id, { text: '✅ Verified!' }).catch(() => {});
       await clearButtons();
       if (tpl) {
-        await deliverStartReply(telegramId, chatId, {
-          ...tpl,
-          group_id: ch.group_id,
-          group_title: ch.group_title || null,
-        });
+        await deliverStartReply(
+          telegramId,
+          chatId,
+          {
+            ...tpl,
+            group_id: ch.group_id,
+            group_title: ch.group_title || null,
+          },
+          cqThread,
+        );
         // Optional: also approve their pending group join request once verified as human.
         if (tpl.verify_approve_join && ch.group_id) {
           const pending = await db.one<{ id: number }>(
@@ -518,55 +642,58 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
     await bot.api.answerCallbackQuery(cq.id, { text: wrongText }).catch(() => {});
     await clearButtons();
     if (tpl) {
-      await sendEmojiChallenge(telegramId, chatId, {
-        ...tpl,
-        group_id: ch.group_id,
-        group_title: ch.group_title || null,
-      });
+      await sendEmojiChallenge(
+        telegramId,
+        chatId,
+        {
+          ...tpl,
+          group_id: ch.group_id,
+          group_title: ch.group_title || null,
+        },
+        cqThread,
+      );
     }
   }
 
-  /** Sends the follow-up (or emoji human verification first) promised by a template's Start button or a group deep link (?start=grp_<chatId>). */
-  async function sendStartReply(telegramId: number, chatId: number, payload?: string) {
-    const grpMatch = payload?.match(/^grp_(-\d+)$/);
-    if (grpMatch) {
-      const targetChatId = Number(grpMatch[1]);
-      const grp = await db.one<{ chat_id: number; title: string; template_id: number | null }>(
-        `SELECT chat_id, title, template_id FROM groups
-         WHERE chat_id = $1 AND bot_id = $2 AND deleted_at IS NULL AND is_approved = true`,
-        [targetChatId, botId],
+  async function sendGroupDeepLinkReply(
+    telegramId: number,
+    chatId: number,
+    grp: { chat_id: number; title: string; template_id: number | null },
+    thread: ChatThreadOptions,
+  ) {
+    if (grp.template_id) {
+      const tpl = await db.one<TemplateRow>(
+        'SELECT * FROM templates WHERE id = $1 AND deleted_at IS NULL AND is_active = true',
+        [grp.template_id],
       );
-      if (!grp) return false;
-      if (grp.template_id) {
-        const tpl = await db.one<TemplateRow>(
-          'SELECT * FROM templates WHERE id = $1 AND deleted_at IS NULL AND is_active = true',
-          [grp.template_id],
-        );
-        if (tpl && tpl.verify_enabled) {
-          await sendEmojiChallenge(telegramId, chatId, { ...tpl, group_id: grp.chat_id, group_title: grp.title });
-          return true;
-        }
-        if (tpl && tpl.start_reply.trim()) {
-          await deliverStartReply(telegramId, chatId, { ...tpl, group_id: grp.chat_id, group_title: grp.title });
-          return true;
-        }
+      if (tpl && tpl.verify_enabled) {
+        await sendEmojiChallenge(telegramId, chatId, { ...tpl, group_id: grp.chat_id, group_title: grp.title }, thread);
+        return;
       }
-      const member = await db.one('SELECT first_name, last_name, username FROM members WHERE telegram_id = $1', [
-        telegramId,
-      ]);
-      const vars = buildVars(member ?? {}, grp.title);
-      await sendText(
-        db,
-        botId,
-        bot.api!,
-        chatId,
-        'auto',
-        `👋 Welcome to <b>{group_name}</b>!\n\nSend your message here and our team will reply shortly.`,
-        vars,
-      );
-      return true;
+      if (tpl && tpl.start_reply.trim()) {
+        await deliverStartReply(telegramId, chatId, { ...tpl, group_id: grp.chat_id, group_title: grp.title }, thread);
+        return;
+      }
     }
+    const member = await db.one('SELECT first_name, last_name, username FROM members WHERE telegram_id = $1', [
+      telegramId,
+    ]);
+    const vars = buildVars(member ?? {}, grp.title);
+    await sendText(
+      db,
+      botId,
+      bot.api!,
+      chatId,
+      'auto',
+      `👋 Welcome to <b>{group_name}</b>!\n\nSend your message here and our team will reply shortly.`,
+      vars,
+      undefined,
+      thread,
+    );
+  }
 
+  /** Sends the follow-up (or emoji human verification first) promised by a template's Start button. */
+  async function sendStartReply(telegramId: number, chatId: number, payload?: string, thread?: ChatThreadOptions) {
     const explicitId = payload ? Number(payload.match(/^w_(\d{1,9})$/)?.[1]) : 0;
     if (payload && !explicitId) return false;
 
@@ -592,11 +719,11 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
 
     if (!row) return false;
     if (row.verify_enabled) {
-      await sendEmojiChallenge(telegramId, chatId, row);
+      await sendEmojiChallenge(telegramId, chatId, row, thread);
       return true;
     }
     if (!row.start_reply.trim()) return false;
-    await deliverStartReply(telegramId, chatId, row);
+    await deliverStartReply(telegramId, chatId, row, thread);
     return true;
   }
 

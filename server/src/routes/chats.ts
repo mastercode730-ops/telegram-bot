@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { recordAudit } from '../audit.js';
 import { TEXT_LIMIT } from '../format.js';
 import {
+  canAccessGroup,
   canAccessMember,
   canViewMemberDetails,
   isSuperAdmin,
@@ -11,7 +12,7 @@ import {
   type AuthAdmin,
 } from '../rbac.js';
 import { setMemberBotReachability } from '../store.js';
-import { sendReply } from '../telegram.js';
+import { ensurePrivateGroupTopic, sendReply } from '../telegram.js';
 import { ApiError, connectedBot, filters, idParam, type Deps } from './common.js';
 
 /** Telegram only lets bots download files up to 20 MB. */
@@ -41,7 +42,12 @@ const adminChatBotScopeSql = (adminId: number, memberAlias = 'm', botCol = 'c.bo
 )`;
 
 export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
-  async function resolveChatContext(admin: AuthAdmin, idOrRef: number, requestedBotId?: number | null) {
+  async function resolveChatContext(
+    admin: AuthAdmin,
+    idOrRef: number,
+    requestedBotId?: number | null,
+    requestedGroupId?: number | null,
+  ) {
     const telegramId = await resolveMemberTelegramId(db, admin, idOrRef);
     if (!telegramId) {
       if (!canViewMemberDetails(admin)) {
@@ -51,7 +57,16 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
       throw new ApiError(404, 'This person is not in your database');
     }
 
+    const scopedGroupId = requestedGroupId && requestedGroupId !== 0 ? requestedGroupId : null;
     let botId = requestedBotId ?? null;
+
+    if (scopedGroupId) {
+      const grpRow = await db.one<{ bot_id: number | null }>('SELECT bot_id FROM groups WHERE chat_id = $1 AND deleted_at IS NULL', [
+        scopedGroupId,
+      ]);
+      if (!botId && grpRow?.bot_id) botId = grpRow.bot_id;
+    }
+
     if (!botId) {
       // Pick the latest bot that exchanged messages with this person (scoped for Admins), or fall back to primary.
       const latest = isSuperAdmin(admin)
@@ -62,11 +77,17 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
         : await db.one<{ bot_id: number }>(
             `SELECT cm.bot_id FROM chat_messages cm
              WHERE cm.telegram_id = $1 AND cm.deleted_at IS NULL AND cm.bot_id IS NOT NULL
-               AND EXISTS (
-                 SELECT 1 FROM memberships sx JOIN admin_groups ag ON ag.chat_id = sx.chat_id
-                 JOIN groups g ON g.chat_id = sx.chat_id
-                 WHERE sx.telegram_id = $1 AND sx.deleted_at IS NULL AND g.deleted_at IS NULL
-                   AND g.is_approved = true AND g.bot_id = cm.bot_id AND ag.admin_id = $2
+               AND (
+                 (cm.group_chat_id IS NOT NULL AND EXISTS (
+                   SELECT 1 FROM admin_groups ag JOIN groups g ON g.chat_id = ag.chat_id
+                   WHERE ag.admin_id = $2 AND ag.chat_id = cm.group_chat_id AND g.deleted_at IS NULL AND g.is_approved = true
+                 ))
+                 OR EXISTS (
+                   SELECT 1 FROM memberships sx JOIN admin_groups ag ON ag.chat_id = sx.chat_id
+                   JOIN groups g ON g.chat_id = sx.chat_id
+                   WHERE sx.telegram_id = $1 AND sx.deleted_at IS NULL AND g.deleted_at IS NULL
+                     AND g.is_approved = true AND g.bot_id = cm.bot_id AND ag.admin_id = $2
+                 )
                )
              ORDER BY cm.id DESC LIMIT 1`,
             [telegramId, admin.id],
@@ -92,18 +113,29 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
     }
 
     if (!isSuperAdmin(admin)) {
-      const ok = botId
-        ? Boolean(
-            await db.one(
-              `SELECT 1 FROM memberships x JOIN admin_groups ag ON ag.chat_id = x.chat_id
-               JOIN groups g ON g.chat_id = x.chat_id
-               WHERE x.telegram_id = $1 AND x.deleted_at IS NULL AND g.deleted_at IS NULL
-                 AND g.is_approved = true AND g.bot_id = $2 AND ag.admin_id = $3`,
-              [telegramId, botId, admin.id],
-            ),
-          )
-        : await canAccessMember(db, admin, telegramId);
-      if (!ok) throw new ApiError(403, 'You do not have access to this chat');
+      if (scopedGroupId) {
+        const okGroup = await canAccessGroup(db, admin, scopedGroupId);
+        if (!okGroup) throw new ApiError(403, 'You do not have access to this group chat');
+      } else {
+        const ok = botId
+          ? Boolean(
+              await db.one(
+                `SELECT 1 FROM memberships x JOIN admin_groups ag ON ag.chat_id = x.chat_id
+                 JOIN groups g ON g.chat_id = x.chat_id
+                 WHERE x.telegram_id = $1 AND x.deleted_at IS NULL AND g.deleted_at IS NULL
+                   AND g.is_approved = true AND g.bot_id = $2 AND ag.admin_id = $3
+                 UNION ALL
+                 SELECT 1 FROM chat_messages cm JOIN admin_groups ag ON ag.chat_id = cm.group_chat_id
+                 JOIN groups g ON g.chat_id = cm.group_chat_id
+                 WHERE cm.telegram_id = $1 AND cm.bot_id = $2 AND cm.deleted_at IS NULL
+                   AND g.deleted_at IS NULL AND g.is_approved = true AND ag.admin_id = $3
+                 LIMIT 1`,
+                [telegramId, botId, admin.id],
+              ),
+            )
+          : await canAccessMember(db, admin, telegramId);
+        if (!ok) throw new ApiError(403, 'You do not have access to this chat');
+      }
     }
 
     if (!botId) throw new ApiError(503, 'No Telegram bot is configured yet');
@@ -117,10 +149,20 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
     f.add(`cm.direction = 'in' AND cm.read_at IS NULL AND cm.deleted_at IS NULL AND m.deleted_at IS NULL AND ?::boolean`, true);
     if (botId) f.add('cm.bot_id = ?', botId);
     if (!isSuperAdmin(admin)) {
-      f.add(`${adminChatBotScopeSql(admin.id, 'm', 'cm.bot_id')} AND ?::boolean`, true);
+      f.add(
+        `(
+          (cm.group_chat_id IS NOT NULL AND EXISTS (
+            SELECT 1 FROM admin_groups ag JOIN groups g ON g.chat_id = ag.chat_id
+            WHERE ag.admin_id = ${Number(admin.id)} AND ag.chat_id = cm.group_chat_id
+              AND g.deleted_at IS NULL AND g.is_approved = true
+          ))
+          OR (cm.group_chat_id IS NULL AND ${adminChatBotScopeSql(admin.id, 'm', 'cm.bot_id')})
+        ) AND ?::boolean`,
+        true,
+      );
     }
     return db.one<{ messages: number; chats: number }>(
-      `SELECT count(*) AS messages, count(DISTINCT (cm.bot_id, cm.telegram_id)) AS chats
+      `SELECT count(*) AS messages, count(DISTINCT (cm.bot_id, cm.telegram_id, COALESCE(cm.group_chat_id, 0))) AS chats
        FROM chat_messages cm
        JOIN members m ON m.telegram_id = cm.telegram_id
        ${f.where()}`,
@@ -145,51 +187,63 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
     if (q.botId) f.add('c.bot_id = ?', q.botId);
     if (q.groupId !== undefined) {
       f.add(
-        `EXISTS (
+        `(c.group_key = ? OR (c.group_key = 0 AND EXISTS (
            SELECT 1 FROM memberships mg
            JOIN groups gg ON gg.chat_id = mg.chat_id AND gg.deleted_at IS NULL
            ${isSuperAdmin(admin) ? '' : `JOIN admin_groups mag ON mag.chat_id = mg.chat_id AND mag.admin_id = ${Number(admin.id)} AND gg.is_approved = true`}
            WHERE mg.telegram_id = m.telegram_id AND mg.deleted_at IS NULL AND mg.chat_id = ?
-         )`,
+         )))`,
         q.groupId,
       );
     }
     if (!isSuperAdmin(admin)) {
-      f.add(`${adminChatBotScopeSql(admin.id, 'm', 'c.bot_id')} AND ?::boolean`, true);
+      f.add(
+        `(
+          (c.group_key <> 0 AND EXISTS (
+            SELECT 1 FROM admin_groups ag JOIN groups g ON g.chat_id = ag.chat_id
+            WHERE ag.admin_id = ${Number(admin.id)} AND ag.chat_id = c.group_key
+              AND g.deleted_at IS NULL AND g.is_approved = true
+          ))
+          OR (c.group_key = 0 AND ${adminChatBotScopeSql(admin.id, 'm', 'c.bot_id')})
+        ) AND ?::boolean`,
+        true,
+      );
     }
     if (q.search) {
       const term = q.search.replace(/^@/, '').replace(/[\\%_]/g, '\\$&');
       if (showDetails) {
         f.add(
-          `(m.first_name || ' ' || COALESCE(m.last_name, '') ILIKE ? OR m.username ILIKE ? OR m.telegram_id::text LIKE ?
-            OR EXISTS (SELECT 1 FROM chat_messages s WHERE s.bot_id = c.bot_id AND s.telegram_id = m.telegram_id AND s.deleted_at IS NULL AND s.text ILIKE ?))`,
+          `(m.first_name || ' ' || COALESCE(m.last_name, '') ILIKE ? OR m.username ILIKE ? OR m.telegram_id::text LIKE ? OR COALESCE(cg.title, '') ILIKE ?
+            OR EXISTS (SELECT 1 FROM chat_messages s WHERE s.bot_id = c.bot_id AND s.telegram_id = m.telegram_id AND COALESCE(s.group_chat_id, 0) = c.group_key AND s.deleted_at IS NULL AND s.text ILIKE ?))`,
           `%${term}%`,
         );
       } else {
         f.add(
-          `(m.first_name ILIKE ?
-            OR EXISTS (SELECT 1 FROM chat_messages s WHERE s.bot_id = c.bot_id AND s.telegram_id = m.telegram_id AND s.deleted_at IS NULL AND s.text ILIKE ?))`,
+          `(m.first_name ILIKE ? OR COALESCE(cg.title, '') ILIKE ?
+            OR EXISTS (SELECT 1 FROM chat_messages s WHERE s.bot_id = c.bot_id AND s.telegram_id = m.telegram_id AND COALESCE(s.group_chat_id, 0) = c.group_key AND s.deleted_at IS NULL AND s.text ILIKE ?))`,
           `%${term}%`,
         );
       }
     }
     if (q.filter !== 'all') {
       f.add(
-        `EXISTS (SELECT 1 FROM chat_messages u WHERE u.bot_id = c.bot_id AND u.telegram_id = m.telegram_id AND u.deleted_at IS NULL AND u.direction = 'in'
+        `EXISTS (SELECT 1 FROM chat_messages u WHERE u.bot_id = c.bot_id AND u.telegram_id = m.telegram_id AND COALESCE(u.group_chat_id, 0) = c.group_key AND u.deleted_at IS NULL AND u.direction = 'in'
            AND (NOT ?::boolean OR u.read_at IS NULL))`,
         q.filter === 'unread',
       );
     }
-    const from = `FROM (SELECT bot_id, telegram_id, max(id) AS last_id,
+    const from = `FROM (SELECT bot_id, telegram_id, COALESCE(group_chat_id, 0) AS group_key, max(id) AS last_id,
         count(*) FILTER (WHERE direction = 'in' AND read_at IS NULL) AS unread
-        FROM chat_messages WHERE deleted_at IS NULL AND bot_id IS NOT NULL GROUP BY bot_id, telegram_id) c
+        FROM chat_messages WHERE deleted_at IS NULL AND bot_id IS NOT NULL GROUP BY bot_id, telegram_id, COALESCE(group_chat_id, 0)) c
       JOIN members m ON m.telegram_id = c.telegram_id
       JOIN chat_messages l ON l.id = c.last_id
       LEFT JOIN bots b ON b.id = c.bot_id
+      LEFT JOIN groups cg ON cg.chat_id = c.group_key AND cg.deleted_at IS NULL
       LEFT JOIN member_bots mb ON mb.bot_id = c.bot_id AND mb.telegram_id = m.telegram_id ${f.where()}`;
     const total = await db.one<{ n: number }>(`SELECT count(*) AS n ${from}`, f.params);
     const items = await db.query(
       `SELECT c.bot_id, b.name AS bot_name, b.username AS bot_username,
+         NULLIF(c.group_key, 0) AS group_chat_id, cg.title AS group_title,
          ${
            showDetails
              ? 'm.telegram_id, m.first_name, m.last_name, m.username'
@@ -204,15 +258,16 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
 
   app.get('/chats/:id', { config: { permission: 'chat:access' } }, async (req) => {
     const { id } = idParam.parse(req.params);
-    const { limit, botId: qBotId } = z
+    const { limit, botId: qBotId, groupId: qGroupId } = z
       .object({
         limit: z.coerce.number().int().min(1).max(5000).default(60),
         botId: z.coerce.number().int().optional(),
+        groupId: z.coerce.number().int().optional(),
       })
       .parse(req.query);
     const admin = req.admin!;
     const showDetails = canViewMemberDetails(admin);
-    const { telegramId, botId } = await resolveChatContext(admin, id, qBotId);
+    const { telegramId, botId } = await resolveChatContext(admin, id, qBotId, qGroupId);
 
     const member = await db.one(
       `SELECT ${
@@ -230,17 +285,38 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
       'SELECT id, name, username FROM bots WHERE id = $1',
       [botId],
     );
+    const groupRow =
+      qGroupId && qGroupId !== 0
+        ? await db.one<{ chat_id: number; title: string }>('SELECT chat_id, title FROM groups WHERE chat_id = $1', [
+            qGroupId,
+          ])
+        : null;
+
+    const groupClause =
+      qGroupId === undefined
+        ? ''
+        : qGroupId === 0
+          ? ' AND group_chat_id IS NULL'
+          : ' AND group_chat_id = $4';
+    const msgParams = qGroupId !== undefined && qGroupId !== 0 ? [botId, telegramId, limit, qGroupId] : [botId, telegramId, limit];
     const rows = await db.query(
       `SELECT * FROM (
          SELECT id, direction, source, tg_message_id, kind, text, entities, file_name, mime_type, file_size, meta, buttons,
            reply_to_tg_id, admin_name, original_text, edited_at, read_at, created_at, file_id IS NOT NULL AS has_file
-         FROM chat_messages WHERE bot_id = $1 AND telegram_id = $2 AND deleted_at IS NULL ORDER BY id DESC LIMIT $3
+         FROM chat_messages WHERE bot_id = $1 AND telegram_id = $2 AND deleted_at IS NULL${groupClause} ORDER BY id DESC LIMIT $3
        ) latest ORDER BY id`,
-      [botId, telegramId, limit],
+      msgParams,
     );
+    const totalParams = qGroupId !== undefined && qGroupId !== 0 ? [botId, telegramId, qGroupId] : [botId, telegramId];
+    const totalGroupClause =
+      qGroupId === undefined
+        ? ''
+        : qGroupId === 0
+          ? ' AND group_chat_id IS NULL'
+          : ' AND group_chat_id = $3';
     const total = await db.one<{ n: number }>(
-      'SELECT count(*) AS n FROM chat_messages WHERE bot_id = $1 AND telegram_id = $2 AND deleted_at IS NULL',
-      [botId, telegramId],
+      `SELECT count(*) AS n FROM chat_messages WHERE bot_id = $1 AND telegram_id = $2 AND deleted_at IS NULL${totalGroupClause}`,
+      totalParams,
     );
     const messages = rows.map((r) => ({
       ...r,
@@ -249,6 +325,7 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
     }));
     return {
       bot: botRow ? { id: botRow.id, name: botRow.name, username: botRow.username } : null,
+      group: groupRow ? { chat_id: Number(groupRow.chat_id), title: groupRow.title } : null,
       member,
       messages,
       total: total!.n,
@@ -257,21 +334,39 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
 
   app.post('/chats/:id/read', { config: { permission: 'chat:access' } }, async (req) => {
     const { id } = idParam.parse(req.params);
-    const { upTo, botId: bodyBotId } = z
-      .object({ upTo: z.number().int(), botId: z.coerce.number().int().optional() })
+    const { upTo, botId: bodyBotId, groupId: bodyGroupId } = z
+      .object({
+        upTo: z.number().int(),
+        botId: z.coerce.number().int().optional(),
+        groupId: z.coerce.number().int().optional(),
+      })
       .parse(req.body);
-    const { telegramId, botId } = await resolveChatContext(req.admin!, id, bodyBotId);
-    await db.query(
-      `UPDATE chat_messages SET read_at = now()
-       WHERE bot_id = $1 AND telegram_id = $2 AND id <= $3 AND direction = 'in' AND read_at IS NULL AND deleted_at IS NULL`,
-      [botId, telegramId, upTo],
-    );
+    const { telegramId, botId } = await resolveChatContext(req.admin!, id, bodyBotId, bodyGroupId);
+    if (bodyGroupId !== undefined && bodyGroupId !== 0) {
+      await db.query(
+        `UPDATE chat_messages SET read_at = now()
+         WHERE bot_id = $1 AND telegram_id = $2 AND id <= $3 AND group_chat_id = $4 AND direction = 'in' AND read_at IS NULL AND deleted_at IS NULL`,
+        [botId, telegramId, upTo, bodyGroupId],
+      );
+    } else if (bodyGroupId === 0) {
+      await db.query(
+        `UPDATE chat_messages SET read_at = now()
+         WHERE bot_id = $1 AND telegram_id = $2 AND id <= $3 AND group_chat_id IS NULL AND direction = 'in' AND read_at IS NULL AND deleted_at IS NULL`,
+        [botId, telegramId, upTo],
+      );
+    } else {
+      await db.query(
+        `UPDATE chat_messages SET read_at = now()
+         WHERE bot_id = $1 AND telegram_id = $2 AND id <= $3 AND direction = 'in' AND read_at IS NULL AND deleted_at IS NULL`,
+        [botId, telegramId, upTo],
+      );
+    }
     return { ok: true };
   });
 
   app.post('/chats/:id/messages', { config: { permission: 'chat:access' } }, async (req) => {
     const { id } = idParam.parse(req.params);
-    const { text, botId: bodyBotId } = z
+    const { text, botId: bodyBotId, groupId: bodyGroupId } = z
       .object({
         text: z
           .string()
@@ -279,9 +374,11 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
           .min(1, 'Write a message')
           .max(TEXT_LIMIT, `Telegram allows up to ${TEXT_LIMIT} characters`),
         botId: z.coerce.number().int().optional(),
+        groupId: z.coerce.number().int().optional(),
       })
       .parse(req.body);
-    const { telegramId, botId } = await resolveChatContext(req.admin!, id, bodyBotId);
+    const scopedGroupId = bodyGroupId && bodyGroupId !== 0 ? bodyGroupId : null;
+    const { telegramId, botId } = await resolveChatContext(req.admin!, id, bodyBotId, scopedGroupId);
     const member = await db.one<{ first_name: string; reachability: string }>(
       `SELECT m.first_name, COALESCE(mb.reachability, m.reachability) AS reachability
        FROM members m
@@ -295,8 +392,30 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
       throw new ApiError(409, 'You can reply after this person presses Start or sends the bot a message');
     }
     const { api, info } = connectedBot(bots, botId);
+
+    let messageThreadId: number | null = null;
+    let groupTitle: string | null = null;
+    if (scopedGroupId) {
+      const grp = await db.one<{ title: string }>('SELECT title FROM groups WHERE chat_id = $1', [scopedGroupId]);
+      groupTitle = grp?.title ?? null;
+      const topicRow = await db.one<{ tg_thread_id: number | null }>(
+        'SELECT tg_thread_id FROM chat_group_topics WHERE bot_id = $1 AND telegram_id = $2 AND group_chat_id = $3',
+        [botId, telegramId, scopedGroupId],
+      );
+      if (topicRow?.tg_thread_id) {
+        messageThreadId = Number(topicRow.tg_thread_id);
+      } else if (groupTitle) {
+        const ensured = await ensurePrivateGroupTopic(db, botId, api, telegramId, scopedGroupId, groupTitle);
+        messageThreadId = ensured.threadId;
+      }
+    }
+
     try {
-      await sendReply(db, botId, api, telegramId, text, req.admin!.username);
+      await sendReply(db, botId, api, telegramId, text, req.admin!.username, {
+        groupChatId: scopedGroupId,
+        messageThreadId,
+        groupTitle,
+      });
     } catch (err) {
       if (err instanceof GrammyError && err.error_code === 403 && /blocked/i.test(err.description)) {
         await setMemberBotReachability(db, botId, telegramId, 'blocked');
@@ -308,11 +427,11 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
     await recordAudit(db, req, {
       action: 'chat.replied',
       category: 'chats',
-      summary: `Replied to ${member.first_name} via @${info.username}: "${preview}"`,
+      summary: `Replied to ${member.first_name}${groupTitle ? ` (${groupTitle})` : ''} via @${info.username}: "${preview}"`,
       targetType: 'member',
       targetId: telegramId,
       targetLabel: member.first_name,
-      meta: { botId, botUsername: info.username, messageLength: text.length, preview },
+      meta: { botId, botUsername: info.username, groupChatId: scopedGroupId, messageLength: text.length, preview },
     });
     return { ok: true };
   });
@@ -321,6 +440,7 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
     const { id } = idParam.parse(req.params);
     const row = await db.one<{
       bot_id: number | null;
+      group_chat_id: number | null;
       telegram_id: number;
       kind: string;
       file_id: string | null;
@@ -328,22 +448,24 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
       mime_type: string | null;
       file_size: number | null;
     }>(
-      'SELECT bot_id, telegram_id, kind, file_id, file_name, mime_type, file_size FROM chat_messages WHERE id = $1 AND deleted_at IS NULL',
+      'SELECT bot_id, group_chat_id, telegram_id, kind, file_id, file_name, mime_type, file_size FROM chat_messages WHERE id = $1 AND deleted_at IS NULL',
       [id],
     );
     if (!row?.file_id) throw new ApiError(404, 'File not found');
     if (!isSuperAdmin(req.admin!)) {
-      const ok = row.bot_id
-        ? Boolean(
-            await db.one(
-              `SELECT 1 FROM memberships x JOIN admin_groups ag ON ag.chat_id = x.chat_id
-               JOIN groups g ON g.chat_id = x.chat_id
-               WHERE x.telegram_id = $1 AND x.deleted_at IS NULL AND g.deleted_at IS NULL
-                 AND g.is_approved = true AND g.bot_id = $2 AND ag.admin_id = $3`,
-              [row.telegram_id, row.bot_id, req.admin!.id],
-            ),
-          )
-        : await canAccessMember(db, req.admin!, row.telegram_id);
+      const ok = row.group_chat_id
+        ? await canAccessGroup(db, req.admin!, Number(row.group_chat_id))
+        : row.bot_id
+          ? Boolean(
+              await db.one(
+                `SELECT 1 FROM memberships x JOIN admin_groups ag ON ag.chat_id = x.chat_id
+                 JOIN groups g ON g.chat_id = x.chat_id
+                 WHERE x.telegram_id = $1 AND x.deleted_at IS NULL AND g.deleted_at IS NULL
+                   AND g.is_approved = true AND g.bot_id = $2 AND ag.admin_id = $3`,
+                [row.telegram_id, row.bot_id, req.admin!.id],
+              ),
+            )
+          : await canAccessMember(db, req.admin!, row.telegram_id);
       if (!ok) throw new ApiError(403, 'You do not have access to this file');
     }
     const tooLarge = () => new ApiError(413, 'Telegram only lets bots download files up to 20 MB');

@@ -19,13 +19,15 @@ const calls: { method: string; payload: any }[] = [];
 const failures: Record<string, { error_code: number; description: string; parameters?: object }[]> = {};
 const api = createApi('1:test');
 let sentId = 5000;
+let topicSeq = 7000;
 api.config.use(async (_prev, method, payload) => {
   calls.push({ method, payload });
   const failure = failures[method]?.shift();
   if (failure) return { ok: false, ...failure } as any;
   const results: Record<string, unknown> = {
     sendPhoto: { message_id: ++sentId, photo: [{ file_id: 'FILE123' }] },
-    sendMessage: { message_id: ++sentId },
+    sendMessage: { message_id: ++sentId, ...(payload?.message_thread_id ? { message_thread_id: payload.message_thread_id } : {}) },
+    createForumTopic: { message_thread_id: ++topicSeq, name: payload?.name ?? 'Topic', icon_color: 0x6fb9f0 },
     getFile: { file_id: 'x', file_path: 'documents/file_7.html' },
     getChat: { id: typeof payload?.chat_id === 'number' ? payload.chat_id : -100500, type: 'supergroup', title: `Group ${payload?.chat_id ?? -100500}` },
     getChatMember: { status: 'administrator', can_invite_users: true },
@@ -1584,6 +1586,122 @@ test('group description & pinned message control: edits description, posts/updat
     (await request('PUT', '/groups/-100506/description', { description: 'Hacked' }, staff2Cookie)).status,
     403,
   );
+});
+
+test('per-group separate private chats: same user clicking Group A and Group B on one bot gets separate Telegram topics & isolated Portal Inbox threads', async () => {
+  // Connect two approved groups on the same Bot #1: Group Alpha (-100601) and Group Beta (-100602).
+  assert.equal((await request('POST', '/groups', { chat: '-100601', botId: 1 })).status, 200);
+  assert.equal((await request('POST', '/groups', { chat: '-100602', botId: 1 })).status, 200);
+  await db.query(`UPDATE groups SET title = 'Group Alpha' WHERE chat_id = -100601`);
+  await db.query(`UPDATE groups SET title = 'Group Beta' WHERE chat_id = -100602`);
+
+  const userId = 99200;
+
+  // 1. User clicks Group Alpha's pinned link -> bot creates topic for Group Alpha & greets inside it + sends 1-tap open link.
+  calls.length = 0;
+  await handle(startMessage(userId, '/start grp_-100601'));
+  const topicACall = calls.find((c) => c.method === 'createForumTopic' && c.payload.chat_id === userId && c.payload.name === 'Group Alpha');
+  assert.ok(topicACall, 'must create dedicated Telegram private topic for Group Alpha');
+  const topicARow = await db.one<{ tg_thread_id: number }>(
+    'SELECT tg_thread_id FROM chat_group_topics WHERE bot_id = 1 AND telegram_id = $1 AND group_chat_id = -100601',
+    [userId],
+  );
+  const threadA = Number(topicARow?.tg_thread_id);
+  assert.ok(threadA > 0);
+  assert.ok(calls.some((c) => c.method === 'sendMessage' && c.payload.message_thread_id === threadA));
+  assert.ok(
+    calls.some(
+      (c) =>
+        c.method === 'sendMessage' &&
+        c.payload.reply_markup?.inline_keyboard?.[0]?.[0]?.url === `https://t.me/test_bot/${threadA}`,
+    ),
+    'must send 1-tap jump button to Group Alpha topic',
+  );
+
+  // User writes inside Group Alpha topic.
+  await handle({
+    update_id: ++updateId,
+    message: {
+      message_id: ++incomingId,
+      message_thread_id: threadA,
+      date: now(),
+      chat: { id: userId, type: 'private', first_name: 'MultiGroupUser' },
+      from: { id: userId, is_bot: false, first_name: 'MultiGroupUser' },
+      text: 'Hello from Group Alpha!',
+    },
+  } as unknown as Update);
+
+  // 2. Same user clicks Group Beta's pinned link on the SAME bot -> bot creates a SEPARATE topic for Group Beta!
+  calls.length = 0;
+  await handle(startMessage(userId, '/start grp_-100602'));
+  const topicBRow = await db.one<{ tg_thread_id: number }>(
+    'SELECT tg_thread_id FROM chat_group_topics WHERE bot_id = 1 AND telegram_id = $1 AND group_chat_id = -100602',
+    [userId],
+  );
+  const threadB = Number(topicBRow?.tg_thread_id);
+  assert.ok(threadB > 0 && threadB !== threadA, 'Group Beta must have a distinct Telegram private topic ID');
+  assert.ok(calls.some((c) => c.method === 'sendMessage' && c.payload.message_thread_id === threadB));
+
+  // User writes inside Group Beta topic.
+  await handle({
+    update_id: ++updateId,
+    message: {
+      message_id: ++incomingId,
+      message_thread_id: threadB,
+      date: now(),
+      chat: { id: userId, type: 'private', first_name: 'MultiGroupUser' },
+      from: { id: userId, is_bot: false, first_name: 'MultiGroupUser' },
+      text: 'Hello from Group Beta!',
+    },
+  } as unknown as Update);
+
+  // 3. Portal Inbox lists TWO SEPARATE threads for this same user (one for Alpha, one for Beta)!
+  const listRes = await request('GET', `/chats?search=MultiGroupUser`);
+  assert.equal(listRes.status, 200);
+  const userThreads = listRes.body.items.filter((i: any) => i.telegram_id === userId);
+  assert.equal(userThreads.length, 2, 'Inbox must show separate chat threads for Group Alpha and Group Beta');
+  assert.deepEqual(
+    userThreads.map((t: any) => Number(t.group_chat_id)).sort((a: number, b: number) => a - b),
+    [-100602, -100601],
+  );
+
+  // 4. Opening Alpha thread shows ONLY Alpha messages; opening Beta thread shows ONLY Beta messages!
+  const alphaThread = (await request('GET', `/chats/${userId}?botId=1&groupId=-100601`)).body;
+  const betaThread = (await request('GET', `/chats/${userId}?botId=1&groupId=-100602`)).body;
+  assert.equal(alphaThread.group?.title, 'Group Alpha');
+  assert.equal(betaThread.group?.title, 'Group Beta');
+  assert.ok(alphaThread.messages.some((m: any) => m.text === 'Hello from Group Alpha!'));
+  assert.equal(alphaThread.messages.some((m: any) => m.text === 'Hello from Group Beta!'), false);
+  assert.ok(betaThread.messages.some((m: any) => m.text === 'Hello from Group Beta!'));
+  assert.equal(betaThread.messages.some((m: any) => m.text === 'Hello from Group Alpha!'), false);
+
+  // 5. Replying in Alpha routes ONLY to threadA; replying in Beta routes ONLY to threadB!
+  calls.length = 0;
+  assert.equal((await request('POST', `/chats/${userId}/messages`, { botId: 1, groupId: -100601, text: 'Reply for Alpha' })).status, 200);
+  assert.ok(calls.some((c) => c.method === 'sendMessage' && c.payload.message_thread_id === threadA && c.payload.text === 'Reply for Alpha'));
+
+  calls.length = 0;
+  assert.equal((await request('POST', `/chats/${userId}/messages`, { botId: 1, groupId: -100602, text: 'Reply for Beta' })).status, 200);
+  assert.ok(calls.some((c) => c.method === 'sendMessage' && c.payload.message_thread_id === threadB && c.payload.text === 'Reply for Beta'));
+
+  // Confirm replies stayed strictly inside their respective group threads.
+  const alphaAfter = (await request('GET', `/chats/${userId}?botId=1&groupId=-100601`)).body;
+  const betaAfter = (await request('GET', `/chats/${userId}?botId=1&groupId=-100602`)).body;
+  assert.ok(alphaAfter.messages.some((m: any) => m.text === 'Reply for Alpha'));
+  assert.equal(alphaAfter.messages.some((m: any) => m.text === 'Reply for Beta'), false);
+  assert.ok(betaAfter.messages.some((m: any) => m.text === 'Reply for Beta'));
+  assert.equal(betaAfter.messages.some((m: any) => m.text === 'Reply for Alpha'), false);
+
+  // 6. RBAC isolation: assign ONLY Group Alpha to staff2 -> staff2 sees ONLY Alpha thread in Inbox and is blocked (403) on Beta!
+  const usersList = (await request('GET', '/users')).body;
+  const staff2 = usersList.find((u: any) => u.username === 'staff2');
+  assert.equal((await request('PATCH', `/users/${staff2.id}`, { maxGroups: 10, groupIds: [...staff2.group_ids, -100601] })).status, 200);
+  const staff2Chats = (await request('GET', '/chats?search=MultiGroupUser', undefined, staff2Cookie)).body;
+  assert.equal(staff2Chats.items.length, 1, 'staff2 must see only their assigned Group Alpha thread');
+  assert.equal(Number(staff2Chats.items[0].group_chat_id), -100601);
+  const staff2RefId = staff2Chats.items[0].telegram_id;
+  assert.equal((await request('GET', `/chats/${staff2RefId}?botId=1&groupId=-100601`, undefined, staff2Cookie)).status, 200);
+  assert.equal((await request('GET', `/chats/${staff2RefId}?botId=1&groupId=-100602`, undefined, staff2Cookie)).status, 403);
 });
 
 test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {

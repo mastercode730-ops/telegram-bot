@@ -66,6 +66,8 @@ export async function saveChatMessage(
   m: MessageContent & {
     botId: number;
     telegramId: number;
+    groupChatId?: number | null;
+    tgThreadId?: number | null;
     direction: 'in' | 'out';
     source: ChatSource;
     tgMessageId: number | null;
@@ -76,13 +78,15 @@ export async function saveChatMessage(
   },
 ) {
   await q.query(
-    `INSERT INTO chat_messages (bot_id, telegram_id, direction, source, tg_message_id, kind, text, entities, file_id, file_name,
+    `INSERT INTO chat_messages (bot_id, telegram_id, group_chat_id, tg_thread_id, direction, source, tg_message_id, kind, text, entities, file_id, file_name,
        mime_type, file_size, meta, buttons, reply_to_tg_id, admin_name, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text::jsonb, $9, $10, $11, $12, $13::text::jsonb, $14::text::jsonb, $15, $16, $17)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::jsonb, $11, $12, $13, $14, $15::text::jsonb, $16::text::jsonb, $17, $18, $19)
      ON CONFLICT (bot_id, telegram_id, tg_message_id) DO NOTHING`,
     [
       m.botId,
       m.telegramId,
+      m.groupChatId ?? null,
+      m.tgThreadId ?? null,
       m.direction,
       m.source,
       m.tgMessageId,
@@ -112,7 +116,13 @@ export async function recordOutgoing(
   telegramId: number,
   source: ChatSource,
   sent: any,
-  fallback: { text?: string; buttons?: { text: string; url?: string }[]; adminName?: string } = {},
+  fallback: {
+    text?: string;
+    buttons?: { text: string; url?: string }[];
+    adminName?: string;
+    groupChatId?: number | null;
+    tgThreadId?: number | null;
+  } = {},
 ) {
   try {
     const content = describeMessage(sent);
@@ -122,6 +132,8 @@ export async function recordOutgoing(
       ...content,
       botId,
       telegramId,
+      groupChatId: fallback.groupChatId ?? null,
+      tgThreadId: fallback.tgThreadId ?? sent?.message_thread_id ?? null,
       direction: 'out',
       source,
       tgMessageId: sent?.message_id ?? null,

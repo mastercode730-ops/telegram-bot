@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowLeft, Bot, MessagesSquare, Search, SendHorizontal, UserRound, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, Bot, MessagesSquare, Search, SendHorizontal, UserRound, UsersRound, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -31,10 +31,12 @@ const dayName = (value: string) =>
 function ChatListPane({
   activeId,
   activeBotId,
+  activeGroupId,
   initialBotFilter,
 }: {
   activeId: number | null;
   activeBotId: number | null;
+  activeGroupId: number | null;
   initialBotFilter: string;
 }) {
   const bots = useBots();
@@ -169,11 +171,15 @@ function ChatListPane({
         <ul className="space-y-1">
           {chats.data?.items.map((c) => {
             const unread = Number(c.unread);
-            const active = c.telegram_id === activeId && (!activeBotId || c.bot_id === activeBotId);
+            const itemGroupKey = c.group_chat_id ? Number(c.group_chat_id) : 0;
+            const active =
+              c.telegram_id === activeId &&
+              (!activeBotId || c.bot_id === activeBotId) &&
+              (activeGroupId === null || activeGroupId === itemGroupKey);
             return (
-              <li key={`${c.bot_id}:${c.telegram_id}`}>
+              <li key={`${c.bot_id}:${c.telegram_id}:${itemGroupKey}`}>
                 <Link
-                  to={`/inbox/${c.telegram_id}?botId=${c.bot_id}`}
+                  to={`/inbox/${c.telegram_id}?botId=${c.bot_id}&groupId=${itemGroupKey}`}
                   aria-current={active ? 'page' : undefined}
                   className={cx(
                     'flex items-center gap-3 rounded-xl px-3 py-3 transition-colors',
@@ -188,12 +194,20 @@ function ChatListPane({
                       </span>
                       <span className="shrink-0 text-[11px] text-muted">{shortTime(c.last_at)}</span>
                     </span>
-                    {botList.length > 1 && (c.bot_username || c.bot_name) && (
-                      <span className="mt-0.5 inline-flex items-center gap-1 text-[10.5px] font-medium text-accent">
-                        <Bot className="size-3" />
-                        {c.bot_username ? `@${c.bot_username}` : c.bot_name}
-                      </span>
-                    )}
+                    <span className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                      {c.group_title && (
+                        <span className="inline-flex max-w-full items-center gap-1 truncate rounded-md bg-blue-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-blue-700 dark:text-blue-300">
+                          <UsersRound className="size-2.5 shrink-0" />
+                          <span className="truncate">{c.group_title}</span>
+                        </span>
+                      )}
+                      {botList.length > 1 && (c.bot_username || c.bot_name) && (
+                        <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-accent">
+                          <Bot className="size-3" />
+                          {c.bot_username ? `@${c.bot_username}` : c.bot_name}
+                        </span>
+                      )}
+                    </span>
                     <span className="mt-0.5 flex items-center justify-between gap-2">
                       <span className={cx('truncate text-xs', unread ? 'font-medium text-ink' : 'text-muted')}>
                         {c.last_direction === 'out' && <span className="opacity-70">Bot: </span>}
@@ -223,7 +237,21 @@ function ChatListPane({
   );
 }
 
-function Composer({ id, botId, botUsername, reachability }: { id: number; botId: number | null; botUsername?: string | null; reachability: string }) {
+function Composer({
+  id,
+  botId,
+  groupId,
+  groupTitle,
+  botUsername,
+  reachability,
+}: {
+  id: number;
+  botId: number | null;
+  groupId: number | null;
+  groupTitle?: string | null;
+  botUsername?: string | null;
+  reachability: string;
+}) {
   const [text, setText] = useState('');
   const toast = useToast();
   const client = useQueryClient();
@@ -231,7 +259,11 @@ function Composer({ id, botId, botUsername, reachability }: { id: number; botId:
     mutationFn: (message: string) =>
       api(`/chats/${id}/messages`, {
         method: 'POST',
-        body: { text: message, ...(botId ? { botId } : {}) },
+        body: {
+          text: message,
+          ...(botId ? { botId } : {}),
+          ...(groupId !== null && groupId !== 0 ? { groupId } : {}),
+        },
       }),
     onSuccess: async () => {
       setText('');
@@ -282,7 +314,8 @@ function Composer({ id, botId, botUsername, reachability }: { id: number; botId:
         </div>
         <p className="mt-1.5 flex justify-between text-[11px] text-muted">
           <span>
-            Sent as {botUsername ? `@${botUsername}` : 'the bot'} · Enter to send · Shift + Enter for a new line
+            {groupTitle ? `Replying in ${groupTitle} via ` : 'Sent as '}
+            {botUsername ? `@${botUsername}` : 'the bot'} · Enter to send · Shift + Enter for a new line
           </span>
           {text.length > 3500 && <span className={cx(text.length > 4096 && 'text-rose-500')}>{text.length} / 4096</span>}
         </p>
@@ -291,15 +324,18 @@ function Composer({ id, botId, botUsername, reachability }: { id: number; botId:
   );
 }
 
-function Thread({ id, botId }: { id: number; botId: number | null }) {
+function Thread({ id, botId, groupId }: { id: number; botId: number | null; groupId: number | null }) {
   const navigate = useNavigate();
   const client = useQueryClient();
   const { canViewMemberDetails } = useAuth();
   const bots = useBots();
   const [limit, setLimit] = useState(60);
   const chat = useQuery({
-    queryKey: ['chat', id, botId, limit],
-    queryFn: () => api<ChatThread>(`/chats/${id}${query({ limit, botId: botId ?? undefined })}`),
+    queryKey: ['chat', id, botId, groupId, limit],
+    queryFn: () =>
+      api<ChatThread>(
+        `/chats/${id}${query({ limit, botId: botId ?? undefined, groupId: groupId !== null ? groupId : undefined })}`,
+      ),
     placeholderData: keepPreviousData,
     refetchInterval: 3000,
   });
@@ -358,13 +394,20 @@ function Thread({ id, botId }: { id: number; botId: number | null }) {
   const newestUnread = messages.filter((m) => m.direction === 'in' && !m.read_at).at(-1)?.id;
   useEffect(() => {
     if (!newestUnread || !visible) return;
-    api(`/chats/${id}/read`, { method: 'POST', body: { upTo: newestUnread, ...(resolvedBotId ? { botId: resolvedBotId } : {}) } })
+    api(`/chats/${id}/read`, {
+      method: 'POST',
+      body: {
+        upTo: newestUnread,
+        ...(resolvedBotId ? { botId: resolvedBotId } : {}),
+        ...(groupId !== null ? { groupId } : {}),
+      },
+    })
       .then(() => {
         client.invalidateQueries({ queryKey: ['chats'] });
         client.invalidateQueries({ queryKey: ['unread'] });
       })
       .catch(() => {});
-  }, [newestUnread, visible, id, resolvedBotId, client]);
+  }, [newestUnread, visible, id, resolvedBotId, groupId, client]);
 
   const back = (
     <button onClick={() => navigate('/inbox')} aria-label="Back to chats" className="rounded-lg p-2 text-muted hover:bg-subtle md:hidden">
@@ -380,7 +423,7 @@ function Thread({ id, botId }: { id: number; botId: number | null }) {
       </div>
     );
   }
-  const { member, total, bot } = chat.data;
+  const { member, total, bot, group } = chat.data;
   const byTelegramId = new Map(messages.filter((m) => m.tg_message_id !== null).map((m) => [Number(m.tg_message_id), m]));
 
   return (
@@ -391,8 +434,14 @@ function Thread({ id, botId }: { id: number; botId: number | null }) {
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <p className="truncate text-sm font-semibold">{fullName(member)}</p>
-            {(bots.data?.length ?? 0) > 1 && bot && (
+            {group && (
               <Badge tone="blue">
+                <UsersRound className="size-3" />
+                {group.title}
+              </Badge>
+            )}
+            {(bots.data?.length ?? 0) > 1 && bot && (
+              <Badge tone="gray">
                 <Bot className="size-3" />
                 {bot.username ? `@${bot.username}` : bot.name}
               </Badge>
@@ -467,7 +516,14 @@ function Thread({ id, botId }: { id: number; botId: number | null }) {
         )}
       </div>
 
-      <Composer id={id} botId={resolvedBotId} botUsername={bot?.username} reachability={member.reachability} />
+      <Composer
+        id={id}
+        botId={resolvedBotId}
+        groupId={group?.chat_id ?? groupId}
+        groupTitle={group?.title}
+        botUsername={bot?.username}
+        reachability={member.reachability}
+      />
     </div>
   );
 }
@@ -478,10 +534,17 @@ export default function Inbox() {
   const id = param && /^\d+$/.test(param) ? Number(param) : null;
   const botIdParam = searchParams.get('botId');
   const activeBotId = botIdParam && /^\d+$/.test(botIdParam) ? Number(botIdParam) : null;
+  const groupIdParam = searchParams.get('groupId');
+  const activeGroupId = groupIdParam && /^-?\d+$/.test(groupIdParam) ? Number(groupIdParam) : null;
   return (
     <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)] overflow-hidden bg-surface md:grid-cols-[19rem_minmax(0,1fr)] xl:grid-cols-[21.5rem_minmax(0,1fr)]">
       <aside className={cx('min-h-0 border-line md:block md:border-r', id !== null && 'hidden')}>
-        <ChatListPane activeId={id} activeBotId={activeBotId} initialBotFilter={id === null && botIdParam ? botIdParam : ''} />
+        <ChatListPane
+          activeId={id}
+          activeBotId={activeBotId}
+          activeGroupId={activeGroupId}
+          initialBotFilter={id === null && botIdParam ? botIdParam : ''}
+        />
       </aside>
       <section className={cx('min-h-0 min-w-0 bg-bg', id === null && 'hidden md:block')}>
         {id === null ? (
@@ -495,8 +558,13 @@ export default function Inbox() {
             </div>
           </div>
         ) : (
-          // The key resets scroll position and the draft when switching chats or bots.
-          <Thread key={`${id}-${activeBotId ?? 'auto'}`} id={id} botId={activeBotId} />
+          // The key resets scroll position and the draft when switching chats, bots, or group threads.
+          <Thread
+            key={`${id}-${activeBotId ?? 'auto'}-${activeGroupId ?? 'all'}`}
+            id={id}
+            botId={activeBotId}
+            groupId={activeGroupId}
+          />
         )}
       </section>
     </div>
