@@ -19,7 +19,7 @@ import {
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Badge, Button, cx, EmptyState, ErrorBox, PageHeader, Pagination, Skeleton } from '../components/ui';
-import { api, query } from '../lib/api';
+import { api, apiUrl, query } from '../lib/api';
 import { dateTime, timeAgo } from '../lib/format';
 import type { AuditCategory, AuditLog, AuditLogPage } from '../lib/types';
 
@@ -177,7 +177,7 @@ export default function AuditLogs() {
         actions={
           <div className="flex items-center gap-2">
             {logs.data && <Badge tone="blue">{logs.data.total.toLocaleString()} events</Badge>}
-            <a href={`/api/audit-logs/export.csv${query(filters)}`} download tabIndex={-1}>
+            <a href={apiUrl(`/audit-logs/export.csv${query(filters)}`)} download tabIndex={-1}>
               <Button variant="secondary" icon={Download}>
                 Export CSV
               </Button>

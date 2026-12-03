@@ -4,7 +4,7 @@ import { motion } from 'motion/react';
 import { Link } from 'react-router-dom';
 import { formatMessage } from '../components/MessagePreview';
 import { Badge, Button, EmptyState, ErrorBox, PageHeader, Skeleton } from '../components/ui';
-import { api } from '../lib/api';
+import { api, apiUrl } from '../lib/api';
 import { timeAgo } from '../lib/format';
 import type { Template } from '../lib/types';
 
@@ -36,7 +36,7 @@ export default function Templates() {
             <Link to={`/templates/${t.id}`} className="card group flex h-full flex-col overflow-hidden transition-shadow hover:shadow-lg">
               <div className="h-36 overflow-hidden bg-linear-to-br from-blue-500/15 to-indigo-500/15">
                 {t.image_id ? (
-                  <img src={`/api/images/${t.image_id}`} alt="" loading="lazy" className="size-full object-cover transition-transform duration-500 group-hover:scale-105" />
+                  <img src={apiUrl(`/images/${t.image_id}`)} alt="" loading="lazy" className="size-full object-cover transition-transform duration-500 group-hover:scale-105" />
                 ) : (
                   <div className="grid size-full place-items-center text-accent">
                     <MessageSquareText className="size-9 opacity-50" />

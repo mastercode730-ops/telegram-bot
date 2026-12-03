@@ -36,7 +36,7 @@ import {
   StatusBadge,
   Switch,
 } from '../components/ui';
-import { api, query } from '../lib/api';
+import { api, apiUrl, query } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { dateTime } from '../lib/format';
 import type { Broadcast, Button_, Group, Template } from '../lib/types';
@@ -86,7 +86,7 @@ function ImageUpload({ imageId, onChange }: { imageId: number | null; onChange: 
       <input ref={input} type="file" accept="image/jpeg,image/png" hidden onChange={(e) => (upload(e.target.files?.[0]), (e.target.value = ''))} />
       {imageId ? (
         <motion.div initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} className="relative overflow-hidden rounded-xl border border-line">
-          <img src={`/api/images/${imageId}`} alt="Broadcast attachment" className="max-h-52 w-full object-cover" />
+          <img src={apiUrl(`/images/${imageId}`)} alt="Broadcast attachment" className="max-h-52 w-full object-cover" />
           <div className="absolute top-2 right-2 flex gap-2">
             <Button variant="secondary" size="sm" loading={busy} onClick={() => input.current?.click()}>
               Replace
@@ -145,7 +145,7 @@ function BroadcastRow({
     <li className="px-4 py-3.5">
       <div className="flex flex-wrap items-start gap-3">
         {item.image_id ? (
-          <img src={`/api/images/${item.image_id}`} alt="" className="size-11 shrink-0 rounded-xl border border-line object-cover" />
+          <img src={apiUrl(`/images/${item.image_id}`)} alt="" className="size-11 shrink-0 rounded-xl border border-line object-cover" />
         ) : (
           <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent">
             <Megaphone className="size-5" />
@@ -761,7 +761,7 @@ export default function Broadcasts() {
             <MessagePreview
               botName={status.data?.bot?.name ?? 'Your Bot'}
               body={previewBody}
-              imageUrl={previewImageId ? `/api/images/${previewImageId}` : null}
+              imageUrl={previewImageId ? apiUrl(`/images/${previewImageId}`) : null}
               buttons={previewButtons}
             />
             <p className="mt-3 text-center text-xs text-muted">

@@ -1,3 +1,6 @@
+export const APP_BASE = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
+export const apiUrl = (path: string) => `${APP_BASE}/api${path}`;
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -37,7 +40,7 @@ export async function api<T = unknown>(
     (method === 'GET' && Date.now() - lastInteractionAt > INTERACTION_WINDOW_MS);
   let res: Response;
   try {
-    res = await fetch(`/api${path}`, {
+    res = await fetch(apiUrl(path), {
       method,
       headers: {
         'X-Requested-With': 'admin',

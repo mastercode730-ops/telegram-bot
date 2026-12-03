@@ -1,0 +1,1151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Telegram Multi-Bot Portal — Interactive System Design &amp; Role Guide</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root {
+      --background: #0b1120;
+      --content: #0f172a;
+      --card: #111c33;
+      --sidebar: #0f172a;
+      --card-border: #233252;
+      --border: #233252;
+      --foreground: #f1f5f9;
+      --muted-foreground: #94a3b8;
+      --placeholder: #64748b;
+      --code-foreground: #7dd3fc;
+      --primary: #3b82f6;
+      --primary-foreground: #ffffff;
+      --secondary: #1e293b;
+      --secondary-foreground: #e2e8f0;
+      --accent: #38bdf8;
+      --link: #60a5fa;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --error: #f43f5e;
+      --chart-3: #a855f7;
+    }
+    html.light {
+      --background: #f8fafc;
+      --content: #ffffff;
+      --card: #ffffff;
+      --sidebar: #f1f5f9;
+      --card-border: #e2e8f0;
+      --border: #cbd5e1;
+      --foreground: #0f172a;
+      --muted-foreground: #475569;
+      --placeholder: #94a3b8;
+      --code-foreground: #0369a1;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --secondary: #f1f5f9;
+      --secondary-foreground: #1e293b;
+      --accent: #0284c7;
+      --link: #2563eb;
+      --success: #059669;
+      --warning: #d97706;
+      --error: #e11d48;
+      --chart-3: #7c3aed;
+    }
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 14px;
+    }
+    .tab-btn[aria-selected="true"] {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+    .node-card {
+      transition: transform 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+    }
+    .node-card:hover {
+      transform: translateY(-2px);
+    }
+    .node-card[data-active="true"] {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 28%, transparent);
+    }
+    .pill-active {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+    .soft-badge-primary {
+      background: color-mix(in srgb, var(--primary) 15%, transparent);
+      color: var(--primary);
+      border: 1px solid color-mix(in srgb, var(--primary) 30%, transparent);
+    }
+    .soft-badge-success {
+      background: color-mix(in srgb, var(--success) 15%, transparent);
+      color: var(--success);
+      border: 1px solid color-mix(in srgb, var(--success) 30%, transparent);
+    }
+    .soft-badge-warning {
+      background: color-mix(in srgb, var(--warning) 16%, transparent);
+      color: var(--warning);
+      border: 1px solid color-mix(in srgb, var(--warning) 32%, transparent);
+    }
+    .soft-badge-error {
+      background: color-mix(in srgb, var(--error) 15%, transparent);
+      color: var(--error);
+      border: 1px solid color-mix(in srgb, var(--error) 30%, transparent);
+    }
+    .soft-badge-muted {
+      background: color-mix(in srgb, var(--muted-foreground) 12%, transparent);
+      color: var(--muted-foreground);
+      border: 1px solid color-mix(in srgb, var(--muted-foreground) 25%, transparent);
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
+  <div class="mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:px-8 space-y-6">
+
+    <!-- Header Hero -->
+    <header class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 sm:p-6">
+      <div class="flex flex-wrap items-start justify-between gap-4">
+        <div class="space-y-2 max-w-3xl">
+          <div class="flex flex-wrap items-center gap-2 text-xs font-medium">
+            <span class="soft-badge-primary rounded-full px-2.5 py-0.5">Interactive System Guide</span>
+            <span class="soft-badge-success rounded-full px-2.5 py-0.5">Multi-Bot &middot; Multi-Tenant</span>
+            <span class="soft-badge-muted rounded-full px-2.5 py-0.5">3-Tier RBAC</span>
+            <button type="button" id="theme-toggle" class="rounded-full border border-[var(--card-border)] bg-[var(--background)] px-2.5 py-0.5 text-xs font-semibold text-[var(--foreground)] hover:border-[var(--primary)] cursor-pointer">Switch to Light Mode</button>
+          </div>
+          <h1 class="text-xl sm:text-2xl font-bold tracking-tight">Telegram Welcome Bot &amp; Support Portal</h1>
+          <p class="text-sm text-[var(--muted-foreground)] leading-relaxed">
+            A complete, beginner-friendly interactive handbook of the entire platform — how <b class="text-[var(--foreground)]">Super Admin</b>, <b class="text-[var(--foreground)]">Manager</b>, and <b class="text-[var(--foreground)]">Admin</b> roles work, how bots connect to groups automatically, how chats stay isolated per group, and how every security &amp; automation rule executes.
+          </p>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-2 gap-2.5 text-center shrink-0 w-full sm:w-auto">
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3.5 py-2.5">
+            <div class="text-lg font-bold text-[var(--primary)]">3 Tiers</div>
+            <div class="text-xs text-[var(--muted-foreground)]">Role Hierarchy</div>
+          </div>
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3.5 py-2.5">
+            <div class="text-lg font-bold text-[var(--success)]">Multi-Bot</div>
+            <div class="text-xs text-[var(--muted-foreground)]">Isolated Engines</div>
+          </div>
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3.5 py-2.5">
+            <div class="text-lg font-bold text-[var(--chart-3)]">Per-Group</div>
+            <div class="text-xs text-[var(--muted-foreground)]">Separate Chats</div>
+          </div>
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3.5 py-2.5">
+            <div class="text-lg font-bold text-[var(--warning)]">100% Safe</div>
+            <div class="text-xs text-[var(--muted-foreground)]">Soft-Delete DB</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Primary Navigation Tabs -->
+      <nav aria-label="Guide sections" class="mt-5 flex gap-2 overflow-x-auto whitespace-nowrap border-t border-[var(--card-border)] pt-4 pb-1">
+        <button type="button" class="tab-btn rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3.5 py-2 text-xs font-semibold transition" data-tab="overview" aria-selected="true">
+          1. Overview &amp; Architecture
+        </button>
+        <button type="button" class="tab-btn rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3.5 py-2 text-xs font-semibold transition" data-tab="roles" aria-selected="false">
+          2. Roles &amp; Permissions
+        </button>
+        <button type="button" class="tab-btn rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3.5 py-2 text-xs font-semibold transition" data-tab="flows" aria-selected="false">
+          3. Core Flows (Step-by-Step)
+        </button>
+        <button type="button" class="tab-btn rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3.5 py-2 text-xs font-semibold transition" data-tab="simulator" aria-selected="false">
+          4. Interactive Logic Simulator
+        </button>
+        <button type="button" class="tab-btn rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3.5 py-2 text-xs font-semibold transition" data-tab="data" aria-selected="false">
+          5. Database &amp; Security
+        </button>
+        <button type="button" class="tab-btn rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3.5 py-2 text-xs font-semibold transition" data-tab="playbooks" aria-selected="false">
+          6. Quick-Start Playbooks
+        </button>
+      </nav>
+    </header>
+
+    <!-- TAB 1: OVERVIEW & ARCHITECTURE -->
+    <section id="panel-overview" class="space-y-5">
+      <div class="grid gap-4 md:grid-cols-3">
+        <article class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-2">
+          <div class="text-xs font-semibold uppercase tracking-wide text-[var(--primary)]">What It Does</div>
+          <h2 class="text-base font-semibold">Automated Join &amp; Welcome Engine</h2>
+          <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+            When a person requests to join any approved Telegram group or channel, the bot sends a rich private welcome message (image, formatted text, buttons, optional Emoji Human Verification) <b class="text-[var(--foreground)]">before</b> approving their membership.
+          </p>
+        </article>
+        <article class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-2">
+          <div class="text-xs font-semibold uppercase tracking-wide text-[var(--success)]">Multi-Client Ready</div>
+          <h2 class="text-base font-semibold">Isolated Admins, Bots &amp; Chats</h2>
+          <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+            Multiple client Admins can share the portal with strict isolation. Each Admin gets their own bots, group quota, templates, broadcasts, and per-group separated private support chats via Telegram Threaded Topics.
+          </p>
+        </article>
+        <article class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-2">
+          <div class="text-xs font-semibold uppercase tracking-wide text-[var(--warning)]">Full Control</div>
+          <h2 class="text-base font-semibold">Broadcasts, Scheduling &amp; Branding</h2>
+          <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+            Manage group descriptions and masked-link pinned messages straight from the portal, schedule recurring DM campaigns, broadcast rich posts into selected groups, and track every authenticated action in Audit Logs.
+          </p>
+        </article>
+      </div>
+
+      <!-- Interactive System Architecture Diagram -->
+      <div class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base font-semibold">Interactive System Architecture</h2>
+            <p class="text-xs text-[var(--muted-foreground)]">Click any block below to inspect its exact responsibilities, tech stack, and data flow.</p>
+          </div>
+          <span class="soft-badge-primary rounded-full px-2.5 py-1 text-xs font-medium">Click blocks to explore</span>
+        </div>
+
+        <div class="grid gap-3 md:grid-cols-3">
+          <button type="button" class="node-card text-left rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-1.5" data-arch="telegram" data-active="true">
+            <div class="flex items-center justify-between">
+              <span class="soft-badge-primary rounded-md px-2 py-0.5 text-xs font-semibold">Layer 1</span>
+              <span class="text-xs text-[var(--muted-foreground)]">External</span>
+            </div>
+            <div class="font-semibold text-sm">Telegram Users &amp; Groups</div>
+            <p class="text-xs text-[var(--muted-foreground)]">Join requests, pinned deep-links, private chat topics, group events.</p>
+          </button>
+
+          <button type="button" class="node-card text-left rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-1.5" data-arch="botmgr" data-active="false">
+            <div class="flex items-center justify-between">
+              <span class="soft-badge-success rounded-md px-2 py-0.5 text-xs font-semibold">Layer 2</span>
+              <span class="text-xs text-[var(--muted-foreground)]">grammY</span>
+            </div>
+            <div class="font-semibold text-sm">Multi-Bot Manager</div>
+            <p class="text-xs text-[var(--muted-foreground)]">Independent polling/webhook runtimes, AES-256-GCM tokens, 25 msg/s throttle.</p>
+          </button>
+
+          <button type="button" class="node-card text-left rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-1.5" data-arch="workers" data-active="false">
+            <div class="flex items-center justify-between">
+              <span class="soft-badge-warning rounded-md px-2 py-0.5 text-xs font-semibold">Layer 3</span>
+              <span class="text-xs text-[var(--muted-foreground)]">Async Jobs</span>
+            </div>
+            <div class="font-semibold text-sm">Join Worker, Scheduler &amp; Broadcaster</div>
+            <p class="text-xs text-[var(--muted-foreground)]">Retries 429 rate limits, sends DM schedules &amp; rich group broadcasts.</p>
+          </button>
+
+          <button type="button" class="node-card text-left rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-1.5" data-arch="api" data-active="false">
+            <div class="flex items-center justify-between">
+              <span class="soft-badge-primary rounded-md px-2 py-0.5 text-xs font-semibold">Layer 4</span>
+              <span class="text-xs text-[var(--muted-foreground)]">Fastify v5</span>
+            </div>
+            <div class="font-semibold text-sm">REST API &amp; 3-Tier RBAC</div>
+            <p class="text-xs text-[var(--muted-foreground)]">Session auth, Zod validation, permission guards, privacy masking, audit logs.</p>
+          </button>
+
+          <button type="button" class="node-card text-left rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-1.5" data-arch="db" data-active="false">
+            <div class="flex items-center justify-between">
+              <span class="soft-badge-success rounded-md px-2 py-0.5 text-xs font-semibold">Layer 5</span>
+              <span class="text-xs text-[var(--muted-foreground)]">PostgreSQL 16</span>
+            </div>
+            <div class="font-semibold text-sm">PostgreSQL Database</div>
+            <p class="text-xs text-[var(--muted-foreground)]">20 relational tables, idempotent schema, soft-delete preservation, daily backups.</p>
+          </button>
+
+          <button type="button" class="node-card text-left rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-1.5" data-arch="ui" data-active="false">
+            <div class="flex items-center justify-between">
+              <span class="soft-badge-warning rounded-md px-2 py-0.5 text-xs font-semibold">Layer 6</span>
+              <span class="text-xs text-[var(--muted-foreground)]">React 19</span>
+            </div>
+            <div class="font-semibold text-sm">Web Admin Portal</div>
+            <p class="text-xs text-[var(--muted-foreground)]">Role-aware UI, rich text editor + live preview, auto-reload versioning.</p>
+          </button>
+        </div>
+
+        <!-- Architecture Inspector Detail Box -->
+        <div id="arch-detail" class="rounded-xl border border-[var(--primary)] bg-[var(--background)] p-4 space-y-2"></div>
+      </div>
+
+      <!-- Scale & Capacity Summary -->
+      <div class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-3">
+        <h2 class="text-base font-semibold">Platform Scale &amp; Capacity</h2>
+        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-3.5 space-y-1">
+            <div class="font-semibold text-[var(--foreground)]">Telegram Bots</div>
+            <div class="text-base font-bold text-[var(--primary)]">25 &ndash; 100+</div>
+            <p class="text-[var(--muted-foreground)]">Unlimited in DB; 25&ndash;50 effortlessly in polling mode on 1 VPS, 100+ with webhook mode.</p>
+          </div>
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-3.5 space-y-1">
+            <div class="font-semibold text-[var(--foreground)]">Groups / Channels</div>
+            <div class="text-base font-bold text-[var(--success)]">10,000+</div>
+            <p class="text-[var(--muted-foreground)]">Single bot can manage 500&ndash;2,000+ groups comfortably; quota enforced per Admin.</p>
+          </div>
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-3.5 space-y-1">
+            <div class="font-semibold text-[var(--foreground)]">Tracked Members</div>
+            <div class="text-base font-bold text-[var(--chart-3)]">500,000+</div>
+            <p class="text-[var(--muted-foreground)]">Indexed PostgreSQL 16 storage with per-bot reachability tracking.</p>
+          </div>
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-3.5 space-y-1">
+            <div class="font-semibold text-[var(--foreground)]">Delivery Rate</div>
+            <div class="text-base font-bold text-[var(--warning)]">~25 msg/sec / bot</div>
+            <p class="text-[var(--muted-foreground)]">Independent per-bot throttle + automatic Telegram 429 retry backoff.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: ROLES & PERMISSIONS -->
+    <section id="panel-roles" class="hidden space-y-5">
+      <!-- Visual 3-Tier Hierarchy Selector -->
+      <div class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-4">
+        <div>
+          <h2 class="text-base font-semibold">3-Tier Role Hierarchy: Super Admin &rarr; Manager &rarr; Admin</h2>
+          <p class="text-xs text-[var(--muted-foreground)]">Click any role below to view its exact menus, Settings cards, user-management scope, and restrictions.</p>
+        </div>
+
+        <div class="grid gap-3 md:grid-cols-3">
+          <button type="button" class="node-card text-left rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-2" data-role="super_admin" data-active="true">
+            <div class="flex items-center justify-between">
+              <span class="soft-badge-primary rounded-full px-2.5 py-0.5 text-xs font-semibold">Tier 1 &middot; Top Authority</span>
+            </div>
+            <div class="text-base font-bold">Super Admin</div>
+            <p class="text-xs text-[var(--muted-foreground)]">Platform owner. Full access to Bots, tokens, all Settings, Managers, Admins, and global data.</p>
+          </button>
+
+          <button type="button" class="node-card text-left rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-2" data-role="manager" data-active="false">
+            <div class="flex items-center justify-between">
+              <span class="soft-badge-success rounded-full px-2.5 py-0.5 text-xs font-semibold">Tier 2 &middot; Operations</span>
+            </div>
+            <div class="text-base font-bold">Manager</div>
+            <p class="text-xs text-[var(--muted-foreground)]">Under Super Admin. Manages groups, chats, logs &amp; Admins. No Bots menu; scoped Settings.</p>
+          </button>
+
+          <button type="button" class="node-card text-left rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-2" data-role="admin" data-active="false">
+            <div class="flex items-center justify-between">
+              <span class="soft-badge-muted rounded-full px-2.5 py-0.5 text-xs font-semibold">Tier 3 &middot; Client</span>
+            </div>
+            <div class="text-base font-bold">Admin</div>
+            <p class="text-xs text-[var(--muted-foreground)]">Under Manager. Strictly isolated to assigned bots, groups (up to quota), and enabled toggles.</p>
+          </button>
+        </div>
+
+        <div id="role-detail" class="rounded-xl border border-[var(--primary)] bg-[var(--background)] p-4 sm:p-5"></div>
+      </div>
+
+      <!-- Full Interactive Permission Matrix -->
+      <div class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-base font-semibold">Complete Permission Matrix</h2>
+            <p class="text-xs text-[var(--muted-foreground)]">Every route is enforced on both the backend API (403 on unauthorized calls) and the frontend UI.</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <input id="perm-search" type="search" placeholder="Filter capability..." class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-1.5 text-xs text-[var(--foreground)] placeholder:text-[var(--placeholder)] outline-none focus:border-[var(--primary)]" />
+            <select id="perm-cat" aria-label="Filter category" class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-1.5 text-xs text-[var(--foreground)] outline-none focus:border-[var(--primary)]">
+              <option value="all">All modules</option>
+              <option value="Bots & Settings">Bots &amp; Settings</option>
+              <option value="Users & Roles">Users &amp; Roles</option>
+              <option value="Groups & Branding">Groups &amp; Branding</option>
+              <option value="Templates & Messaging">Templates &amp; Messaging</option>
+              <option value="Inbox, Members & Logs">Inbox, Members &amp; Logs</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full min-w-[600px] border-collapse text-left text-xs">
+            <thead>
+              <tr class="border-b border-[var(--card-border)] text-[var(--muted-foreground)]">
+                <th class="py-2.5 pr-3 font-semibold">Feature / Action</th>
+                <th class="py-2.5 px-3 font-semibold">Module</th>
+                <th class="py-2.5 px-3 font-semibold">Super Admin</th>
+                <th class="py-2.5 px-3 font-semibold">Manager</th>
+                <th class="py-2.5 pl-3 font-semibold">Admin (Client)</th>
+              </tr>
+            </thead>
+            <tbody id="perm-tbody" class="divide-y divide-[var(--card-border)]"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: CORE FLOWS -->
+    <section id="panel-flows" class="hidden space-y-5">
+      <div class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-4">
+        <div>
+          <h2 class="text-base font-semibold">End-to-End Business &amp; Automation Flows</h2>
+          <p class="text-xs text-[var(--muted-foreground)]">Choose a workflow below and step through how Telegram, our backend, and the portal work together.</p>
+        </div>
+
+        <div id="flow-pills" class="flex gap-2 overflow-x-auto whitespace-nowrap pb-1"></div>
+
+        <div id="flow-stage" class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 sm:p-5 space-y-4"></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: INTERACTIVE LOGIC SIMULATOR -->
+    <section id="panel-simulator" class="hidden space-y-5">
+      <div class="grid gap-5 lg:grid-cols-2">
+        <!-- Simulator 1: RBAC & Action Checker -->
+        <div class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-4">
+          <div>
+            <span class="soft-badge-primary rounded-full px-2.5 py-0.5 text-xs font-semibold">Sandbox 1</span>
+            <h2 class="mt-2 text-base font-semibold">Role &amp; Permission Tester</h2>
+            <p class="text-xs text-[var(--muted-foreground)]">Select any user role, flip Admin toggles, and test whether an action is Allowed or Blocked.</p>
+          </div>
+
+          <div class="space-y-3 text-xs">
+            <label class="block space-y-1">
+              <span class="font-medium text-[var(--muted-foreground)]">Signed-in Role</span>
+              <select id="sim-role" class="w-full rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--foreground)]">
+                <option value="super_admin">Super Admin</option>
+                <option value="manager">Manager (e.g. Manager1)</option>
+                <option value="admin">Admin (Client)</option>
+              </select>
+            </label>
+
+            <div id="sim-admin-toggles" class="hidden rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-3 space-y-2">
+              <div class="font-semibold text-[var(--foreground)]">Per-Admin Permission Toggles</div>
+              <label class="flex items-center justify-between gap-2 cursor-pointer">
+                <span>Show user personal details (ID, @user, phone, CSV)</span>
+                <input id="sim-t-details" type="checkbox" class="accent-[var(--primary)]" />
+              </label>
+              <label class="flex items-center justify-between gap-2 cursor-pointer">
+                <span>Allow assigning templates to groups</span>
+                <input id="sim-t-tpl" type="checkbox" class="accent-[var(--primary)]" />
+              </label>
+              <label class="flex items-center justify-between gap-2 cursor-pointer">
+                <span>Allow message scheduling (DMs)</span>
+                <input id="sim-t-sched" type="checkbox" checked class="accent-[var(--primary)]" />
+              </label>
+              <label class="flex items-center justify-between gap-2 cursor-pointer">
+                <span>Allow group broadcasts</span>
+                <input id="sim-t-bc" type="checkbox" class="accent-[var(--primary)]" />
+              </label>
+            </div>
+
+            <label class="block space-y-1">
+              <span class="font-medium text-[var(--muted-foreground)]">Action to Attempt</span>
+              <select id="sim-action" class="w-full rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--foreground)]">
+                <option value="manage_bots">Open Bots menu / Add or edit a Bot token</option>
+                <option value="create_manager">Create a Super Admin or Manager account</option>
+                <option value="create_admin">Create or manage a client Admin account</option>
+                <option value="open_settings">Open Settings page</option>
+                <option value="assign_tpl">Select Welcome Template on an assigned group</option>
+                <option value="group_broadcast">Send a Group Broadcast to assigned groups</option>
+                <option value="schedule_dm">Schedule a DM campaign to reachable members</option>
+                <option value="view_pii">View member Telegram ID, @username, phone &amp; export CSV</option>
+                <option value="edit_pin">Edit Group Description &amp; Pinned Message on own group</option>
+                <option value="view_audit">View Audit Logs</option>
+              </select>
+            </label>
+          </div>
+
+          <div id="sim-rbac-result" class="rounded-xl border p-4 space-y-1.5"></div>
+        </div>
+
+        <!-- Simulator 2: Telegram Auto-Connect Decision Engine -->
+        <div class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-4">
+          <div>
+            <span class="soft-badge-success rounded-full px-2.5 py-0.5 text-xs font-semibold">Sandbox 2</span>
+            <h2 class="mt-2 text-base font-semibold">Telegram Group Auto-Connect Simulator</h2>
+            <p class="text-xs text-[var(--muted-foreground)]">Test what happens the moment someone adds a bot to a Telegram group or channel.</p>
+          </div>
+
+          <div class="space-y-3 text-xs">
+            <label class="block space-y-1">
+              <span class="font-medium text-[var(--muted-foreground)]">Bot Assignment</span>
+              <select id="sim-bot-owner" class="w-full rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--foreground)]">
+                <option value="assigned_with_tg">Assigned to Client A (saved @alice_tg)</option>
+                <option value="assigned_no_tg">Assigned to Client A (NO @username saved yet)</option>
+                <option value="shared">Unassigned / Shared Bot</option>
+              </select>
+            </label>
+
+            <label class="block space-y-1">
+              <span class="font-medium text-[var(--muted-foreground)]">Who Added the Bot in Telegram?</span>
+              <select id="sim-adder" class="w-full rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--foreground)]">
+                <option value="alice">@alice_tg (Client A's linked Telegram)</option>
+                <option value="bob">@bob_tg (Different Admin)</option>
+                <option value="stranger">@random_user (Unknown person)</option>
+              </select>
+            </label>
+
+            <div class="grid grid-cols-2 gap-3">
+              <label class="block space-y-1">
+                <span class="font-medium text-[var(--muted-foreground)]">Client A Used Groups: <b id="sim-used-val" class="text-[var(--foreground)]">3</b></span>
+                <input id="sim-used" type="range" min="0" max="15" value="3" class="w-full accent-[var(--primary)]" />
+              </label>
+              <label class="block space-y-1">
+                <span class="font-medium text-[var(--muted-foreground)]">Client A Max Limit: <b id="sim-max-val" class="text-[var(--foreground)]">10</b></span>
+                <input id="sim-max" type="range" min="0" max="15" value="10" class="w-full accent-[var(--primary)]" />
+              </label>
+            </div>
+
+            <label class="flex items-center justify-between gap-2 rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-2 cursor-pointer">
+              <span>Group is already assigned to another Admin?</span>
+              <input id="sim-taken" type="checkbox" class="accent-[var(--primary)]" />
+            </label>
+          </div>
+
+          <div id="sim-claim-result" class="rounded-xl border p-4 space-y-1.5"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: DATABASE & SECURITY -->
+    <section id="panel-data" class="hidden space-y-5">
+      <div class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-4">
+        <div>
+          <h2 class="text-base font-semibold">Database Architecture (PostgreSQL 16)</h2>
+          <p class="text-xs text-[var(--muted-foreground)]">All 20 core tables are created idempotently on boot. Portal removals use soft-deletion (<code class="font-mono text-[var(--code-foreground)]">deleted_at</code>) so historical data is never permanently lost.</p>
+        </div>
+
+        <div class="grid gap-3 md:grid-cols-2 lg:grid-cols-4 text-xs">
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-2">
+            <div class="soft-badge-primary inline-block rounded-md px-2 py-0.5 font-semibold">Accounts &amp; RBAC</div>
+            <ul class="space-y-1.5 text-[var(--muted-foreground)]">
+              <li><b class="text-[var(--foreground)] font-mono">admins</b> &mdash; role, quota, 4 toggles, Telegram @username</li>
+              <li><b class="text-[var(--foreground)] font-mono">sessions</b> &mdash; hashed cookie token, idle &amp; absolute expiry</li>
+              <li><b class="text-[var(--foreground)] font-mono">admin_groups</b> &mdash; Admin &harr; Group assignments</li>
+              <li><b class="text-[var(--foreground)] font-mono">admin_templates</b> &mdash; Shared templates per Admin</li>
+            </ul>
+          </div>
+
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-2">
+            <div class="soft-badge-success inline-block rounded-md px-2 py-0.5 font-semibold">Bots &amp; Groups</div>
+            <ul class="space-y-1.5 text-[var(--muted-foreground)]">
+              <li><b class="text-[var(--foreground)] font-mono">bots</b> &mdash; AES-256-GCM encrypted tokens, owner Admin, polling/webhook</li>
+              <li><b class="text-[var(--foreground)] font-mono">groups</b> &mdash; approval state, template, description, pinned message ID/text/button</li>
+              <li><b class="text-[var(--foreground)] font-mono">chat_group_topics</b> &mdash; Telegram Private Topic ID per (bot, user, group)</li>
+            </ul>
+          </div>
+
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-2">
+            <div class="soft-badge-warning inline-block rounded-md px-2 py-0.5 font-semibold">Members &amp; Inbox</div>
+            <ul class="space-y-1.5 text-[var(--muted-foreground)]">
+              <li><b class="text-[var(--foreground)] font-mono">members</b> &mdash; profile + opaque <code class="font-mono">ref_id</code> for privacy masking</li>
+              <li><b class="text-[var(--foreground)] font-mono">member_bots</b> &mdash; per-bot reachability &amp; active group context</li>
+              <li><b class="text-[var(--foreground)] font-mono">memberships</b> &mdash; pending / joined / left history per group</li>
+              <li><b class="text-[var(--foreground)] font-mono">chat_messages</b> &mdash; 1-on-1 DM history tagged with <code class="font-mono">group_chat_id</code> &amp; <code class="font-mono">tg_thread_id</code></li>
+            </ul>
+          </div>
+
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-2">
+            <div class="soft-badge-muted inline-block rounded-md px-2 py-0.5 font-semibold">Automation &amp; Audit</div>
+            <ul class="space-y-1.5 text-[var(--muted-foreground)]">
+              <li><b class="text-[var(--foreground)] font-mono">templates</b> &amp; <b class="text-[var(--foreground)] font-mono">images</b> &mdash; rich HTML + per-bot cached <code class="font-mono">file_id</code></li>
+              <li><b class="text-[var(--foreground)] font-mono">join_jobs</b> &amp; <b class="text-[var(--foreground)] font-mono">verification_challenges</b> &mdash; welcome queue &amp; emoji captcha</li>
+              <li><b class="text-[var(--foreground)] font-mono">scheduled_messages</b> &amp; <b class="text-[var(--foreground)] font-mono">group_broadcasts</b></li>
+              <li><b class="text-[var(--foreground)] font-mono">message_logs</b> &amp; <b class="text-[var(--foreground)] font-mono">audit_logs</b> (authenticated actors only)</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <!-- Security Controls -->
+      <div class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-4">
+        <h2 class="text-base font-semibold">Built-In Security &amp; Reliability Safeguards</h2>
+        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-1">
+            <div class="font-semibold">Zero Hard Deletes (Soft-Delete Policy)</div>
+            <p class="text-[var(--muted-foreground)]">Deleting a user, bot, group, template, member, schedule, or broadcast sets <code class="font-mono">deleted_at = now()</code> so records stay safely archived in PostgreSQL.</p>
+          </div>
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-1">
+            <div class="font-semibold">Encrypted Bot Tokens</div>
+            <p class="text-[var(--muted-foreground)]">All Telegram tokens are encrypted at rest using AES-256-GCM. Tokens are never returned in API responses &mdash; only masked hints for Super Admin.</p>
+          </div>
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-1">
+            <div class="font-semibold">Opaque Member Privacy (<code class="font-mono">ref_id</code>)</div>
+            <p class="text-[var(--muted-foreground)]">When personal details are hidden for an Admin, the backend substitutes an internal <code class="font-mono">ref_id</code> and strips Telegram ID, @username, bio, phone, and CSV export.</p>
+          </div>
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-1">
+            <div class="font-semibold">Session Hardening &amp; Anti-CSRF</div>
+            <p class="text-[var(--muted-foreground)]">scrypt password hashing, HttpOnly + SameSite=Strict + Secure session cookies, idle + absolute expiry, and <code class="font-mono">X-Requested-With</code> CSRF enforcement.</p>
+          </div>
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-1">
+            <div class="font-semibold">Anti-Hijack Group Ownership</div>
+            <p class="text-[var(--muted-foreground)]">Assigned bots strictly verify the Telegram adder's <code class="font-mono">@username</code> and never allow stealing a group already assigned to another Admin.</p>
+          </div>
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 space-y-1">
+            <div class="font-semibold">Fresh UI Auto-Sync</div>
+            <p class="text-[var(--muted-foreground)]"><code class="font-mono">Cache-Control: no-store</code> on HTML + <code class="font-mono">X-Web-Version</code> detection ensures open browser tabs auto-reload whenever a new portal version deploys.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: QUICK-START PLAYBOOKS -->
+    <section id="panel-playbooks" class="hidden space-y-5">
+      <div class="grid gap-4 md:grid-cols-2">
+        <article class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-3">
+          <div class="flex items-center justify-between">
+            <h2 class="text-base font-semibold">Super Admin Onboarding Playbook</h2>
+            <span class="soft-badge-primary rounded-full px-2.5 py-0.5 text-xs font-semibold">Super Admin</span>
+          </div>
+          <ol class="list-decimal space-y-2 pl-5 text-xs text-[var(--muted-foreground)]">
+            <li><b class="text-[var(--foreground)]">Create Bot in @BotFather:</b> Run <code class="font-mono">/newbot</code>, copy the token, open BotFather Mini App (<b class="text-[var(--foreground)]">Open</b> button) &rarr; <b class="text-[var(--foreground)]">Bot Settings</b> &rarr; turn <b class="text-[var(--foreground)]">Threaded Mode ON</b> (for separate per-group chats).</li>
+            <li><b class="text-[var(--foreground)]">Create Manager / Admin accounts:</b> In <b class="text-[var(--foreground)]">Users &amp; Roles</b>, create Managers or Admins. For each Admin, set their <b class="text-[var(--foreground)]">Telegram @username</b>, total <b class="text-[var(--foreground)]">Max groups limit</b>, and toggles.</li>
+            <li><b class="text-[var(--foreground)]">Connect &amp; Assign Bots:</b> In <b class="text-[var(--foreground)]">Bots &rarr; Add bot</b>, paste the token, assign it to an Admin, upload a universal logo via <b class="text-[var(--foreground)]">Photo</b>, and optionally sync the Telegram display name (e.g. <code class="font-mono">AdminSupport</code>).</li>
+            <li><b class="text-[var(--foreground)]">Approve Over-Limit Groups:</b> If an Admin exceeds their quota, review pending groups on the <b class="text-[var(--foreground)]">Groups</b> page to approve or make the bot leave.</li>
+          </ol>
+        </article>
+
+        <article class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-3">
+          <div class="flex items-center justify-between">
+            <h2 class="text-base font-semibold">Manager Daily Playbook</h2>
+            <span class="soft-badge-success rounded-full px-2.5 py-0.5 text-xs font-semibold">Manager</span>
+          </div>
+          <ol class="list-decimal space-y-2 pl-5 text-xs text-[var(--muted-foreground)]">
+            <li><b class="text-[var(--foreground)]">Manage Client Admins:</b> Open <b class="text-[var(--foreground)]">Users &amp; Roles</b> to create new Admin accounts, adjust group quotas, enable/disable broadcasts, templates, scheduling, or personal details, and reset Admin passwords.</li>
+            <li><b class="text-[var(--foreground)]">Oversee Groups &amp; Branding:</b> Approve pending groups, assign welcome templates, and configure <b class="text-[var(--foreground)]">Description &amp; Pin</b> masked links on any group.</li>
+            <li><b class="text-[var(--foreground)]">Monitor Operations:</b> Review Inbox threads (separated per group), scheduled DM campaigns, group broadcasts, and Audit Logs.</li>
+            <li><b class="text-[var(--foreground)]">Personal Settings:</b> Open <b class="text-[var(--foreground)]">Settings</b> anytime to update your password, switch Dark/Light theme, or jump to Users &amp; Roles.</li>
+          </ol>
+        </article>
+
+        <article class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-3">
+          <div class="flex items-center justify-between">
+            <h2 class="text-base font-semibold">Client Admin Quick Start</h2>
+            <span class="soft-badge-muted rounded-full px-2.5 py-0.5 text-xs font-semibold">Admin</span>
+          </div>
+          <ol class="list-decimal space-y-2 pl-5 text-xs text-[var(--muted-foreground)]">
+            <li><b class="text-[var(--foreground)]">Add Your Assigned Bot to Telegram Group:</b> From your linked Telegram <code class="font-mono">@username</code>, add your bot as Admin with <b class="text-[var(--foreground)]">Invite users via link</b>, <b class="text-[var(--foreground)]">Pin messages</b>, and <b class="text-[var(--foreground)]">Change group info</b>.</li>
+            <li><b class="text-[var(--foreground)]">Auto-Appears on Portal:</b> As long as you are within your total group quota, the group auto-connects on your <b class="text-[var(--foreground)]">Groups</b> page immediately.</li>
+            <li><b class="text-[var(--foreground)]">Configure Welcome &amp; Pin:</b> Create a template in <b class="text-[var(--foreground)]">Templates</b> (with optional Emoji Verification), attach it to your group (when enabled), and click <b class="text-[var(--foreground)]">Description &amp; Pin</b> to post a masked-link pinned message.</li>
+            <li><b class="text-[var(--foreground)]">Chat &amp; Broadcast:</b> Reply to users per group in <b class="text-[var(--foreground)]">Inbox</b>, and send group broadcasts or scheduled DMs when enabled.</li>
+          </ol>
+        </article>
+
+        <article class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-3">
+          <div class="flex items-center justify-between">
+            <h2 class="text-base font-semibold">Required Telegram Bot Permissions</h2>
+            <span class="soft-badge-warning rounded-full px-2.5 py-0.5 text-xs font-semibold">Checklist</span>
+          </div>
+          <ul class="space-y-2 text-xs text-[var(--muted-foreground)]">
+            <li><b class="text-[var(--foreground)]">Invite Users via Link:</b> Required to receive join requests, create join-request links, and approve/decline members.</li>
+            <li><b class="text-[var(--foreground)]">Post Messages (Channels):</b> Required for group broadcasts and posting pinned messages.</li>
+            <li><b class="text-[var(--foreground)]">Pin Messages:</b> Required for <b class="text-[var(--foreground)]">Description &amp; Pin</b> to pin your masked-link message at the top of the group.</li>
+            <li><b class="text-[var(--foreground)]">Change Group / Channel Info:</b> Required to update the Telegram group description from the portal.</li>
+            <li><b class="text-[var(--foreground)]">BotFather Threaded Mode ON:</b> Required for Telegram to display separate group-named tabs inside one universal bot's DM.</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+  </div>
+
+  <script>
+    // --- Tab Switching ---
+    const tabBtns = document.querySelectorAll('.tab-btn');
+    const panels = {
+      overview: document.getElementById('panel-overview'),
+      roles: document.getElementById('panel-roles'),
+      flows: document.getElementById('panel-flows'),
+      simulator: document.getElementById('panel-simulator'),
+      data: document.getElementById('panel-data'),
+      playbooks: document.getElementById('panel-playbooks'),
+    };
+    tabBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.tab;
+        tabBtns.forEach((b) => b.setAttribute('aria-selected', String(b === btn)));
+        Object.entries(panels).forEach(([k, el]) => el.classList.toggle('hidden', k !== key));
+      });
+    });
+
+    // --- Architecture Inspector ---
+    const ARCH_DATA = {
+      telegram: {
+        title: 'Layer 1: Telegram Users, Groups & Channels',
+        badge: 'External Platform',
+        summary: 'Members request to join via invite links, click masked pinned messages (?start=grp_<id>), tap emoji verification buttons, and message bots inside separate Private Chat Topics.',
+        points: [
+          'Join requests trigger chat_join_request updates before membership is finalized.',
+          'Adding or re-adding a bot to a group sends my_chat_member with the adder\'s Telegram user ID & @username.',
+          'With Threaded Mode ON in @BotFather, each group gets its own topic tab inside the user\'s private chat.',
+        ],
+      },
+      botmgr: {
+        title: 'Layer 2: Multi-Bot Runtime Manager (grammY)',
+        badge: 'Real-time Engine',
+        summary: 'Runs each active Telegram bot in an isolated runtime inside one Node.js server — add, pause, restart, rotate tokens, change profile photo, or sync display name with zero server restarts.',
+        points: [
+          'Supports both Polling mode (zero webhook setup) and HTTPS Webhook mode (per-bot secret validation).',
+          'Independent per-bot throttle (~25 msg/sec) prevents one busy bot from slowing down other bots.',
+          'Caches uploaded image file_ids per bot in image_bot_files for instant media delivery.',
+        ],
+      },
+      workers: {
+        title: 'Layer 3: Join Worker, DM Scheduler & Group Broadcaster',
+        badge: 'Background Automation',
+        summary: 'Durable database-backed background loops handle asynchronous message delivery and automatic retries.',
+        points: [
+          'Join Worker guarantees welcome messages are delivered BEFORE approving join requests, retrying Telegram 429 rate limits automatically.',
+          'DM Scheduler delivers one-time or daily scheduled campaigns to reachable members of selected groups.',
+          'Group Broadcaster posts rich text + images + inline link buttons directly into multiple groups immediately or on a schedule.',
+        ],
+      },
+      api: {
+        title: 'Layer 4: Fastify v5 REST API & 3-Tier RBAC',
+        badge: 'Security Boundary',
+        summary: 'Every /api/* endpoint enforces session cookies, X-Requested-With CSRF protection, Zod schema validation, and role/resource ownership checks.',
+        points: [
+          'Super Admin -> Manager -> Admin hierarchy strictly enforced in backend routes (403 on privilege escalation).',
+          'Admins only see their assigned bots, approved groups, their own/shared templates, and members/chats inside those groups.',
+          'Every authenticated action (Super Admin, Manager, Admin) is recorded in audit_logs; anonymous failed logins are ignored.',
+        ],
+      },
+      db: {
+        title: 'Layer 5: PostgreSQL 16 (Soft-Delete & Backups)',
+        badge: 'Persistent Storage',
+        summary: 'Stores all 20 relational tables with automatic idempotent migrations on startup and gzipped SQL backups prior to every deployment.',
+        points: [
+          'Strict Soft-Delete Policy: portal delete actions only stamp deleted_at — zero rows are ever hard-deleted.',
+          'Tracks per-bot reachability (reachable / not_started / blocked) and per-group private chat topic IDs.',
+          'Supports embedded PGlite automatically in local tests (41 automated integration tests).',
+        ],
+      },
+      ui: {
+        title: 'Layer 6: React 19 + Tailwind Web Portal',
+        badge: 'User Interface',
+        summary: 'Fast, responsive single-page admin panel with dark/light theme, rich Telegram formatting toolbar + live preview, and automatic bundle refresh.',
+        points: [
+          'Dynamically shows only menus and Settings cards permitted for the signed-in role.',
+          'Inbox displays separate labeled conversation threads per group and routes replies strictly into that group\'s Telegram topic.',
+          'Detects X-Web-Version changes after deploys and reloads stale tabs automatically.',
+        ],
+      },
+    };
+
+    const archDetail = document.getElementById('arch-detail');
+    const archBtns = document.querySelectorAll('[data-arch]');
+    function renderArch(key) {
+      const d = ARCH_DATA[key];
+      archBtns.forEach((b) => b.setAttribute('data-active', String(b.dataset.arch === key)));
+      archDetail.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold">${d.title}</h3>
+          <span class="soft-badge-primary rounded-full px-2.5 py-0.5 text-xs font-medium">${d.badge}</span>
+        </div>
+        <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">${d.summary}</p>
+        <ul class="list-disc pl-5 space-y-1 text-xs text-[var(--foreground)]">
+          ${d.points.map((p) => `<li>${p}</li>`).join('')}
+        </ul>
+      `;
+    }
+    archBtns.forEach((b) => b.addEventListener('click', () => renderArch(b.dataset.arch)));
+    renderArch('telegram');
+
+    // --- Role Explorer ---
+    const ROLE_DATA = {
+      super_admin: {
+        title: 'Super Admin (Top-Most Authority)',
+        badgeClass: 'soft-badge-primary',
+        badge: 'Full System Access',
+        who: 'Platform owner / technical administrator.',
+        menus: ['Dashboard', 'Inbox', 'Groups', 'Templates', 'Broadcast', 'Schedules', 'Members', 'Message logs', 'Bots', 'Users & Roles', 'Audit logs', 'Settings'],
+        hidden: ['None — has access to every feature'],
+        settings: ['Telegram bots overview', 'Change password', 'Appearance (Theme mode)', 'Privacy message', 'Users & Roles'],
+        usersRule: 'Can view, create, edit, change roles, reset passwords, and remove Super Admin, Manager, and Admin accounts (cannot remove the last Super Admin or demote self).',
+      },
+      manager: {
+        title: 'Manager (Tier 2 — Below Super Admin)',
+        badgeClass: 'soft-badge-success',
+        badge: 'Operational Management · No Bots',
+        who: 'Operations manager who handles day-to-day groups, chats, campaigns, and client Admins without accessing bot tokens or system settings.',
+        menus: ['Dashboard', 'Inbox', 'Groups', 'Templates', 'Broadcast', 'Schedules', 'Members', 'Message logs', 'Users & Roles', 'Audit logs', 'Settings'],
+        hidden: ['Bots menu (hidden + 403 blocked on all bot management APIs)', 'Telegram Bots & Privacy Message cards in Settings'],
+        settings: ['Change password', 'Appearance (Theme mode)', 'Users & Roles (Manage users)'],
+        usersRule: 'Strictly scoped to Admin accounts only: can view, create, edit permissions/quotas, reset passwords, and remove Admin accounts. Cannot see, create, promote to, edit, or delete Super Admin or Manager accounts (enforced 403 on backend).',
+      },
+      admin: {
+        title: 'Admin (Tier 3 — Client Under Manager)',
+        badgeClass: 'soft-badge-muted',
+        badge: 'Strictly Scoped Client Portal',
+        who: 'Individual client or group owner managing their own assigned bots, groups, templates, and conversations.',
+        menus: ['Dashboard (own stats)', 'Inbox (own group threads)', 'Groups (up to Max groups limit)', 'Templates (own & shared)', 'Broadcast (view; send if toggle ON)', 'Schedules (view; create if toggle ON)', 'Members (own groups; details masked unless toggle ON)', 'Message logs (own groups)'],
+        hidden: ['Bots', 'Users & Roles', 'Audit logs', 'Settings', 'Other Admins\' bots, groups, chats & templates'],
+        settings: ['No Settings menu (password reset managed by Manager / Super Admin)'],
+        usersRule: 'Cannot manage users. Controlled via 4 toggles (Personal details, Group templates, Scheduling, Broadcasts) + Max groups quota + linked Telegram @username.',
+      },
+    };
+
+    const roleDetail = document.getElementById('role-detail');
+    const roleBtns = document.querySelectorAll('[data-role]');
+    function renderRole(key) {
+      const r = ROLE_DATA[key];
+      roleBtns.forEach((b) => b.setAttribute('data-active', String(b.dataset.role === key)));
+      roleDetail.innerHTML = `
+        <div class="space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-bold">${r.title}</h3>
+            <span class="${r.badgeClass} rounded-full px-2.5 py-0.5 text-xs font-semibold">${r.badge}</span>
+          </div>
+          <p class="text-xs text-[var(--muted-foreground)]"><b class="text-[var(--foreground)]">Best for:</b> ${r.who}</p>
+          <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+            <div class="rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-3 space-y-1.5">
+              <div class="font-semibold text-[var(--success)]">Visible Sidebar Menus</div>
+              <div class="flex flex-wrap gap-1">${r.menus.map((m) => `<span class="rounded-md bg-[var(--background)] border border-[var(--card-border)] px-2 py-0.5">${m}</span>`).join('')}</div>
+            </div>
+            <div class="rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-3 space-y-1.5">
+              <div class="font-semibold text-[var(--primary)]">Settings Page Cards</div>
+              <ul class="list-disc pl-4 space-y-0.5 text-[var(--muted-foreground)]">${r.settings.map((s) => `<li>${s}</li>`).join('')}</ul>
+            </div>
+            <div class="rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-3 space-y-1.5">
+              <div class="font-semibold text-[var(--error)]">Hidden / Blocked</div>
+              <ul class="list-disc pl-4 space-y-0.5 text-[var(--muted-foreground)]">${r.hidden.map((h) => `<li>${h}</li>`).join('')}</ul>
+            </div>
+          </div>
+          <div class="rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-3 text-xs">
+            <b class="text-[var(--foreground)]">User Hierarchy Rule:</b> <span class="text-[var(--muted-foreground)]">${r.usersRule}</span>
+          </div>
+        </div>
+      `;
+    }
+    roleBtns.forEach((b) => b.addEventListener('click', () => renderRole(b.dataset.role)));
+    renderRole('super_admin');
+
+    // --- Permission Matrix ---
+    const PERMS = [
+      ['Add, edit, pause, restart, delete Bots & tokens', 'Bots & Settings', 'yes', 'no', 'no'],
+      ['Assign Bots to specific Admins & upload Bot Photo / Name', 'Bots & Settings', 'yes', 'no', 'no'],
+      ['Settings: Telegram Bots & Privacy Message cards', 'Bots & Settings', 'yes', 'no', 'no'],
+      ['Settings: Change Password, Theme Mode, Users link', 'Bots & Settings', 'yes', 'yes', 'no'],
+      ['Create / edit / delete Super Admin & Manager accounts', 'Users & Roles', 'yes', 'no', 'no'],
+      ['Create / edit / reset password / remove Admin accounts', 'Users & Roles', 'yes', 'yes', 'no'],
+      ['Set Admin Max Groups quota, toggles & Telegram @username', 'Users & Roles', 'yes', 'yes', 'no'],
+      ['Approve / leave quarantined Telegram groups', 'Groups & Branding', 'yes', 'yes', 'no'],
+      ['Auto-connect Telegram groups by adding assigned bot', 'Groups & Branding', 'yes', 'yes', 'limit'],
+      ['Assign Welcome Template & toggle auto-welcome on group', 'Groups & Branding', 'yes', 'yes', 'toggle:Group templates'],
+      ['Toggle Auto-Approve join requests on group', 'Groups & Branding', 'yes', 'yes', 'no'],
+      ['Edit Group Description & Pinned Message (masked link)', 'Groups & Branding', 'yes', 'yes', 'own'],
+      ['Create & edit Welcome Templates + Emoji Verification', 'Templates & Messaging', 'yes', 'yes', 'own'],
+      ['Delete Templates / Groups / Members (soft-delete)', 'Templates & Messaging', 'yes', 'yes', 'no'],
+      ['Send / schedule Group Broadcasts (rich text + image)', 'Templates & Messaging', 'yes', 'yes', 'toggle:Broadcasts'],
+      ['Schedule one-time / daily DM campaigns', 'Templates & Messaging', 'yes', 'yes', 'toggle:Scheduling'],
+      ['View & reply in Inbox (separate thread per group)', 'Inbox, Members & Logs', 'yes', 'yes', 'own'],
+      ['Approve pending join requests', 'Inbox, Members & Logs', 'yes', 'yes', 'own'],
+      ['Decline pending join requests', 'Inbox, Members & Logs', 'yes', 'yes', 'no'],
+      ['View Member ID, @username, phone, bio & Export CSV', 'Inbox, Members & Logs', 'yes', 'yes', 'toggle:Personal details'],
+      ['View & Export Audit Logs (authenticated roles only)', 'Inbox, Members & Logs', 'yes', 'yes', 'no'],
+    ];
+
+    function badgeForPerm(val) {
+      if (val === 'yes') return '<span class="soft-badge-success rounded-full px-2 py-0.5 font-semibold">Allowed</span>';
+      if (val === 'no') return '<span class="soft-badge-error rounded-full px-2 py-0.5 font-semibold">Blocked (403)</span>';
+      if (val === 'own') return '<span class="soft-badge-primary rounded-full px-2 py-0.5 font-semibold">Own Groups Only</span>';
+      if (val === 'limit') return '<span class="soft-badge-warning rounded-full px-2 py-0.5 font-semibold">Up to Quota + @user</span>';
+      if (val.startsWith('toggle:')) {
+        return `<span class="soft-badge-warning rounded-full px-2 py-0.5 font-semibold">Toggle: ${val.slice(7)}</span>`;
+      }
+      return val;
+    }
+
+    const permTbody = document.getElementById('perm-tbody');
+    const permSearch = document.getElementById('perm-search');
+    const permCat = document.getElementById('perm-cat');
+    function renderPerms() {
+      const q = permSearch.value.trim().toLowerCase();
+      const cat = permCat.value;
+      const filtered = PERMS.filter(([feat, c]) => (cat === 'all' || c === cat) && (!q || feat.toLowerCase().includes(q) || c.toLowerCase().includes(q)));
+      permTbody.innerHTML = filtered.length
+        ? filtered
+            .map(
+              ([feat, c, sa, mg, ad]) => `
+            <tr class="hover:bg-[var(--background)]/60">
+              <td class="py-2.5 pr-3 font-medium text-[var(--foreground)]">${feat}</td>
+              <td class="py-2.5 px-3 text-[var(--muted-foreground)]">${c}</td>
+              <td class="py-2.5 px-3">${badgeForPerm(sa)}</td>
+              <td class="py-2.5 px-3">${badgeForPerm(mg)}</td>
+              <td class="py-2.5 pl-3">${badgeForPerm(ad)}</td>
+            </tr>`,
+            )
+            .join('')
+        : '<tr><td colspan="5" class="py-6 text-center text-[var(--muted-foreground)]">No matching permissions.</td></tr>';
+    }
+    permSearch.addEventListener('input', renderPerms);
+    permCat.addEventListener('change', renderPerms);
+    renderPerms();
+
+    // --- Interactive Flows ---
+    const FLOWS = [
+      {
+        id: 'join',
+        label: '1. Join Request & Emoji Verification',
+        subtitle: 'Guarantees private welcome delivery before approving membership, with randomized 4-emoji human check.',
+        steps: [
+          { title: 'User Requests to Join Group', actor: 'Telegram User', desc: 'User taps a group invite link that requires admin approval. Telegram sends a chat_join_request update to the group\'s assigned bot.' },
+          { title: 'Approval & Quarantine Check', actor: 'Backend Updates Handler', desc: 'Server verifies the group is approved (is_approved = true) and belongs to this bot. Unapproved groups stay quarantined until Super Admin/Manager approves.' },
+          { title: 'Rich Welcome Sent FIRST', actor: 'Join Worker', desc: 'Join Worker sends the group\'s active Welcome Template (optional image, HTML formatting, URL buttons, Start button) privately BEFORE approving the join request.' },
+          { title: 'User Taps Start Button', actor: 'Telegram User', desc: 'Tapping the Start button marks the user as "reachable" for that bot, unlocking 2-way Inbox replies and follow-up flows.' },
+          { title: 'Emoji Human Challenge (Optional)', actor: 'Bot Callback Handler', desc: 'If Emoji Verification is enabled, the bot asks the user to tap 1 target emoji out of 4 randomized buttons. Wrong taps retry with a fresh shuffle.' },
+          { title: 'Follow-Up & Membership Approved', actor: 'Bot + PostgreSQL', desc: 'On correct tap (or immediate auto-approve), the bot delivers the follow-up reply, approves the join request in Telegram, and logs everything cleanly.' },
+        ],
+      },
+      {
+        id: 'autoclaim',
+        label: '2. Multi-Admin Bot Auto-Connect',
+        subtitle: 'Admins add their assigned bots to Telegram groups and see them auto-appear on their portal — with strict @username & quota enforcement.',
+        steps: [
+          { title: 'Super Admin Assigns Bot & @username', actor: 'Super Admin / Manager', desc: 'Super Admin assigns Bot(s) to Client A (owner_admin_id). Client A\'s personal Telegram @username and total Max groups limit (e.g. 10 across all their bots) are saved.' },
+          { title: 'Bot Added to Telegram Group', actor: 'Telegram my_chat_member', desc: 'Someone adds the bot to a Telegram group or channel. Telegram sends a my_chat_member update containing who added it (from.id & from.username).' },
+          { title: 'Strict Owner & @username Match', actor: 'tryAutoClaimGroup()', desc: 'Server checks: (1) Is group already owned by another Admin? (never steal!) (2) Does the adder\'s @username match the bot owner Admin\'s saved @username (case-insensitive)?' },
+          { title: 'Unauthorized Adder? Hold & Log!', actor: 'Security Gate', desc: 'If anyone else (a stranger or another Admin) added that bot, the group is NOT approved and NOT shown on the Admin\'s portal. It is held for Super Admin/Manager and logged as group.unauthorized_adder.' },
+          { title: 'Total Quota Check Across All Bots', actor: 'Quota Engine', desc: 'If @username matches, server counts ALL active groups assigned to that Admin across ALL their bots. If used < max_groups -> auto-approved & visible on Admin\'s portal immediately!' },
+          { title: 'Limit Reached -> Escalate to Management', actor: 'Super Admin / Manager', desc: 'Once used >= max_groups, any extra group stays Awaiting Approval (is_approved = false) until Super Admin or Manager increases the quota or approves it.' },
+        ],
+      },
+      {
+        id: 'topics',
+        label: '3. Separate Chats per Group (1 Universal Bot)',
+        subtitle: 'Same user clicking Group A and Group B on one universal bot (e.g. AdminSupport) gets separate Telegram chat tabs & separate Portal Inbox threads.',
+        steps: [
+          { title: 'Pinned Masked Link in Each Group', actor: 'Portal Description & Pin', desc: 'Each group has a pinned message with masked text (showing only the group name) and a button linking to https://t.me/bot?start=grp_<chatId>.' },
+          { title: 'User Clicks Group A\'s Pinned Link', actor: 'Telegram User', desc: 'Telegram opens the universal bot and sends /start grp_<GroupA>. Server recognizes Group A and saves it as active context.' },
+          { title: 'Dedicated Telegram Topic Created', actor: 'createForumTopic()', desc: 'With Threaded Mode ON in @BotFather, the bot creates a private chat topic named "Group A", greets inside it, and provides a 1-tap "Open Group A" jump button.' },
+          { title: 'Same User Clicks Group B\'s Link', actor: 'Telegram User', desc: 'Bot creates a completely separate topic named "Group B" with a distinct message_thread_id. Group A and Group B chats never mix on the user\'s phone!' },
+          { title: 'Isolated Portal Inbox Threads', actor: 'Portal Inbox', desc: 'In Inbox, the user appears as two clearly labeled conversations: "User · Group A" and "User · Group B". Different Admins only see their own group\'s thread.' },
+          { title: 'Targeted Admin Replies', actor: 'Admin / Manager', desc: 'Replying in "User · Group A" sends with Group A\'s message_thread_id so the reply lands strictly inside Group A\'s tab in Telegram.' },
+        ],
+      },
+      {
+        id: 'broadcast',
+        label: '4. Group Broadcasts & Scheduled DMs',
+        subtitle: 'Send rich promotional or announcement posts into selected groups, or schedule private DMs to reachable members.',
+        steps: [
+          { title: 'Compose Rich Message', actor: 'Super Admin / Manager / Admin', desc: 'Use the formatting toolbar (Bold, Italic, Underline, Spoiler, Quote, Code, Emojis, Masked Links) + optional image + inline URL buttons with live preview.' },
+          { title: 'Select Target Groups', actor: 'RBAC Scoped Picker', desc: 'Super Admin & Manager can pick any approved group; Admins can only pick their own assigned groups (requires Broadcasts or Scheduling toggle ON).' },
+          { title: 'Send Immediately or Schedule', actor: 'Broadcaster / Scheduler', desc: 'Choose "Send now" or schedule for a future date/time (DM schedules also support daily repeat).' },
+          { title: 'Throttled Delivery & Image Caching', actor: 'Per-Bot Engine', desc: 'Uploads an image once per bot and reuses Telegram\'s file_id for all remaining targets at ~25 msg/sec to stay safely inside Telegram limits.' },
+          { title: 'Live Progress, Cancel & Audit', actor: 'Portal + Audit Logs', desc: 'Track Sent / Failed counts per target group, cancel pending schedules anytime, and inspect every campaign in Audit Logs.' },
+        ],
+      },
+    ];
+
+    let activeFlowId = FLOWS[0].id;
+    let activeStepIdx = 0;
+    const flowPills = document.getElementById('flow-pills');
+    const flowStage = document.getElementById('flow-stage');
+
+    function renderFlow() {
+      flowPills.innerHTML = FLOWS.map(
+        (f) => `<button type="button" data-flow="${f.id}" class="rounded-xl border border-[var(--card-border)] px-3 py-1.5 text-xs font-semibold transition ${f.id === activeFlowId ? 'pill-active' : 'bg-[var(--background)] text-[var(--foreground)]'}">${f.label}</button>`,
+      ).join('');
+      flowPills.querySelectorAll('button').forEach((b) =>
+        b.addEventListener('click', () => {
+          activeFlowId = b.dataset.flow;
+          activeStepIdx = 0;
+          renderFlow();
+        }),
+      );
+
+      const flow = FLOWS.find((f) => f.id === activeFlowId);
+      const step = flow.steps[activeStepIdx];
+      flowStage.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--card-border)] pb-3">
+          <div>
+            <h3 class="text-sm font-bold">${flow.label}</h3>
+            <p class="text-xs text-[var(--muted-foreground)]">${flow.subtitle}</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" id="flow-prev" class="rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3 py-1.5 text-xs font-semibold disabled:opacity-40" ${activeStepIdx === 0 ? 'disabled' : ''}>&larr; Prev</button>
+            <span class="text-xs font-mono tabular-nums text-[var(--muted-foreground)]">${activeStepIdx + 1} / ${flow.steps.length}</span>
+            <button type="button" id="flow-next" class="rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] px-3 py-1.5 text-xs font-semibold disabled:opacity-40" ${activeStepIdx === flow.steps.length - 1 ? 'disabled' : ''}>Next &rarr;</button>
+          </div>
+        </div>
+
+        <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          ${flow.steps
+            .map(
+              (s, i) => `
+            <button type="button" data-step="${i}" class="node-card text-left rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-3 space-y-1" data-active="${i === activeStepIdx}">
+              <div class="flex items-center justify-between gap-2 text-xs">
+                <span class="font-bold text-[var(--primary)]">Step ${i + 1}</span>
+                <span class="truncate text-[var(--muted-foreground)]">${s.actor}</span>
+              </div>
+              <div class="text-xs font-semibold">${s.title}</div>
+            </button>`,
+            )
+            .join('')}
+        </div>
+
+        <div class="rounded-xl border border-[var(--primary)] bg-[var(--card)] p-4 space-y-1.5">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="soft-badge-primary rounded-full px-2.5 py-0.5 text-xs font-semibold">Step ${activeStepIdx + 1}</span>
+            <span class="soft-badge-muted rounded-full px-2.5 py-0.5 text-xs font-medium">${step.actor}</span>
+            <h4 class="text-sm font-bold">${step.title}</h4>
+          </div>
+          <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">${step.desc}</p>
+        </div>
+      `;
+      flowStage.querySelectorAll('[data-step]').forEach((b) =>
+        b.addEventListener('click', () => {
+          activeStepIdx = Number(b.dataset.step);
+          renderFlow();
+        }),
+      );
+      document.getElementById('flow-prev')?.addEventListener('click', () => {
+        if (activeStepIdx > 0) {
+          activeStepIdx--;
+          renderFlow();
+        }
+      });
+      document.getElementById('flow-next')?.addEventListener('click', () => {
+        if (activeStepIdx < flow.steps.length - 1) {
+          activeStepIdx++;
+          renderFlow();
+        }
+      });
+    }
+    renderFlow();
+
+    // --- Simulator 1: RBAC ---
+    const simRole = document.getElementById('sim-role');
+    const simToggles = document.getElementById('sim-admin-toggles');
+    const simAction = document.getElementById('sim-action');
+    const simRbacOut = document.getElementById('sim-rbac-result');
+    const tDetails = document.getElementById('sim-t-details');
+    const tTpl = document.getElementById('sim-t-tpl');
+    const tSched = document.getElementById('sim-t-sched');
+    const tBc = document.getElementById('sim-t-bc');
+
+    function evalRbac() {
+      const role = simRole.value;
+      const action = simAction.value;
+      simToggles.classList.toggle('hidden', role !== 'admin');
+
+      let allowed = false;
+      let reason = '';
+      if (role === 'super_admin') {
+        allowed = true;
+        reason = 'Super Admin is Tier 1 (top authority) and holds every permission across the portal.';
+      } else if (role === 'manager') {
+        if (action === 'manage_bots') {
+          allowed = false;
+          reason = 'Blocked (HTTP 403). Managers do not have the bots:manage permission and never see the Bots menu or tokens.';
+        } else if (action === 'create_manager') {
+          allowed = false;
+          reason = 'Blocked (HTTP 403). Under Super Admin -> Manager -> Admin hierarchy, Managers can only create and manage Admin accounts below them.';
+        } else if (action === 'open_settings') {
+          allowed = true;
+          reason = 'Allowed (Scoped). Manager Settings displays ONLY Change Password, Appearance (Theme mode), and Manage Users & Roles.';
+        } else {
+          allowed = true;
+          reason = 'Allowed. Managers have full operational access across groups, templates, broadcasts, schedules, members, chats, Admins, and audit logs.';
+        }
+      } else {
+        // Admin
+        const map = {
+          manage_bots: [false, 'Blocked (HTTP 403). Only Super Admin can manage Telegram bots.'],
+          create_manager: [false, 'Blocked (HTTP 403). Admins cannot access Users & Roles.'],
+          create_admin: [false, 'Blocked (HTTP 403). Admins cannot manage other portal accounts.'],
+          open_settings: [false, 'Blocked (HTTP 403). Settings is restricted to Super Admin and Manager.'],
+          assign_tpl: tTpl.checked
+            ? [true, 'Allowed on own assigned groups because "Allow assigning templates to groups" is enabled.']
+            : [false, 'Blocked (HTTP 403). Enable "Allow assigning templates to groups" for this Admin in Users & Roles.'],
+          group_broadcast: tBc.checked
+            ? [true, 'Allowed on own assigned groups because "Allow group broadcasts" is enabled.']
+            : [false, 'Blocked (HTTP 403). Enable "Allow group broadcasts" for this Admin in Users & Roles.'],
+          schedule_dm: tSched.checked
+            ? [true, 'Allowed for own assigned groups because "Allow message scheduling" is enabled.']
+            : [false, 'Blocked (HTTP 403). Enable "Allow message scheduling" for this Admin in Users & Roles.'],
+          view_pii: tDetails.checked
+            ? [true, 'Allowed. This Admin has "Show user personal details" enabled, exposing real IDs, @usernames, phones, and CSV export.']
+            : [false, 'Hidden by default. Only first name & Inbox chat are shown; IDs are masked via opaque ref_id and CSV export returns 403.'],
+          edit_pin: [true, 'Allowed on this Admin\'s own approved groups (requires bot Pin/Change Info permissions in Telegram).'],
+          view_audit: [false, 'Blocked (HTTP 403). Audit Logs are restricted to Super Admin and Manager.'],
+        };
+        [allowed, reason] = map[action];
+      }
+
+      simRbacOut.className = `rounded-xl border p-4 space-y-1.5 ${
+        allowed
+          ? 'border-[var(--success)] bg-[var(--background)]'
+          : 'border-[var(--error)] bg-[var(--background)]'
+      }`;
+      simRbacOut.innerHTML = `
+        <div class="flex items-center gap-2">
+          <span class="${allowed ? 'soft-badge-success' : 'soft-badge-error'} rounded-full px-2.5 py-0.5 text-xs font-bold">
+            ${allowed ? 'ALLOWED' : 'BLOCKED (403)'}
+          </span>
+          <span class="text-xs font-semibold">${role === 'super_admin' ? 'Super Admin' : role === 'manager' ? 'Manager' : 'Admin'}</span>
+        </div>
+        <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">${reason}</p>
+      `;
+    }
+    [simRole, simAction, tDetails, tTpl, tSched, tBc].forEach((el) => el.addEventListener('change', evalRbac));
+    evalRbac();
+
+    // --- Simulator 2: Telegram Auto-Connect ---
+    const simBotOwner = document.getElementById('sim-bot-owner');
+    const simAdder = document.getElementById('sim-adder');
+    const simUsed = document.getElementById('sim-used');
+    const simMax = document.getElementById('sim-max');
+    const simUsedVal = document.getElementById('sim-used-val');
+    const simMaxVal = document.getElementById('sim-max-val');
+    const simTaken = document.getElementById('sim-taken');
+    const simClaimOut = document.getElementById('sim-claim-result');
+
+    function evalClaim() {
+      const ownerMode = simBotOwner.value;
+      const adder = simAdder.value;
+      const used = Number(simUsed.value);
+      const max = Number(simMax.value);
+      const taken = simTaken.checked;
+      simUsedVal.textContent = String(used);
+      simMaxVal.textContent = String(max);
+
+      let tone = 'success';
+      let title = '';
+      let desc = '';
+
+      if (taken) {
+        tone = 'error';
+        title = 'IGNORED — Already Assigned to Another Admin';
+        desc = 'Anti-hijack protection blocks auto-claim because this group already exists in admin_groups for another account.';
+      } else if (ownerMode === 'assigned_no_tg') {
+        tone = 'warning';
+        title = 'HELD FOR APPROVAL — Owner Has No Telegram @username';
+        desc = 'Bot is assigned to Client A, but Client A has no saved Telegram @username. Group stays unapproved (is_approved = false) and logs group.unauthorized_adder.';
+      } else if (ownerMode === 'assigned_with_tg') {
+        if (adder !== 'alice') {
+          tone = 'error';
+          title = 'QUARANTINED — Unauthorized Telegram Adder';
+          desc = `Bot belongs to Client A (expected @alice_tg), but was added by ${adder === 'bob' ? '@bob_tg' : '@random_user'}. Group is NOT shown on any Admin\'s portal, stays Awaiting Approval for Super Admin/Manager, and logs group.unauthorized_adder.`;
+        } else if (used >= max) {
+          tone = 'warning';
+          title = `HELD FOR APPROVAL — Group Limit Reached (${used} / ${max})`;
+          desc = 'Adder @alice_tg verified, but Client A has reached their total Max groups quota across all assigned bots. Group stays Awaiting Approval for Super Admin/Manager and logs group.limit_reached.';
+        } else {
+          tone = 'success';
+          title = `AUTO-CONNECTED TO CLIENT A (${used + 1} / ${max})`;
+          desc = 'Exact match: assigned bot + @alice_tg + under total quota. Group is automatically approved (is_approved = true), assigned to Client A, immediately visible on Client A\'s portal, and logged as group.auto_added.';
+        }
+      } else {
+        // Shared bot
+        if (adder === 'stranger') {
+          tone = 'warning';
+          title = 'HELD FOR APPROVAL — Unmatched Adder on Shared Bot';
+          desc = 'No Admin matches @random_user on this shared bot, so the group waits in Awaiting Approval for Super Admin/Manager.';
+        } else if (adder === 'alice' && used >= max) {
+          tone = 'warning';
+          title = `HELD FOR APPROVAL — Client A Limit Reached (${used} / ${max})`;
+          desc = '@alice_tg matched on shared bot, but Client A already hit their Max groups quota. Held for Super Admin/Manager.';
+        } else {
+          tone = 'success';
+          title = `AUTO-CONNECTED TO ${adder === 'alice' ? `CLIENT A (${used + 1} / ${max})` : 'CLIENT B (within quota)'}`;
+          desc = 'Shared bot matched the adder\'s saved Telegram @username and confirmed available quota — auto-approved directly onto that Admin\'s portal.';
+        }
+      }
+
+      const borderVar = tone === 'success' ? '--success' : tone === 'warning' ? '--warning' : '--error';
+      const badgeCls = tone === 'success' ? 'soft-badge-success' : tone === 'warning' ? 'soft-badge-warning' : 'soft-badge-error';
+      simClaimOut.className = `rounded-xl border border-[var(${borderVar})] bg-[var(--background)] p-4 space-y-1.5`;
+      simClaimOut.innerHTML = `
+        <div><span class="${badgeCls} rounded-full px-2.5 py-0.5 text-xs font-bold">${title}</span></div>
+        <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">${desc}</p>
+      `;
+    }
+    [simBotOwner, simAdder, simUsed, simMax, simTaken].forEach((el) => el.addEventListener('input', evalClaim));
+    evalClaim();
+    const themeBtn = document.getElementById('theme-toggle');
+    themeBtn?.addEventListener('click', () => {
+      const isLight = document.documentElement.classList.toggle('light');
+      themeBtn.textContent = isLight ? 'Switch to Dark Mode' : 'Switch to Light Mode';
+    });
+  </script>
+</body>
+</html>

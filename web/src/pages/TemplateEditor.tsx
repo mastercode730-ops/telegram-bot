@@ -8,7 +8,7 @@ import { MessageInput } from '../components/MessageInput';
 import { MessagePreview, visibleLength } from '../components/MessagePreview';
 import { useToast } from '../components/toast';
 import { Button, ConfirmButton, cx, ErrorBox, Field, Modal, PageHeader, Skeleton, Switch } from '../components/ui';
-import { api, query } from '../lib/api';
+import { api, apiUrl, query } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fullName } from '../lib/format';
 import type { Button_, Member, Page, Template } from '../lib/types';
@@ -96,7 +96,7 @@ function ImageUpload({ imageId, onChange }: { imageId: number | null; onChange: 
       <input ref={input} type="file" accept="image/jpeg,image/png" hidden onChange={(e) => (upload(e.target.files?.[0]), (e.target.value = ''))} />
       {imageId ? (
         <motion.div initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} className="relative overflow-hidden rounded-xl border border-line">
-          <img src={`/api/images/${imageId}`} alt="Attached" className="max-h-52 w-full object-cover" />
+          <img src={apiUrl(`/images/${imageId}`)} alt="Attached" className="max-h-52 w-full object-cover" />
           <div className="absolute top-2 right-2 flex gap-2">
             <Button variant="secondary" size="sm" loading={busy} onClick={() => input.current?.click()}>
               Replace
@@ -467,7 +467,7 @@ function Editor({ id, initial }: { id: number | null; initial: Form }) {
           <MessagePreview
             botName={status.data?.bot?.name ?? 'Your Bot'}
             body={form.body}
-            imageUrl={form.imageId ? `/api/images/${form.imageId}` : null}
+            imageUrl={form.imageId ? apiUrl(`/images/${form.imageId}`) : null}
             buttons={previewButtons}
             verify={form.startButtonEnabled && form.verifyEnabled ? { prompt: form.verifyPrompt, emojis: form.verifyEmojis } : undefined}
             followUp={form.startButtonEnabled ? form.startReply : undefined}

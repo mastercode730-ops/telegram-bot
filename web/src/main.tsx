@@ -6,7 +6,7 @@ import { BrowserRouter } from 'react-router-dom';
 import App from './App';
 import { ToastProvider } from './components/toast';
 import './index.css';
-import { ApiError } from './lib/api';
+import { ApiError, APP_BASE } from './lib/api';
 
 let theme: string | null = null;
 try {
@@ -30,7 +30,7 @@ createRoot(document.getElementById('root')!).render(
     <QueryClientProvider client={queryClient}>
       <MotionConfig reducedMotion="user">
         <ToastProvider>
-          <BrowserRouter>
+          <BrowserRouter basename={APP_BASE || '/'}>
             <App />
           </BrowserRouter>
         </ToastProvider>

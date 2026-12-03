@@ -1,6 +1,7 @@
 import { ArrowUpRight, Download, FileText, MapPin, Paperclip, Reply } from 'lucide-react';
 import { motion } from 'motion/react';
 import { memo, useState, type ReactNode } from 'react';
+import { apiUrl } from '../lib/api';
 import type { ChatEntity, ChatMessage as Message } from '../lib/types';
 import { cx } from './ui';
 
@@ -87,7 +88,7 @@ function FileCard({ m, label }: { m: Message; label?: string }) {
   );
   const classes = 'flex items-center gap-2.5 rounded-xl bg-black/5 p-2';
   return m.has_file && !m.too_large ? (
-    <a href={`/api/chats/files/${m.id}?download=1`} download className={cx(classes, 'hover:bg-black/10')}>
+    <a href={apiUrl(`/chats/files/${m.id}?download=1`)} download className={cx(classes, 'hover:bg-black/10')}>
       {body}
       <Download className="size-4 shrink-0" />
     </a>
@@ -100,7 +101,7 @@ function FileCard({ m, label }: { m: Message; label?: string }) {
 function Media({ m }: { m: Message }) {
   const [open, setOpen] = useState(false);
   const [broken, setBroken] = useState(false);
-  const src = `/api/chats/files/${m.id}`;
+  const src = apiUrl(`/chats/files/${m.id}`);
   const type = m.inline_type;
   if (!m.has_file) return null;
   if (!type || m.too_large || broken) return <FileCard m={m} label={broken ? 'Preview unavailable. Download instead' : undefined} />;

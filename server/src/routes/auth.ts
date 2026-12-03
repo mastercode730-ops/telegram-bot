@@ -25,9 +25,19 @@ const authResponse = (user: AuthAdmin) => ({
   permissions: permissionsForAdmin(user),
 });
 
+function resolveCookiePath(publicUrl: string) {
+  if (!publicUrl) return '/';
+  try {
+    const pathname = new URL(publicUrl).pathname.replace(/\/+$/, '');
+    return pathname || '/';
+  } catch {
+    return '/';
+  }
+}
+
 export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
   const cookieOpts = {
-    path: '/',
+    path: resolveCookiePath(config.PUBLIC_URL),
     httpOnly: true,
     sameSite: 'strict' as const,
     secure: config.cookieSecure,

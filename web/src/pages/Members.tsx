@@ -6,7 +6,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useBots } from '../components/Layout';
 import { useToast } from '../components/toast';
 import { Avatar, Badge, Button, ConfirmButton, cx, EmptyState, ErrorBox, Modal, PageHeader, Pagination, Skeleton, StatusBadge } from '../components/ui';
-import { api, query } from '../lib/api';
+import { api, apiUrl, query } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { dateTime, fullName, SOURCE_LABELS, timeAgo } from '../lib/format';
 import type { Group, Member, MemberDetail, Membership, Page } from '../lib/types';
@@ -223,7 +223,7 @@ export default function Members() {
         subtitle={canViewMemberDetails ? 'Everyone your bot has seen' : 'Incoming requests and members in your assigned groups'}
         actions={
           canViewMemberDetails && (
-            <a href={`/api/members/export.csv${query(filters)}`} download tabIndex={-1}>
+            <a href={apiUrl(`/members/export.csv${query(filters)}`)} download tabIndex={-1}>
               <Button variant="secondary" icon={Download}>
                 Export CSV
               </Button>
