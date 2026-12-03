@@ -14,7 +14,7 @@ const auditQuery = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).default(30),
   search: z.string().trim().max(120).optional(),
   category: z.enum(AUDIT_CATEGORIES).optional(),
-  role: z.enum(['super_admin', 'manager', 'admin', 'anonymous']).optional(),
+  role: z.enum(['super_admin', 'manager', 'admin']).optional(),
   actor: z.string().trim().max(100).optional(),
   from: dateString,
   to: dateString,
@@ -22,6 +22,7 @@ const auditQuery = z.object({
 
 function buildAuditFilters(q: z.infer<typeof auditQuery>) {
   const f = filters();
+  f.add(`actor_role IN ('super_admin', 'manager', 'admin') AND actor_id IS NOT NULL AND action <> 'auth.login_failed' AND ?::boolean`, true);
   if (q.category) f.add('category = ?', q.category);
   if (q.role) f.add('actor_role = ?', q.role);
   if (q.actor) f.add('actor_username = ?', q.actor);
@@ -54,6 +55,7 @@ export function auditRoutes(app: FastifyInstance, { db }: Deps) {
     const actors = await db.query<{ username: string; role: string }>(
       `SELECT DISTINCT ON (actor_username) actor_username AS username, actor_role AS role
        FROM audit_logs
+       WHERE actor_role IN ('super_admin', 'manager', 'admin') AND actor_id IS NOT NULL AND action <> 'auth.login_failed'
        ORDER BY actor_username ASC, id DESC`,
     );
     return { items, total: total!.n, page: q.page, pageSize: q.pageSize, actors };

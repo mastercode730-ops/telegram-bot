@@ -36,6 +36,8 @@ export async function recordAudit(db: Db, req: FastifyRequest, entry: AuditEntry
   const actorId = entry.actor ? entry.actor.id : (req.admin?.id ?? null);
   const actorUsername = entry.actor ? entry.actor.username : (req.admin?.username ?? 'unknown');
   const actorRole = entry.actor ? entry.actor.role : (req.admin?.role ?? 'anonymous');
+  // Do not track anonymous / unauthenticated / unknown users in audit logs.
+  if (actorId == null || actorRole === 'anonymous') return;
   const rawUa = req.headers['user-agent'];
   const userAgent = typeof rawUa === 'string' ? rawUa.slice(0, 250) : null;
   const ip = req.ip ? String(req.ip).slice(0, 64) : null;

@@ -50,16 +50,6 @@ export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
         ? await verifyPassword(password, admin.password_hash)
         : (await hashPassword(password), false);
       if (!admin || !ok) {
-        await recordAudit(db, req, {
-          action: 'auth.login_failed',
-          category: 'auth',
-          summary: `Failed sign-in attempt for "${username || '(empty)'}"`,
-          targetType: 'admin',
-          targetId: admin?.id ?? null,
-          targetLabel: username || '(empty)',
-          meta: { username, userExists: Boolean(admin) },
-          actor: { id: admin?.id ?? null, username: username || 'unknown', role: admin?.role ?? 'anonymous' },
-        });
         throw new ApiError(401, 'Wrong username or password');
       }
 

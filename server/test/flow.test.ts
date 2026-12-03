@@ -933,9 +933,14 @@ test('audit logs: Super Admin sees every Admin & Super Admin action with filters
   const all = await request('GET', '/audit-logs?pageSize=100');
   assert.equal(all.status, 200, JSON.stringify(all.body));
   const actions = new Set(all.body.items.map((i: any) => i.action));
+  assert.equal(actions.has('auth.login_failed'), false, 'Failed/unauthenticated login attempts must not be tracked');
+  assert.equal(
+    all.body.items.some((i: any) => i.actor_role === 'anonymous' || i.actor_id === null),
+    false,
+    'Unknown/unauthenticated actors must not appear in audit logs',
+  );
   for (const expected of [
     'auth.login',
-    'auth.login_failed',
     'bot.created',
     'bot.updated',
     'bot.deleted',

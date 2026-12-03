@@ -61,14 +61,8 @@ function AuditRow({ item }: { item: AuditLog }) {
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-sm font-semibold text-ink">{item.actor_username}</span>
-            <Badge tone={item.actor_role === 'super_admin' ? 'blue' : item.actor_role === 'manager' ? 'green' : item.actor_role === 'admin' ? 'gray' : 'red'}>
-              {item.actor_role === 'super_admin'
-                ? 'Super Admin'
-                : item.actor_role === 'manager'
-                  ? 'Manager'
-                  : item.actor_role === 'admin'
-                    ? 'Admin'
-                    : 'Unauthenticated'}
+            <Badge tone={item.actor_role === 'super_admin' ? 'blue' : item.actor_role === 'manager' ? 'green' : 'gray'}>
+              {item.actor_role === 'super_admin' ? 'Super Admin' : item.actor_role === 'manager' ? 'Manager' : 'Admin'}
             </Badge>
             <Badge tone={actionTone(item.action)}>{item.action}</Badge>
             <span className="rounded-md bg-subtle px-1.5 py-0.5 text-[11px] font-medium text-muted">{cat.label}</span>
@@ -230,7 +224,7 @@ export default function AuditLogs() {
           <option value="">All users</option>
           {actors.map((a) => (
             <option key={a.username} value={a.username}>
-              {a.username} ({a.role === 'super_admin' ? 'Super Admin' : a.role === 'manager' ? 'Manager' : a.role === 'admin' ? 'Admin' : 'Unknown'})
+              {a.username} ({a.role === 'super_admin' ? 'Super Admin' : a.role === 'manager' ? 'Manager' : 'Admin'})
             </option>
           ))}
         </select>
@@ -240,7 +234,6 @@ export default function AuditLogs() {
           <option value="super_admin">Super Admin</option>
           <option value="manager">Manager</option>
           <option value="admin">Admin</option>
-          <option value="anonymous">Unauthenticated</option>
         </select>
 
         <input
