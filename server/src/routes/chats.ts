@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { GrammyError } from 'grammy';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
-import { TEXT_LIMIT } from '../format.js';
+import { CAPTION_LIMIT, TEXT_LIMIT } from '../format.js';
 import {
   canAccessGroup,
   canAccessMember,
@@ -12,11 +12,55 @@ import {
   type AuthAdmin,
 } from '../rbac.js';
 import { setMemberBotReachability } from '../store.js';
-import { ensurePrivateGroupTopic, sendReply } from '../telegram.js';
+import { ensurePrivateGroupTopic, sendReply, sendReplyMedia, type ReplyMediaKind } from '../telegram.js';
 import { ApiError, connectedBot, filters, idParam, type Deps } from './common.js';
+import { convertToOggOpus, detectAudio } from './voices.js';
 
 /** Telegram only lets bots download files up to 20 MB. */
 const MAX_DOWNLOAD = 20 * 1024 * 1024;
+/** Max attachment size uploaded from the Portal Inbox (stays within Telegram's 20 MB bot download limit). */
+const MAX_REPLY_MEDIA_BYTES = 15 * 1024 * 1024;
+/** Telegram limits sendPhoto uploads to 10 MB; larger images fall back to sendDocument cleanly. */
+const MAX_TELEGRAM_PHOTO_BYTES = 10 * 1024 * 1024;
+
+function isRasterPhoto(buf: Buffer, mime: string): boolean {
+  if (buf.length < 4) return false;
+  // JPEG
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true;
+  // PNG
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return true;
+  // WebP ("RIFF....WEBP")
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return true;
+  }
+  return ['image/jpeg', 'image/png', 'image/webp'].includes(mime.toLowerCase());
+}
+
+function inferReplyMediaKind(
+  requested: 'auto' | ReplyMediaKind,
+  buf: Buffer,
+  mime: string,
+  filename: string,
+): ReplyMediaKind {
+  if (requested === 'voice') return 'voice';
+  if (requested === 'document') return 'document';
+  if (requested === 'photo') {
+    return buf.length <= MAX_TELEGRAM_PHOTO_BYTES && isRasterPhoto(buf, mime) ? 'photo' : 'document';
+  }
+  if (requested === 'video') return 'video';
+  if (requested === 'audio') return 'audio';
+
+  const cleanMime = mime.split(';')[0].trim().toLowerCase();
+  const ext = filename.toLowerCase().match(/\.[a-z0-9]{1,8}$/)?.[0] ?? '';
+  if (buf.length <= MAX_TELEGRAM_PHOTO_BYTES && isRasterPhoto(buf, cleanMime)) return 'photo';
+  if (cleanMime.startsWith('video/') || ['.mp4', '.mov', '.webm', '.m4v'].includes(ext)) return 'video';
+  if (cleanMime.startsWith('audio/') || ['.mp3', '.m4a', '.ogg', '.wav', '.aac', '.flac'].includes(ext)) return 'audio';
+  return 'document';
+}
 
 export function servedType(kind: string, mime: string | null) {
   if (kind === 'photo') return 'image/jpeg';
@@ -434,6 +478,151 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
       meta: { botId, botUsername: info.username, groupChatId: scopedGroupId, messageLength: text.length, preview },
     });
     return { ok: true };
+  });
+
+  app.post('/chats/:id/media', { config: { permission: 'chat:access' } }, async (req) => {
+    const { id } = idParam.parse(req.params);
+    const q = z
+      .object({
+        kind: z.enum(['auto', 'photo', 'video', 'voice', 'audio', 'document']).default('auto'),
+        botId: z.coerce.number().int().optional(),
+        groupId: z.coerce.number().int().optional(),
+        duration: z.coerce.number().finite().min(0).max(3600).optional(),
+      })
+      .parse(req.query);
+
+    const file = await req.file({ limits: { fileSize: MAX_REPLY_MEDIA_BYTES, files: 1 } });
+    if (!file) throw new ApiError(400, 'Choose a file, image, video, or voice note to send');
+    const raw = await file.toBuffer();
+    if (!raw.length) throw new ApiError(400, 'The uploaded file is empty');
+
+    const fieldStr = (name: string): string | undefined => {
+      const f = file.fields?.[name];
+      if (!f || Array.isArray(f) || !('value' in f)) return undefined;
+      return typeof f.value === 'string' ? f.value : undefined;
+    };
+
+    const caption = (fieldStr('caption') ?? '').trim();
+    if (caption.length > CAPTION_LIMIT) {
+      throw new ApiError(400, `Caption can be at most ${CAPTION_LIMIT} characters`);
+    }
+
+    const bodyBotId = q.botId ?? (fieldStr('botId') ? Number(fieldStr('botId')) : undefined);
+    const bodyGroupId = q.groupId ?? (fieldStr('groupId') ? Number(fieldStr('groupId')) : undefined);
+    const scopedGroupId = bodyGroupId && Number.isInteger(bodyGroupId) && bodyGroupId !== 0 ? bodyGroupId : null;
+    const requestedKind = z
+      .enum(['auto', 'photo', 'video', 'voice', 'audio', 'document'])
+      .parse(fieldStr('kind') ?? q.kind);
+
+    let durationSec: number | null = q.duration !== undefined ? Math.max(1, Math.round(q.duration)) : null;
+    if (durationSec === null && fieldStr('duration')) {
+      const parsed = Number(fieldStr('duration'));
+      if (Number.isFinite(parsed) && parsed > 0 && parsed <= 3600) {
+        durationSec = Math.max(1, Math.round(parsed));
+      }
+    }
+
+    const { telegramId, botId } = await resolveChatContext(
+      req.admin!,
+      id,
+      bodyBotId && Number.isInteger(bodyBotId) ? bodyBotId : undefined,
+      scopedGroupId,
+    );
+    const member = await db.one<{ first_name: string; reachability: string }>(
+      `SELECT m.first_name, COALESCE(mb.reachability, m.reachability) AS reachability
+       FROM members m
+       LEFT JOIN member_bots mb ON mb.bot_id = $2 AND mb.telegram_id = m.telegram_id
+       WHERE m.telegram_id = $1 AND m.deleted_at IS NULL`,
+      [telegramId, botId],
+    );
+    if (!member) throw new ApiError(404, 'This person is not in your database');
+    if (member.reachability === 'blocked') throw new ApiError(409, 'This person has blocked the bot');
+    if (member.reachability !== 'reachable') {
+      throw new ApiError(409, 'You can reply after this person presses Start or sends the bot a message');
+    }
+
+    const originalName = (file.filename || 'attachment').replace(/[\r\n\\/]+/g, '_').slice(0, 120) || 'attachment';
+    let mediaKind = inferReplyMediaKind(requestedKind, raw, file.mimetype || '', originalName);
+    let sendBuffer = raw;
+    let sendFilename = originalName;
+
+    if (mediaKind === 'voice') {
+      const detected = detectAudio(raw, file.mimetype);
+      if (!detected) {
+        throw new ApiError(400, 'Only audio recordings (OGG, WebM, MP3, M4A, WAV) can be sent as a voice note');
+      }
+      const converted = await convertToOggOpus(raw, detected);
+      sendBuffer = converted.data;
+      sendFilename = converted.filename;
+    }
+
+    const { api, info } = connectedBot(bots, botId);
+
+    let messageThreadId: number | null = null;
+    let groupTitle: string | null = null;
+    if (scopedGroupId) {
+      const grp = await db.one<{ title: string }>('SELECT title FROM groups WHERE chat_id = $1', [scopedGroupId]);
+      groupTitle = grp?.title ?? null;
+      const topicRow = await db.one<{ tg_thread_id: number | null }>(
+        'SELECT tg_thread_id FROM chat_group_topics WHERE bot_id = $1 AND telegram_id = $2 AND group_chat_id = $3',
+        [botId, telegramId, scopedGroupId],
+      );
+      if (topicRow?.tg_thread_id) {
+        messageThreadId = Number(topicRow.tg_thread_id);
+      } else if (groupTitle) {
+        const ensured = await ensurePrivateGroupTopic(db, botId, api, telegramId, scopedGroupId, groupTitle);
+        messageThreadId = ensured.threadId;
+      }
+    }
+
+    try {
+      await sendReplyMedia(
+        db,
+        botId,
+        api,
+        telegramId,
+        {
+          kind: mediaKind,
+          data: sendBuffer,
+          filename: sendFilename,
+          caption,
+          duration: durationSec,
+        },
+        req.admin!.username,
+        {
+          groupChatId: scopedGroupId,
+          messageThreadId,
+          groupTitle,
+        },
+      );
+    } catch (err) {
+      if (err instanceof GrammyError && err.error_code === 403 && /blocked/i.test(err.description)) {
+        await setMemberBotReachability(db, botId, telegramId, 'blocked');
+        throw new ApiError(409, 'This person has blocked the bot');
+      }
+      throw err;
+    }
+
+    const captionPreview = caption.length > 80 ? `${caption.slice(0, 80)}…` : caption;
+    await recordAudit(db, req, {
+      action: 'chat.replied',
+      category: 'chats',
+      summary: `Sent ${mediaKind}${captionPreview ? ` ("${captionPreview}")` : ''} to ${member.first_name}${groupTitle ? ` (${groupTitle})` : ''} via @${info.username}`,
+      targetType: 'member',
+      targetId: telegramId,
+      targetLabel: member.first_name,
+      meta: {
+        botId,
+        botUsername: info.username,
+        groupChatId: scopedGroupId,
+        mediaKind,
+        filename: sendFilename,
+        bytes: sendBuffer.length,
+        durationSec,
+        preview: captionPreview,
+      },
+    });
+    return { ok: true, kind: mediaKind };
   });
 
   app.get('/chats/files/:id', { config: { permission: 'chat:access' } }, async (req, reply) => {

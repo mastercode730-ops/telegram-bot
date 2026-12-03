@@ -25,8 +25,36 @@ api.config.use(async (_prev, method, payload) => {
   const failure = failures[method]?.shift();
   if (failure) return { ok: false, ...failure } as any;
   const results: Record<string, unknown> = {
-    sendPhoto: { message_id: ++sentId, photo: [{ file_id: 'FILE123' }] },
-    sendVoice: { message_id: ++sentId, voice: { file_id: 'VOICE_FILE_123', duration: payload?.duration ?? 5, mime_type: 'audio/ogg' } },
+    sendPhoto: {
+      message_id: ++sentId,
+      photo: [{ file_id: 'FILE123', file_size: 1024 }],
+      ...(payload?.caption && !payload?.parse_mode ? { caption: payload.caption } : {}),
+      ...(payload?.message_thread_id ? { message_thread_id: payload.message_thread_id } : {}),
+    },
+    sendVoice: {
+      message_id: ++sentId,
+      voice: { file_id: 'VOICE_FILE_123', duration: payload?.duration ?? 5, mime_type: 'audio/ogg', file_size: 2048 },
+      ...(payload?.caption && !payload?.parse_mode ? { caption: payload.caption } : {}),
+      ...(payload?.message_thread_id ? { message_thread_id: payload.message_thread_id } : {}),
+    },
+    sendVideo: {
+      message_id: ++sentId,
+      video: { file_id: 'VIDEO_FILE_123', duration: 4, mime_type: 'video/mp4', file_name: 'clip.mp4', file_size: 4096 },
+      ...(payload?.caption && !payload?.parse_mode ? { caption: payload.caption } : {}),
+      ...(payload?.message_thread_id ? { message_thread_id: payload.message_thread_id } : {}),
+    },
+    sendAudio: {
+      message_id: ++sentId,
+      audio: { file_id: 'AUDIO_FILE_123', duration: payload?.duration ?? 6, mime_type: 'audio/mpeg', file_name: 'track.mp3', file_size: 3072 },
+      ...(payload?.caption && !payload?.parse_mode ? { caption: payload.caption } : {}),
+      ...(payload?.message_thread_id ? { message_thread_id: payload.message_thread_id } : {}),
+    },
+    sendDocument: {
+      message_id: ++sentId,
+      document: { file_id: 'DOC_FILE_123', mime_type: 'application/pdf', file_name: 'guide.pdf', file_size: 5120 },
+      ...(payload?.caption && !payload?.parse_mode ? { caption: payload.caption } : {}),
+      ...(payload?.message_thread_id ? { message_thread_id: payload.message_thread_id } : {}),
+    },
     sendMessage: { message_id: ++sentId, ...(payload?.message_thread_id ? { message_thread_id: payload.message_thread_id } : {}) },
     createForumTopic: { message_thread_id: ++topicSeq, name: payload?.name ?? 'Topic', icon_color: 0x6fb9f0 },
     getFile: { file_id: 'x', file_path: 'documents/file_7.html' },
@@ -1967,6 +1995,143 @@ test('voice notes: upload, byte-range stream, RBAC, voice-only & voice+caption b
   );
   assert.equal(chatRow?.kind, 'voice');
   assert.equal(chatRow?.text, 'Hi VoiceListener, quick voice update!');
+});
+
+test('inbox media replies: send voice notes, photos, videos, and document attachments in chat threads with RBAC & topic routing', async () => {
+  const userId = 99200; // Existing reachable member with Group Alpha (-100601) and Group Beta (-100602) topics.
+  const topicRow = await db.one<{ tg_thread_id: number }>(
+    'SELECT tg_thread_id FROM chat_group_topics WHERE bot_id = 1 AND telegram_id = $1 AND group_chat_id = -100601',
+    [userId],
+  );
+  const alphaThreadId = Number(topicRow?.tg_thread_id);
+  assert.ok(alphaThreadId > 0);
+
+  const buildMultipart = (
+    filename: string,
+    mime: string,
+    content: Buffer,
+    fields: Record<string, string> = {},
+  ) => {
+    const boundary = '----InboxMediaTestBoundary77';
+    const parts: Buffer[] = [];
+    for (const [k, v] of Object.entries(fields)) {
+      parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`));
+    }
+    parts.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: ${mime}\r\n\r\n`,
+      ),
+    );
+    parts.push(content);
+    parts.push(Buffer.from(`\r\n--${boundary}--\r\n`));
+    return {
+      boundary,
+      payload: Buffer.concat(parts),
+    };
+  };
+
+  // 1. Send a Voice Note reply inside Group Alpha thread (-100601) with caption & duration.
+  const oggBytes = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(24, 0), Buffer.from('OpusHead'), Buffer.alloc(20, 2)]);
+  const voiceReq = buildMultipart('voice.ogg', 'audio/ogg', oggBytes, { caption: 'Quick voice reply' });
+  calls.length = 0;
+  const vRes = await app.inject({
+    method: 'POST',
+    url: `/api/chats/${userId}/media?kind=voice&botId=1&groupId=-100601&duration=9`,
+    headers: {
+      cookie,
+      'x-requested-with': 'admin',
+      'content-type': `multipart/form-data; boundary=${voiceReq.boundary}`,
+    },
+    payload: voiceReq.payload,
+  });
+  assert.equal(vRes.statusCode, 200, vRes.body);
+  assert.equal(vRes.json().kind, 'voice');
+  const voiceCall = calls.find((c) => c.method === 'sendVoice');
+  assert.ok(voiceCall, 'must call Telegram sendVoice');
+  assert.equal(voiceCall.payload.message_thread_id, alphaThreadId);
+  assert.equal(voiceCall.payload.duration, 9);
+  assert.equal(voiceCall.payload.caption, 'Quick voice reply');
+
+  // 2. Send a Photo reply (auto-detected from JPEG magic bytes) with caption.
+  const jpgBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+  const photoReq = buildMultipart('shot.jpg', 'image/jpeg', jpgBytes, { caption: 'Here is the screenshot' });
+  calls.length = 0;
+  const pRes = await app.inject({
+    method: 'POST',
+    url: `/api/chats/${userId}/media?kind=auto&botId=1&groupId=-100601`,
+    headers: {
+      cookie,
+      'x-requested-with': 'admin',
+      'content-type': `multipart/form-data; boundary=${photoReq.boundary}`,
+    },
+    payload: photoReq.payload,
+  });
+  assert.equal(pRes.statusCode, 200, pRes.body);
+  assert.equal(pRes.json().kind, 'photo');
+  assert.ok(calls.some((c) => c.method === 'sendPhoto' && c.payload.caption === 'Here is the screenshot' && c.payload.message_thread_id === alphaThreadId));
+
+  // 3. Send a Video reply.
+  const mp4Bytes = Buffer.concat([Buffer.from([0, 0, 0, 20]), Buffer.from('ftypisom'), Buffer.alloc(16, 3)]);
+  const videoReq = buildMultipart('clip.mp4', 'video/mp4', mp4Bytes);
+  calls.length = 0;
+  const vidRes = await app.inject({
+    method: 'POST',
+    url: `/api/chats/${userId}/media?kind=auto&botId=1&groupId=-100601`,
+    headers: {
+      cookie,
+      'x-requested-with': 'admin',
+      'content-type': `multipart/form-data; boundary=${videoReq.boundary}`,
+    },
+    payload: videoReq.payload,
+  });
+  assert.equal(vidRes.statusCode, 200, vidRes.body);
+  assert.equal(vidRes.json().kind, 'video');
+  assert.ok(calls.some((c) => c.method === 'sendVideo' && c.payload.message_thread_id === alphaThreadId));
+
+  // 4. Send a Document (PDF) attachment.
+  const pdfBytes = Buffer.from('%PDF-1.4\n%test\n');
+  const docReq = buildMultipart('guide.pdf', 'application/pdf', pdfBytes, { caption: 'Attached PDF' });
+  calls.length = 0;
+  const dRes = await app.inject({
+    method: 'POST',
+    url: `/api/chats/${userId}/media?kind=document&botId=1&groupId=-100601`,
+    headers: {
+      cookie,
+      'x-requested-with': 'admin',
+      'content-type': `multipart/form-data; boundary=${docReq.boundary}`,
+    },
+    payload: docReq.payload,
+  });
+  assert.equal(dRes.statusCode, 200, dRes.body);
+  assert.equal(dRes.json().kind, 'document');
+  assert.ok(calls.some((c) => c.method === 'sendDocument' && c.payload.caption === 'Attached PDF'));
+
+  // 5. Verify all 4 outgoing media replies appear cleanly in GET /api/chats/:id with proper inline_type.
+  const thread = (await request('GET', `/chats/${userId}?botId=1&groupId=-100601`)).body;
+  const kinds = new Set(thread.messages.map((m: any) => m.kind));
+  assert.ok(kinds.has('voice'));
+  assert.ok(kinds.has('photo'));
+  assert.ok(kinds.has('video'));
+  assert.ok(kinds.has('document'));
+  const voiceMsg = thread.messages.find((m: any) => m.kind === 'voice' && m.text === 'Quick voice reply');
+  assert.equal(voiceMsg?.inline_type, 'audio/ogg');
+  const docMsg = thread.messages.find((m: any) => m.kind === 'document' && m.text === 'Attached PDF');
+  assert.equal(docMsg?.file_name, 'guide.pdf');
+
+  // 6. RBAC: staff2 (not assigned to Group Beta -100602) gets 403 when trying to send media to Group Beta thread.
+  const staff2Chats = (await request('GET', '/chats?search=MultiGroupUser', undefined, staff2Cookie)).body;
+  const staff2RefId = staff2Chats.items[0].telegram_id;
+  const forbidden = await app.inject({
+    method: 'POST',
+    url: `/api/chats/${staff2RefId}/media?kind=document&botId=1&groupId=-100602`,
+    headers: {
+      cookie: staff2Cookie,
+      'x-requested-with': 'admin',
+      'content-type': `multipart/form-data; boundary=${docReq.boundary}`,
+    },
+    payload: docReq.payload,
+  });
+  assert.equal(forbidden.statusCode, 403);
 });
 
 test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {

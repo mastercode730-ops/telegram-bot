@@ -12,13 +12,13 @@ import { ApiError, idParam, type Deps } from './common.js';
 
 const MAX_VOICE_BYTES = 5 * 1024 * 1024;
 
-interface DetectedAudio {
+export interface DetectedAudio {
   mime: string;
   ext: string;
   isOggOpus: boolean;
 }
 
-function detectAudio(buf: Buffer, headerMime?: string): DetectedAudio | null {
+export function detectAudio(buf: Buffer, headerMime?: string): DetectedAudio | null {
   if (buf.length < 4) return null;
   // OGG container ("OggS")
   if (buf[0] === 0x4f && buf[1] === 0x67 && buf[2] === 0x67 && buf[3] === 0x53) {
@@ -75,7 +75,7 @@ function detectAudio(buf: Buffer, headerMime?: string): DetectedAudio | null {
  * renders an authentic Voice Note bubble with a waveform.
  * Falls back gracefully to the original audio buffer when ffmpeg is not installed (e.g. local dev/tests).
  */
-async function convertToOggOpus(
+export async function convertToOggOpus(
   input: Buffer,
   detected: DetectedAudio,
 ): Promise<{ data: Buffer; mime: string; filename: string }> {

@@ -233,6 +233,93 @@ export async function sendReply(
   });
 }
 
+export type ReplyMediaKind = 'photo' | 'video' | 'voice' | 'audio' | 'document';
+
+/**
+ * Sends a photo, video, voice note, audio file, or document attachment directly from the Portal Inbox
+ * into the member's private chat (or per-group Telegram topic), and records it in `chat_messages`.
+ */
+export async function sendReplyMedia(
+  db: Db,
+  botId: number,
+  api: Api,
+  chatId: number,
+  media: {
+    kind: ReplyMediaKind;
+    data: Buffer;
+    filename: string;
+    caption?: string;
+    duration?: number | null;
+  },
+  adminName: string,
+  thread?: ChatThreadOptions & { groupTitle?: string | null },
+) {
+  const caption = (media.caption ?? '').trim();
+  if (caption.length > CAPTION_LIMIT) {
+    throw new Error(`Caption is longer than ${CAPTION_LIMIT} characters`);
+  }
+
+  const dispatch = async (threadId: number | null) => {
+    const file = new InputFile(media.data, media.filename);
+    const common = {
+      ...(caption ? { caption } : {}),
+      ...(threadId ? { message_thread_id: threadId } : {}),
+    };
+    await throttle(botId);
+    switch (media.kind) {
+      case 'photo':
+        return api.sendPhoto(chatId, file, common);
+      case 'video':
+        return api.sendVideo(chatId, file, common);
+      case 'voice':
+        return api.sendVoice(chatId, file, {
+          ...common,
+          ...(media.duration ? { duration: media.duration } : {}),
+        });
+      case 'audio':
+        return api.sendAudio(chatId, file, {
+          ...common,
+          ...(media.duration ? { duration: media.duration } : {}),
+        });
+      case 'document':
+        return api.sendDocument(chatId, file, common);
+    }
+  };
+
+  let targetThreadId = thread?.messageThreadId ?? null;
+  let sent;
+  try {
+    sent = await dispatch(targetThreadId);
+  } catch (err) {
+    if (
+      targetThreadId &&
+      err instanceof GrammyError &&
+      /message thread not found|TOPIC_DELETED|TOPIC_CLOSED/i.test(err.description)
+    ) {
+      targetThreadId = null;
+      if (thread?.groupChatId && thread.groupTitle) {
+        await db.query(
+          'UPDATE chat_group_topics SET tg_thread_id = NULL, updated_at = now() WHERE bot_id = $1 AND telegram_id = $2 AND group_chat_id = $3',
+          [botId, chatId, thread.groupChatId],
+        );
+        const recreated = await ensurePrivateGroupTopic(db, botId, api, chatId, thread.groupChatId, thread.groupTitle, true);
+        targetThreadId = recreated.threadId;
+      }
+      sent = await dispatch(targetThreadId);
+    } else {
+      throw err;
+    }
+  }
+
+  await recordOutgoing(db, botId, chatId, 'reply', sent, {
+    text: caption,
+    adminName,
+    groupChatId: thread?.groupChatId ?? null,
+    tgThreadId: targetThreadId ?? sent?.message_thread_id ?? null,
+  });
+  return sent;
+}
+
 /**
  * Sends a template. If an image has too much text for a caption, the image and text go as two messages.
  * `progress` stops a retry from sending the image a second time.

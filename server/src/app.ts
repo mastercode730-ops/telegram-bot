@@ -73,7 +73,10 @@ export async function buildApp(deps: Deps) {
     if (err instanceof GrammyError || err instanceof HttpError) {
       return reply.status(502).send({ error: `Telegram: ${describeError(err)}` });
     }
-    if (err.code === 'FST_REQ_FILE_TOO_LARGE') return reply.status(413).send({ error: 'The uploaded file must be 5 MB or smaller' });
+    if (err.code === 'FST_REQ_FILE_TOO_LARGE') {
+      const limitLabel = req.url.includes('/chats/') ? '15 MB' : '5 MB';
+      return reply.status(413).send({ error: `The uploaded file must be ${limitLabel} or smaller` });
+    }
     const status = err.statusCode ?? 500;
     if (status >= 500 && status !== 503) console.error(`${req.method} ${req.url} failed:`, err);
     if (status === 429) return reply.status(429).send({ error: 'Too many attempts. Please wait a minute.' });
