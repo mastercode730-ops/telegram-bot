@@ -1,8 +1,34 @@
-import { LoaderCircle, Mic, RotateCcw, Square, Trash2, Upload, Volume2 } from 'lucide-react';
+import { LoaderCircle, Mic, RotateCcw, Shuffle, Sparkles, Square, Trash2, Upload, Volume2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api, apiUrl } from '../lib/api';
+import type { VoiceEffect } from '../lib/types';
 import { useToast } from './toast';
 import { Button, cx } from './ui';
+
+export const VOICE_EFFECT_OPTIONS: { value: VoiceEffect; label: string; shortLabel: string; hint: string }[] = [
+  {
+    value: 'auto',
+    label: 'Auto-change per group (Unique voice in every group)',
+    shortLabel: 'Auto-varied per group',
+    hint: 'Each group automatically receives this voice note in a different voice.',
+  },
+  { value: 'original', label: 'Original voice (No change)', shortLabel: 'Original', hint: 'Sends your exact recording as-is.' },
+  { value: 'deep', label: 'Deep Male', shortLabel: 'Deep Male', hint: 'Lower, deeper voice tone.' },
+  { value: 'bass', label: 'Heavy / Boss', shortLabel: 'Heavy / Boss', hint: 'Very deep authoritative voice.' },
+  { value: 'warm', label: 'Warm Narrator', shortLabel: 'Warm Narrator', hint: 'Smooth, slightly deeper studio tone.' },
+  { value: 'crisp', label: 'Crisp Energetic', shortLabel: 'Crisp Energetic', hint: 'Slightly higher, bright energetic voice.' },
+  { value: 'high', label: 'Higher / Young', shortLabel: 'Higher / Young', hint: 'Noticeably lighter and higher pitch.' },
+  { value: 'bright', label: 'Female / Light', shortLabel: 'Female / Light', hint: 'High, bright voice tone.' },
+  { value: 'radio', label: 'Radio / Studio', shortLabel: 'Radio / Studio', hint: 'Broadcast microphone EQ & compression.' },
+  { value: 'robot', label: 'Robotic / Sci-Fi', shortLabel: 'Robotic', hint: 'Stylized metallic voice effect.' },
+];
+
+const AUTO_PREVIEW_LABELS = ['Deep Male', 'Warm Narrator', 'Crisp Energetic', 'Higher / Young', 'Radio / Studio', 'Heavy / Boss', 'Female / Light'];
+
+export function voiceEffectLabel(effect: VoiceEffect | string | null | undefined): string {
+  const found = VOICE_EFFECT_OPTIONS.find((o) => o.value === effect);
+  return found ? found.shortLabel : 'Original';
+}
 
 const MAX_VOICE_BYTES = 5 * 1024 * 1024;
 const ACCEPTED_EXT = '.ogg,.webm,.mp3,.m4a,.mp4,.wav,.aac,audio/*';
@@ -54,10 +80,16 @@ export function VoiceRecorder({
   voiceId,
   durationSec,
   onChange,
+  effect = 'original',
+  onEffectChange,
+  autoLabel,
 }: {
   voiceId: number | null;
   durationSec?: number | null;
   onChange: (id: number | null, durationSec: number | null) => void;
+  effect?: VoiceEffect;
+  onEffectChange?: (effect: VoiceEffect) => void;
+  autoLabel?: string;
 }) {
   const toast = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -73,6 +105,7 @@ export function VoiceRecorder({
   const [recording, setRecording] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [sampleIdx, setSampleIdx] = useState(0);
   const [bars, setBars] = useState<number[]>([20, 30, 22, 35, 25, 40, 28, 32, 22, 30, 24, 28]);
 
   const stopMediaResources = () => {
@@ -302,7 +335,7 @@ export function VoiceRecorder({
           <span>Processing &amp; saving voice note…</span>
         </div>
       ) : voiceId ? (
-        <div className="rounded-xl border border-line bg-subtle/40 p-3.5">
+        <div className="space-y-3 rounded-xl border border-line bg-subtle/40 p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-medium text-ink">
               <span className="grid size-7 place-items-center rounded-lg bg-accent-soft text-accent">
@@ -326,11 +359,57 @@ export function VoiceRecorder({
               />
             </div>
           </div>
+
+          {onEffectChange && (
+            <div className="rounded-lg border border-line bg-surface/80 p-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink">
+                  <Sparkles className="size-3.5 text-accent" />
+                  Voice changer
+                </label>
+                {effect === 'auto' && (
+                  <button
+                    type="button"
+                    onClick={() => setSampleIdx((n) => (n + 1) % AUTO_PREVIEW_LABELS.length)}
+                    className="inline-flex items-center gap-1 rounded-md border border-line bg-subtle/70 px-2 py-0.5 text-[11px] font-medium text-ink hover:border-accent"
+                  >
+                    <Shuffle className="size-3 text-accent" />
+                    Preview Group #{sampleIdx + 1} ({AUTO_PREVIEW_LABELS[sampleIdx]})
+                  </button>
+                )}
+              </div>
+              <select
+                className="field mt-1.5 py-1.5 text-xs"
+                aria-label="Voice changer effect"
+                value={effect}
+                onChange={(e) => onEffectChange(e.target.value as VoiceEffect)}
+              >
+                {VOICE_EFFECT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.value === 'auto' && autoLabel ? autoLabel : opt.label}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-[11px] text-muted">
+                {effect === 'auto'
+                  ? 'Every group automatically receives a uniquely modified voice (no two groups sound the same). Hit Play below to audition sample voices.'
+                  : VOICE_EFFECT_OPTIONS.find((o) => o.value === effect)?.hint}
+              </p>
+            </div>
+          )}
+
           <audio
+            key={`${voiceId}-${effect}-${effect === 'auto' ? sampleIdx : 0}`}
             controls
             preload="metadata"
-            src={apiUrl(`/voices/${voiceId}`)}
-            className="mt-2.5 h-9 w-full"
+            src={apiUrl(
+              `/voices/${voiceId}${
+                effect && effect !== 'original'
+                  ? `?effect=${encodeURIComponent(effect)}${effect === 'auto' ? `&sample=${sampleIdx}` : ''}`
+                  : ''
+              }`,
+            )}
+            className="h-9 w-full"
           />
         </div>
       ) : (

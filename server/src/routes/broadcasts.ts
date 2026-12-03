@@ -4,6 +4,7 @@ import { recordAudit } from '../audit.js';
 import type { Broadcaster } from '../broadcaster.js';
 import { buildVars, render, TEXT_LIMIT } from '../format.js';
 import { canAccessGroup, canAccessTemplate, hasGlobalScope, type AuthAdmin } from '../rbac.js';
+import { VOICE_EFFECTS } from '../voiceChanger.js';
 import { ApiError, idParam, type Deps } from './common.js';
 import { canUseVoice } from './voices.js';
 
@@ -21,6 +22,7 @@ const createBroadcastSchema = z
     body: z.string().trim().max(8000).default(''),
     imageId: z.number().int().nullable().default(null),
     voiceId: z.number().int().nullable().default(null),
+    voiceEffect: z.enum(VOICE_EFFECTS).default('original'),
     buttons: z
       .array(z.object({ text: z.string().trim().min(1, 'Every button needs a label').max(64), url: buttonUrl }))
       .max(6)
@@ -158,6 +160,7 @@ export function broadcastRoutes(app: FastifyInstance, { db }: Deps, broadcaster:
     let body = input.body;
     let imageId = input.imageId;
     const voiceId = input.voiceId;
+    const voiceEffect = voiceId !== null ? input.voiceEffect : 'original';
     let buttons = input.buttons;
     let title = input.title;
 
@@ -199,14 +202,15 @@ export function broadcastRoutes(app: FastifyInstance, { db }: Deps, broadcaster:
     const createdId = await db.tx(async (q) => {
       const [bc] = await q.query<{ id: number }>(
         `INSERT INTO broadcasts
-           (title, template_id, body, image_id, voice_id, buttons, disable_notification, pin_message, scheduled_at, total_groups, created_by_admin_id)
-         VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7, $8, $9, $10, $11) RETURNING id`,
+           (title, template_id, body, image_id, voice_id, voice_effect, buttons, disable_notification, pin_message, scheduled_at, total_groups, created_by_admin_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::text::jsonb, $8, $9, $10, $11, $12) RETURNING id`,
         [
           title,
           input.templateId,
           body,
           imageId,
           voiceId,
+          voiceEffect,
           JSON.stringify(buttons),
           input.disableNotification,
           input.pinMessage,
@@ -235,6 +239,7 @@ export function broadcastRoutes(app: FastifyInstance, { db }: Deps, broadcaster:
         templateId: input.templateId,
         hasImage: Boolean(imageId),
         hasVoice: Boolean(voiceId),
+        voiceEffect: voiceId ? voiceEffect : null,
         buttonCount: buttons.length,
         groupIds: targetGroups.map((g) => g.chat_id),
         groupTitles: targetGroups.map((g) => g.title),

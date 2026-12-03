@@ -10,6 +10,7 @@ interface ScheduleRow {
   template_id: number | null;
   custom_text: string;
   voice_id: number | null;
+  voice_effect: string;
   scheduled_at: Date;
   repeat_mode: 'once' | 'daily';
   created_by_admin_id: number | null;
@@ -35,7 +36,7 @@ export function createScheduler(db: Db, botId: number, bot: BotContext) {
     if (stopped || !bot.api || !bot.info) return;
     while (!stopped) {
       const next = await db.one<ScheduleRow>(
-        `SELECT id, chat_id, template_id, custom_text, voice_id, scheduled_at, repeat_mode, created_by_admin_id
+        `SELECT id, chat_id, template_id, custom_text, voice_id, voice_effect, scheduled_at, repeat_mode, created_by_admin_id
          FROM scheduled_messages
          WHERE bot_id = $1 AND status = 'pending' AND deleted_at IS NULL AND scheduled_at <= $2
          ORDER BY scheduled_at ASC, id ASC LIMIT 1`,
@@ -132,7 +133,7 @@ export function createScheduler(db: Db, botId: number, bot: BotContext) {
               { botId, api: bot.api!, info: bot.info! },
               member.telegram_id,
               job.voice_id,
-              { source: 'scheduled' },
+              { source: 'scheduled', voiceEffect: job.voice_effect, groupChatId: job.chat_id },
             );
           }
         } else if (job.voice_id !== null) {
@@ -141,7 +142,13 @@ export function createScheduler(db: Db, botId: number, bot: BotContext) {
             { botId, api: bot.api!, info: bot.info! },
             member.telegram_id,
             job.voice_id,
-            { source: 'scheduled', captionBody: job.custom_text, vars },
+            {
+              source: 'scheduled',
+              captionBody: job.custom_text,
+              vars,
+              voiceEffect: job.voice_effect,
+              groupChatId: job.chat_id,
+            },
           );
         } else {
           await sendText(db, botId, bot.api!, member.telegram_id, 'scheduled', job.custom_text, vars);
@@ -214,9 +221,9 @@ export function createScheduler(db: Db, botId: number, bot: BotContext) {
       } while (nextAt.getTime() <= nowMs);
 
       await db.query(
-        `INSERT INTO scheduled_messages (bot_id, chat_id, template_id, custom_text, voice_id, scheduled_at, repeat_mode, created_by_admin_id)
-         VALUES ($1, $2, $3, $4, $5, $6, 'daily', $7)`,
-        [botId, job.chat_id, job.template_id, job.custom_text, job.voice_id, nextAt, job.created_by_admin_id],
+        `INSERT INTO scheduled_messages (bot_id, chat_id, template_id, custom_text, voice_id, voice_effect, scheduled_at, repeat_mode, created_by_admin_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'daily', $8)`,
+        [botId, job.chat_id, job.template_id, job.custom_text, job.voice_id, job.voice_effect, nextAt, job.created_by_admin_id],
       );
     }
   }

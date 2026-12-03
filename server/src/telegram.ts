@@ -1,7 +1,9 @@
+import path from 'node:path';
 import { Api, GrammyError, HttpError, InlineKeyboard, InputFile } from 'grammy';
 import { recordOutgoing, type ChatSource } from './chat.js';
 import type { Db } from './db.js';
 import { buildVars, CAPTION_LIMIT, render, TEXT_LIMIT, type Vars } from './format.js';
+import { applyVoiceEffect, resolveVoiceVariant, type VoiceEffect } from './voiceChanger.js';
 
 export interface BotInfo {
   id: number;
@@ -388,12 +390,14 @@ export interface GroupPost {
   body: string;
   imageId: number | null;
   voiceId?: number | null;
+  voiceEffect?: VoiceEffect | string | null;
+  variantIndex?: number | null;
   buttons: { text: string; url: string }[];
   disableNotification?: boolean;
   pinMessage?: boolean;
 }
 
-async function loadVoiceForBot(db: Db, botId: number, voiceId: number) {
+async function loadVoiceForBot(db: Db, botId: number, voiceId: number, variantKey = 'original') {
   const voice = await db.one<{
     filename: string;
     duration_sec: number | null;
@@ -402,26 +406,60 @@ async function loadVoiceForBot(db: Db, botId: number, voiceId: number) {
   }>(
     `SELECT v.filename, v.duration_sec, v.data, f.telegram_file_id AS cached_file_id
      FROM voices v
-     LEFT JOIN voice_bot_files f ON f.voice_id = v.id AND f.bot_id = $2
+     LEFT JOIN voice_bot_files f ON f.voice_id = v.id AND f.bot_id = $2 AND f.variant_key = $3
      WHERE v.id = $1 AND v.deleted_at IS NULL`,
-    [voiceId, botId],
+    [voiceId, botId, variantKey],
   );
   if (!voice) throw new Error('The attached voice note no longer exists');
   return voice;
 }
 
-async function cacheVoiceFileId(db: Db, voiceId: number, botId: number, fileId?: string) {
+async function cacheVoiceFileId(db: Db, voiceId: number, botId: number, variantKey: string, fileId?: string) {
   if (!fileId) return;
   await db.query(
-    `INSERT INTO voice_bot_files (voice_id, bot_id, telegram_file_id) VALUES ($1, $2, $3)
-     ON CONFLICT (voice_id, bot_id) DO UPDATE SET telegram_file_id = EXCLUDED.telegram_file_id`,
-    [voiceId, botId, fileId],
+    `INSERT INTO voice_bot_files (voice_id, bot_id, variant_key, telegram_file_id) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (voice_id, bot_id, variant_key) DO UPDATE SET telegram_file_id = EXCLUDED.telegram_file_id`,
+    [voiceId, botId, variantKey, fileId],
   );
 }
 
+async function prepareVoicePayload(
+  db: Db,
+  botId: number,
+  voiceId: number,
+  voiceEffect?: VoiceEffect | string | null,
+  seed?: { groupChatId?: number | null; variantIndex?: number | null },
+) {
+  const variant = resolveVoiceVariant(voiceEffect, seed);
+  const voice = await loadVoiceForBot(db, botId, voiceId, variant.variantKey);
+  if (voice.cached_file_id) {
+    return {
+      variant,
+      durationSec: voice.duration_sec,
+      cachedFileId: voice.cached_file_id,
+      input: voice.cached_file_id as string | InputFile,
+    };
+  }
+  let data: Buffer = Buffer.from(voice.data);
+  let filename = voice.filename;
+  if (variant.filterGraph) {
+    const ext = path.extname(voice.filename) || '.ogg';
+    const transformed = await applyVoiceEffect(data, variant.filterGraph, ext);
+    data = transformed.data;
+    filename = transformed.filename;
+  }
+  return {
+    variant,
+    durationSec: voice.duration_sec,
+    cachedFileId: null as string | null,
+    input: new InputFile(data, filename) as string | InputFile,
+  };
+}
+
 /**
- * Sends a voice note (optionally with HTML caption text) to a private user chat and records it in `chat_messages`.
- * Reuses cached per-bot Telegram `file_id` so multi-recipient scheduled sends upload bytes only once per bot.
+ * Sends a voice note (optionally with HTML caption text and voice changer effect) to a private user chat
+ * and records it in `chat_messages`. Reuses cached per-bot per-variant Telegram `file_id` so multi-recipient
+ * scheduled sends encode & upload audio bytes only once per bot + voice variant.
  */
 export async function sendVoiceMessage(
   db: Db,
@@ -434,9 +472,15 @@ export async function sendVoiceMessage(
     vars?: Vars;
     replyMarkup?: InlineKeyboard;
     thread?: ChatThreadOptions;
+    voiceEffect?: VoiceEffect | string | null;
+    groupChatId?: number | null;
+    variantIndex?: number | null;
   },
 ) {
-  const voice = await loadVoiceForBot(db, bot.botId, voiceId);
+  const prepared = await prepareVoicePayload(db, bot.botId, voiceId, opts.voiceEffect, {
+    groupChatId: opts.groupChatId ?? opts.thread?.groupChatId ?? null,
+    variantIndex: opts.variantIndex ?? null,
+  });
   const trimmed = (opts.captionBody ?? '').trim();
   const out = trimmed ? render(trimmed, opts.vars ?? buildVars({}, '')) : null;
   if (out?.error) throw new Error(out.error);
@@ -448,19 +492,15 @@ export async function sendVoiceMessage(
     .map((b) => ({ text: b.text, url: 'url' in b ? b.url : undefined }));
 
   await throttle(bot.botId);
-  const sent = await bot.api.sendVoice(
-    chatId,
-    voice.cached_file_id ?? new InputFile(Buffer.from(voice.data), voice.filename),
-    {
-      ...(voice.duration_sec ? { duration: voice.duration_sec } : {}),
-      ...(asCaption && out ? { caption: out.html, parse_mode: 'HTML' as const } : {}),
-      ...(asCaption && opts.replyMarkup ? { reply_markup: opts.replyMarkup } : {}),
-      ...(!out && opts.replyMarkup ? { reply_markup: opts.replyMarkup } : {}),
-      ...(opts.thread?.messageThreadId ? { message_thread_id: opts.thread.messageThreadId } : {}),
-    },
-  );
-  if (!voice.cached_file_id && sent.voice?.file_id) {
-    await cacheVoiceFileId(db, voiceId, bot.botId, sent.voice.file_id);
+  const sent = await bot.api.sendVoice(chatId, prepared.input, {
+    ...(prepared.durationSec ? { duration: prepared.durationSec } : {}),
+    ...(asCaption && out ? { caption: out.html, parse_mode: 'HTML' as const } : {}),
+    ...(asCaption && opts.replyMarkup ? { reply_markup: opts.replyMarkup } : {}),
+    ...(!out && opts.replyMarkup ? { reply_markup: opts.replyMarkup } : {}),
+    ...(opts.thread?.messageThreadId ? { message_thread_id: opts.thread.messageThreadId } : {}),
+  });
+  if (!prepared.cachedFileId && sent.voice?.file_id) {
+    await cacheVoiceFileId(db, voiceId, bot.botId, prepared.variant.variantKey, sent.voice.file_id);
   }
   await recordOutgoing(db, bot.botId, chatId, opts.source, sent, {
     text: asCaption && out ? out.plain : '',
@@ -561,22 +601,21 @@ export async function sendGroupPost(
   }
 
   if (post.voiceId) {
-    const voice = await loadVoiceForBot(db, bot.botId, post.voiceId);
+    const prepared = await prepareVoicePayload(db, bot.botId, post.voiceId, post.voiceEffect, {
+      groupChatId,
+      variantIndex: post.variantIndex ?? null,
+    });
     const attachCaption = !bodySent && asCaption;
     const attachButtons = !buttonsSent && (attachCaption || bodySent);
     await throttle(bot.botId);
-    const sentVoice = await bot.api.sendVoice(
-      groupChatId,
-      voice.cached_file_id ?? new InputFile(Buffer.from(voice.data), voice.filename),
-      {
-        ...(voice.duration_sec ? { duration: voice.duration_sec } : {}),
-        ...(attachCaption ? { caption: out.html, parse_mode: 'HTML' as const } : {}),
-        ...(attachButtons && reply_markup ? { reply_markup } : {}),
-        disable_notification,
-      },
-    );
-    if (!voice.cached_file_id && sentVoice.voice?.file_id) {
-      await cacheVoiceFileId(db, post.voiceId, bot.botId, sentVoice.voice.file_id);
+    const sentVoice = await bot.api.sendVoice(groupChatId, prepared.input, {
+      ...(prepared.durationSec ? { duration: prepared.durationSec } : {}),
+      ...(attachCaption ? { caption: out.html, parse_mode: 'HTML' as const } : {}),
+      ...(attachButtons && reply_markup ? { reply_markup } : {}),
+      disable_notification,
+    });
+    if (!prepared.cachedFileId && sentVoice.voice?.file_id) {
+      await cacheVoiceFileId(db, post.voiceId, bot.botId, prepared.variant.variantKey, sentVoice.voice.file_id);
     }
     if (mainMessageId === null) mainMessageId = sentVoice.message_id;
     if (attachCaption) bodySent = true;

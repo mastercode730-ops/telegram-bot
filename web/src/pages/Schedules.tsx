@@ -1,15 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, CalendarClock, Clock, Mic, Plus, Repeat, Trash2, Users, XCircle } from 'lucide-react';
+import { Bot, CalendarClock, Clock, Mic, Plus, Repeat, Sparkles, Trash2, Users, XCircle } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useBots } from '../components/Layout';
 import { MessageInput } from '../components/MessageInput';
-import { VoiceRecorder, formatDuration } from '../components/VoiceRecorder';
+import { VoiceRecorder, formatDuration, voiceEffectLabel } from '../components/VoiceRecorder';
 import { useToast } from '../components/toast';
 import { Badge, Button, ConfirmButton, EmptyState, ErrorBox, Field, Modal, PageHeader, Skeleton, StatusBadge } from '../components/ui';
 import { api, apiUrl, query } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { dateTime } from '../lib/format';
-import type { Group, ScheduledMessage, Template } from '../lib/types';
+import type { Group, ScheduledMessage, Template, VoiceEffect } from '../lib/types';
 
 function toLocalDateTimeInput(date: Date) {
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -51,6 +51,7 @@ function CreateScheduleModal({
   const [templateId, setTemplateId] = useState<string>('');
   const [customText, setCustomText] = useState('');
   const [voiceId, setVoiceId] = useState<number | null>(null);
+  const [voiceEffect, setVoiceEffect] = useState<VoiceEffect>('auto');
   const [voiceDuration, setVoiceDuration] = useState<number | null>(null);
   const [scheduledLocal, setScheduledLocal] = useState(defaultScheduleDate);
   const [repeatMode, setRepeatMode] = useState<'once' | 'daily'>('once');
@@ -79,6 +80,7 @@ function CreateScheduleModal({
           templateId: mode === 'template' ? Number(templateId) : null,
           customText: mode === 'template' ? '' : customText.trim(),
           voiceId,
+          voiceEffect: voiceId ? voiceEffect : 'original',
           scheduledAt: when.toISOString(),
           repeatMode,
         },
@@ -88,6 +90,7 @@ function CreateScheduleModal({
       toast.success('Message scheduled');
       setCustomText('');
       setVoiceId(null);
+      setVoiceEffect('auto');
       setVoiceDuration(null);
       setRepeatMode('once');
       client.invalidateQueries({ queryKey: ['schedules'] });
@@ -176,6 +179,9 @@ function CreateScheduleModal({
               <VoiceRecorder
                 voiceId={voiceId}
                 durationSec={voiceDuration}
+                effect={voiceEffect}
+                onEffectChange={setVoiceEffect}
+                autoLabel="Auto-unique voice for this group"
                 onChange={(id, dur) => {
                   setVoiceId(id);
                   setVoiceDuration(dur);
@@ -185,10 +191,13 @@ function CreateScheduleModal({
           </>
         ) : mode === 'voice' ? (
           <>
-            <Field label="Voice note" hint="Record your voice right here or upload an audio file. Sent as a native Telegram voice note.">
+            <Field label="Voice note" hint="Record your voice right here or upload an audio file. Use Voice Changer so each group gets a different voice.">
               <VoiceRecorder
                 voiceId={voiceId}
                 durationSec={voiceDuration}
+                effect={voiceEffect}
+                onEffectChange={setVoiceEffect}
+                autoLabel="Auto-unique voice for this group"
                 onChange={(id, dur) => {
                   setVoiceId(id);
                   setVoiceDuration(dur);
@@ -221,6 +230,9 @@ function CreateScheduleModal({
               <VoiceRecorder
                 voiceId={voiceId}
                 durationSec={voiceDuration}
+                effect={voiceEffect}
+                onEffectChange={setVoiceEffect}
+                autoLabel="Auto-unique voice for this group"
                 onChange={(id, dur) => {
                   setVoiceId(id);
                   setVoiceDuration(dur);
@@ -418,6 +430,11 @@ export default function Schedules() {
                     {s.voice_id && (
                       <Badge tone="blue">
                         <Mic className="size-3" /> Voice{s.voice_duration_sec ? ` ${formatDuration(s.voice_duration_sec)}` : ''}
+                      </Badge>
+                    )}
+                    {s.voice_id && s.voice_effect && s.voice_effect !== 'original' && (
+                      <Badge tone="amber">
+                        <Sparkles className="size-3" /> {voiceEffectLabel(s.voice_effect)}
                       </Badge>
                     )}
                     {s.repeat_mode === 'daily' && (

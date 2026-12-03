@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { recordAudit } from '../audit.js';
 import { buildVars, render, TEXT_LIMIT } from '../format.js';
 import { canAccessGroup, canAccessTemplate, hasGlobalScope } from '../rbac.js';
+import { VOICE_EFFECTS } from '../voiceChanger.js';
 import { ApiError, idParam, type Deps } from './common.js';
 import { canUseVoice } from './voices.js';
 
@@ -12,6 +13,7 @@ const createScheduleSchema = z
     templateId: z.number().int().nullable().default(null),
     customText: z.string().trim().max(8000).default(''),
     voiceId: z.number().int().nullable().default(null),
+    voiceEffect: z.enum(VOICE_EFFECTS).default('original'),
     scheduledAt: z.string().datetime({ offset: true, message: 'Pick a valid date and time' }),
     repeatMode: z.enum(['once', 'daily']).default('once'),
   })
@@ -114,15 +116,18 @@ export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
       throw new ApiError(400, 'Invalid schedule date and time');
     }
 
+    const voiceEffect = body.voiceId !== null ? body.voiceEffect : 'original';
+
     const created = await db.one<{ id: number }>(
-      `INSERT INTO scheduled_messages (bot_id, chat_id, template_id, custom_text, voice_id, scheduled_at, repeat_mode, created_by_admin_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+      `INSERT INTO scheduled_messages (bot_id, chat_id, template_id, custom_text, voice_id, voice_effect, scheduled_at, repeat_mode, created_by_admin_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
       [
         botId,
         body.chatId,
         body.templateId,
         body.templateId !== null ? '' : body.customText,
         body.voiceId,
+        voiceEffect,
         scheduledDate,
         body.repeatMode,
         admin.id,
@@ -151,6 +156,7 @@ export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
         templateId: body.templateId,
         templateName: row?.template_name ?? null,
         hasVoice: Boolean(body.voiceId),
+        voiceEffect: body.voiceId ? voiceEffect : null,
         scheduledAt: scheduledDate.toISOString(),
         repeatMode: body.repeatMode,
       },

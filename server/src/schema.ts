@@ -367,6 +367,7 @@ CREATE TABLE IF NOT EXISTS scheduled_messages (
   template_id integer REFERENCES templates(id) ON DELETE SET NULL,
   custom_text text NOT NULL DEFAULT '',
   voice_id integer,
+  voice_effect text NOT NULL DEFAULT 'original',
   scheduled_at timestamptz NOT NULL,
   repeat_mode text NOT NULL DEFAULT 'once' CHECK (repeat_mode IN ('once', 'daily')),
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'completed', 'cancelled', 'failed')),
@@ -455,9 +456,22 @@ CREATE TABLE IF NOT EXISTS voices (
 CREATE TABLE IF NOT EXISTS voice_bot_files (
   voice_id integer NOT NULL REFERENCES voices(id) ON DELETE CASCADE,
   bot_id integer NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+  variant_key text NOT NULL DEFAULT 'original',
   telegram_file_id text NOT NULL,
-  PRIMARY KEY (voice_id, bot_id)
+  PRIMARY KEY (voice_id, bot_id, variant_key)
 );
+ALTER TABLE voice_bot_files ADD COLUMN IF NOT EXISTS variant_key text NOT NULL DEFAULT 'original';
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint c
+    JOIN pg_class t ON t.oid = c.conrelid
+    WHERE t.relname = 'voice_bot_files' AND c.contype = 'p' AND array_length(c.conkey, 1) = 2
+  ) THEN
+    ALTER TABLE voice_bot_files DROP CONSTRAINT voice_bot_files_pkey;
+    ALTER TABLE voice_bot_files ADD PRIMARY KEY (voice_id, bot_id, variant_key);
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS broadcasts (
   id serial PRIMARY KEY,
@@ -466,6 +480,7 @@ CREATE TABLE IF NOT EXISTS broadcasts (
   body text NOT NULL DEFAULT '',
   image_id integer REFERENCES images(id) ON DELETE SET NULL,
   voice_id integer REFERENCES voices(id) ON DELETE SET NULL,
+  voice_effect text NOT NULL DEFAULT 'original',
   buttons jsonb NOT NULL DEFAULT '[]'::jsonb,
   disable_notification boolean NOT NULL DEFAULT false,
   pin_message boolean NOT NULL DEFAULT false,
@@ -483,7 +498,9 @@ CREATE TABLE IF NOT EXISTS broadcasts (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE broadcasts ADD COLUMN IF NOT EXISTS voice_id integer REFERENCES voices(id) ON DELETE SET NULL;
+ALTER TABLE broadcasts ADD COLUMN IF NOT EXISTS voice_effect text NOT NULL DEFAULT 'original';
 ALTER TABLE scheduled_messages ADD COLUMN IF NOT EXISTS voice_id integer REFERENCES voices(id) ON DELETE SET NULL;
+ALTER TABLE scheduled_messages ADD COLUMN IF NOT EXISTS voice_effect text NOT NULL DEFAULT 'original';
 
 CREATE TABLE IF NOT EXISTS broadcast_deliveries (
   id serial PRIMARY KEY,

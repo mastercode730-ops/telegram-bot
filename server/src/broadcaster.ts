@@ -8,6 +8,7 @@ interface BroadcastRow {
   body: string;
   image_id: number | null;
   voice_id: number | null;
+  voice_effect: string;
   buttons: { text: string; url: string }[];
   disable_notification: boolean;
   pin_message: boolean;
@@ -19,6 +20,7 @@ interface DeliveryRow {
   bot_id: number | null;
   group_title: string;
   is_approved: boolean;
+  delivery_idx: number;
 }
 
 /**
@@ -32,7 +34,7 @@ export function createBroadcaster(db: Db, bots: BotManager) {
 
   async function processOne(broadcastId: number) {
     const bc = await db.one<BroadcastRow>(
-      `SELECT id, body, image_id, voice_id, buttons, disable_notification, pin_message
+      `SELECT id, body, image_id, voice_id, voice_effect, buttons, disable_notification, pin_message
        FROM broadcasts
        WHERE id = $1 AND deleted_at IS NULL AND status IN ('pending', 'running')`,
       [broadcastId],
@@ -45,11 +47,16 @@ export function createBroadcaster(db: Db, bots: BotManager) {
     );
 
     const deliveries = await db.query<DeliveryRow>(
-      `SELECT d.id, d.chat_id, COALESCE(d.bot_id, g.bot_id) AS bot_id, g.title AS group_title, g.is_approved
-       FROM broadcast_deliveries d
-       JOIN groups g ON g.chat_id = d.chat_id AND g.deleted_at IS NULL
-       WHERE d.broadcast_id = $1 AND d.status = 'pending'
-       ORDER BY d.id ASC`,
+      `SELECT sub.id, sub.chat_id, sub.bot_id, sub.group_title, sub.is_approved, sub.delivery_idx
+       FROM (
+         SELECT d.id, d.chat_id, COALESCE(d.bot_id, g.bot_id) AS bot_id, g.title AS group_title, g.is_approved, d.status,
+                (ROW_NUMBER() OVER (ORDER BY d.id ASC) - 1)::int AS delivery_idx
+         FROM broadcast_deliveries d
+         JOIN groups g ON g.chat_id = d.chat_id AND g.deleted_at IS NULL
+         WHERE d.broadcast_id = $1
+       ) sub
+       WHERE sub.status = 'pending'
+       ORDER BY sub.id ASC`,
       [bc.id],
     );
 
@@ -81,6 +88,8 @@ export function createBroadcaster(db: Db, bots: BotManager) {
             body: bc.body,
             imageId: bc.image_id,
             voiceId: bc.voice_id,
+            voiceEffect: bc.voice_effect,
+            variantIndex: d.delivery_idx,
             buttons: Array.isArray(bc.buttons) ? bc.buttons : [],
             disableNotification: bc.disable_notification,
             pinMessage: bc.pin_message,

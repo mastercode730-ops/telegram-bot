@@ -13,6 +13,7 @@ import {
   Pin,
   Plus,
   Send,
+  Sparkles,
   Trash2,
   X,
   XCircle,
@@ -22,7 +23,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import { useBots, useStatus } from '../components/Layout';
 import { MessageInput } from '../components/MessageInput';
 import { MessagePreview, visibleLength } from '../components/MessagePreview';
-import { VoiceRecorder, formatDuration } from '../components/VoiceRecorder';
+import { VoiceRecorder, formatDuration, voiceEffectLabel } from '../components/VoiceRecorder';
 import { useToast } from '../components/toast';
 import {
   Avatar,
@@ -41,7 +42,7 @@ import {
 import { api, apiUrl, query } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { dateTime } from '../lib/format';
-import type { Broadcast, Button_, Group, Template } from '../lib/types';
+import type { Broadcast, Button_, Group, Template, VoiceEffect } from '../lib/types';
 
 function toLocalDateTimeInput(date: Date) {
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -166,6 +167,11 @@ function BroadcastRow({
             {item.voice_id && (
               <Badge tone="blue">
                 <Mic className="size-3" /> Voice{item.voice_duration_sec ? ` ${formatDuration(item.voice_duration_sec)}` : ''}
+              </Badge>
+            )}
+            {item.voice_id && item.voice_effect && item.voice_effect !== 'original' && (
+              <Badge tone="amber">
+                <Sparkles className="size-3" /> {voiceEffectLabel(item.voice_effect)}
               </Badge>
             )}
             {item.pin_message && (
@@ -296,6 +302,7 @@ export default function Broadcasts() {
   const [body, setBody] = useState('');
   const [imageId, setImageId] = useState<number | null>(null);
   const [voiceId, setVoiceId] = useState<number | null>(null);
+  const [voiceEffect, setVoiceEffect] = useState<VoiceEffect>('auto');
   const [voiceDuration, setVoiceDuration] = useState<number | null>(null);
   const [buttons, setButtons] = useState<Button_[]>([]);
   const [timing, setTiming] = useState<'now' | 'later'>('now');
@@ -352,6 +359,7 @@ export default function Broadcasts() {
           body: contentMode === 'custom' ? body : '',
           imageId: contentMode === 'custom' ? imageId : null,
           voiceId,
+          voiceEffect: voiceId ? voiceEffect : 'original',
           buttons: contentMode === 'custom' ? buttons : [],
           disableNotification,
           pinMessage,
@@ -371,6 +379,7 @@ export default function Broadcasts() {
       setBody('');
       setImageId(null);
       setVoiceId(null);
+      setVoiceEffect('auto');
       setVoiceDuration(null);
       setButtons([]);
       setSelectedGroups([]);
@@ -613,6 +622,8 @@ export default function Broadcasts() {
                     <VoiceRecorder
                       voiceId={voiceId}
                       durationSec={voiceDuration}
+                      effect={voiceEffect}
+                      onEffectChange={setVoiceEffect}
                       onChange={(id, dur) => {
                         setVoiceId(id);
                         setVoiceDuration(dur);
@@ -624,11 +635,13 @@ export default function Broadcasts() {
                 <>
                   <Field
                     label="Voice note (optional)"
-                    hint="Record your voice live or upload an audio file. You can send a voice note alone or together with text/images."
+                    hint="Record your voice live or upload an audio file. Use Voice Changer to automatically send a different voice to every group."
                   >
                     <VoiceRecorder
                       voiceId={voiceId}
                       durationSec={voiceDuration}
+                      effect={voiceEffect}
+                      onEffectChange={setVoiceEffect}
                       onChange={(id, dur) => {
                         setVoiceId(id);
                         setVoiceDuration(dur);

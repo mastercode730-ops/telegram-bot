@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { recordAudit } from '../audit.js';
 import type { Db } from '../db.js';
 import { adminHasPermission, hasGlobalScope, type AuthAdmin } from '../rbac.js';
+import { applyVoiceEffect, resolveVoiceVariant, VOICE_EFFECTS } from '../voiceChanger.js';
 import { ApiError, idParam, type Deps } from './common.js';
 
 const MAX_VOICE_BYTES = 5 * 1024 * 1024;
@@ -246,13 +247,29 @@ export function voiceRoutes(app: FastifyInstance, { db }: Deps) {
       throw new ApiError(404, 'Voice note not found');
     }
 
-    const row = await db.one<{ mime: string; data: Uint8Array }>(
-      'SELECT mime, data FROM voices WHERE id = $1 AND deleted_at IS NULL',
+    const q = z
+      .object({
+        effect: z.enum(VOICE_EFFECTS).optional(),
+        sample: z.coerce.number().int().min(0).max(50).optional(),
+      })
+      .parse(req.query);
+
+    const row = await db.one<{ filename: string; mime: string; data: Uint8Array }>(
+      'SELECT filename, mime, data FROM voices WHERE id = $1 AND deleted_at IS NULL',
       [id],
     );
     if (!row) throw new ApiError(404, 'Voice note not found');
 
-    const buf = Buffer.from(row.data);
+    let buf: Buffer = Buffer.from(row.data);
+    let outMime = row.mime;
+    if (q.effect && q.effect !== 'original') {
+      const variant = resolveVoiceVariant(q.effect, { variantIndex: q.sample ?? 0 });
+      const ext = path.extname(row.filename) || '.ogg';
+      const processed = await applyVoiceEffect(buf, variant.filterGraph, ext);
+      buf = processed.data;
+      outMime = processed.mime;
+    }
+
     const total = buf.length;
     reply.header('Cache-Control', 'private, max-age=86400');
     reply.header('Accept-Ranges', 'bytes');
@@ -272,11 +289,11 @@ export function voiceRoutes(app: FastifyInstance, { db }: Deps) {
         .status(206)
         .header('Content-Range', `bytes ${start}-${clampedEnd}/${total}`)
         .header('Content-Length', chunk.length)
-        .type(row.mime);
+        .type(outMime);
       return chunk;
     }
 
-    reply.header('Content-Length', total).type(row.mime);
+    reply.header('Content-Length', total).type(outMime);
     return buf;
   });
 }

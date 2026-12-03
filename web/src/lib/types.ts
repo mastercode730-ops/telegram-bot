@@ -123,6 +123,7 @@ export interface Template {
   body: string;
   image_id: number | null;
   voice_id?: number | null;
+  voice_effect?: VoiceEffect | null;
   voice_duration_sec?: number | null;
   buttons: Button_[];
   start_button_enabled: boolean;
@@ -288,6 +289,18 @@ export interface ChatThread {
   total: number;
 }
 
+export type VoiceEffect =
+  | 'original'
+  | 'auto'
+  | 'deep'
+  | 'bass'
+  | 'warm'
+  | 'crisp'
+  | 'high'
+  | 'bright'
+  | 'radio'
+  | 'robot';
+
 export interface ScheduledMessage {
   id: number;
   bot_id?: number | null;
@@ -299,6 +312,7 @@ export interface ScheduledMessage {
   template_name: string | null;
   custom_text: string;
   voice_id?: number | null;
+  voice_effect?: VoiceEffect | null;
   voice_duration_sec?: number | null;
   scheduled_at: string;
   repeat_mode: 'once' | 'daily';
@@ -336,6 +350,7 @@ export interface Broadcast {
   body: string;
   image_id: number | null;
   voice_id?: number | null;
+  voice_effect?: VoiceEffect | null;
   voice_duration_sec?: number | null;
   buttons: Button_[];
   disable_notification: boolean;

@@ -13,6 +13,7 @@ import {
   RotateCcw,
   Search,
   SendHorizontal,
+  Sparkles,
   Square,
   UserRound,
   UsersRound,
@@ -23,13 +24,13 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ClipboardE
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ChatBubble, KIND_LABELS } from '../components/ChatMessage';
 import { useBots, useUnread } from '../components/Layout';
-import { formatDuration } from '../components/VoiceRecorder';
+import { VOICE_EFFECT_OPTIONS, formatDuration } from '../components/VoiceRecorder';
 import { useToast } from '../components/toast';
 import { Avatar, Badge, Button, cx, ErrorBox, Skeleton, StatusBadge } from '../components/ui';
 import { api, query } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fullName } from '../lib/format';
-import type { ChatList, ChatThread, Group } from '../lib/types';
+import type { ChatList, ChatThread, Group, VoiceEffect } from '../lib/types';
 
 const FILTERS = [
   ['all', 'All'],
@@ -298,6 +299,7 @@ function Composer({
 }) {
   const [text, setText] = useState('');
   const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
+  const [voiceEffect, setVoiceEffect] = useState<VoiceEffect>('original');
   const [menuOpen, setMenuOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
@@ -532,6 +534,7 @@ function Composer({
           botId: botId ?? undefined,
           groupId: groupId !== null && groupId !== 0 ? groupId : undefined,
           duration: payload.pending.durationSec ?? undefined,
+          voiceEffect: payload.pending.kind === 'voice' ? voiceEffect : undefined,
         });
         return api(`/chats/${id}/media${qs}`, { method: 'POST', body: form });
       }
@@ -547,6 +550,7 @@ function Composer({
     onSuccess: async () => {
       setText('');
       setAttachment(null);
+      setVoiceEffect('original');
       await client.invalidateQueries({ queryKey: ['chat', id] });
       client.invalidateQueries({ queryKey: ['chats'] });
     },
@@ -711,16 +715,33 @@ function Composer({
                     </button>
                   )}
                   {attachment.kind === 'voice' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAttachment(null);
-                        void startVoiceRecording();
-                      }}
-                      className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-0.5 text-[11px] font-medium text-muted hover:border-accent hover:text-ink"
-                    >
-                      <RotateCcw className="size-3" /> Re-record
-                    </button>
+                    <>
+                      <label className="inline-flex items-center gap-1 text-[11px] text-muted">
+                        <Sparkles className="size-3 text-accent" />
+                        <select
+                          className="rounded-md border border-line bg-surface px-1.5 py-0.5 text-[11px] font-medium text-ink"
+                          aria-label="Inbox voice changer"
+                          value={voiceEffect}
+                          onChange={(e) => setVoiceEffect(e.target.value as VoiceEffect)}
+                        >
+                          {VOICE_EFFECT_OPTIONS.filter((o) => o.value !== 'auto').map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.shortLabel}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAttachment(null);
+                          void startVoiceRecording();
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-0.5 text-[11px] font-medium text-muted hover:border-accent hover:text-ink"
+                      >
+                        <RotateCcw className="size-3" /> Re-record
+                      </button>
+                    </>
                   )}
                 </div>
                 {(attachment.kind === 'voice' || attachment.kind === 'audio') && attachment.previewUrl && (

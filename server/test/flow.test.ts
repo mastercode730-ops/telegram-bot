@@ -12,6 +12,7 @@ import { csvCell } from '../src/routes/members.js';
 import { type Scheduler } from '../src/scheduler.js';
 import { SCHEMA } from '../src/schema.js';
 import { createApi, type BotContext } from '../src/telegram.js';
+import { resolveVoiceVariant, VOICE_EFFECTS } from '../src/voiceChanger.js';
 import { type Worker } from '../src/worker.js';
 
 // A fake Telegram: records every call, and can be told to fail.
@@ -2132,6 +2133,102 @@ test('inbox media replies: send voice notes, photos, videos, and document attach
     payload: docReq.payload,
   });
   assert.equal(forbidden.statusCode, 403);
+});
+
+test('voice changer: auto-varies voice across groups in broadcasts, caches per-variant file_id in schedules, and previews effects', async () => {
+  // 1. Unit verify variant resolution: 10 groups in 'auto' mode all get distinct variant keys & filter graphs!
+  const variants = Array.from({ length: 10 }, (_, idx) =>
+    resolveVoiceVariant('auto', { groupChatId: -100800 - idx, variantIndex: idx }),
+  );
+  assert.equal(new Set(variants.map((v) => v.variantKey)).size, 10, 'every group must get a unique variantKey');
+  assert.equal(new Set(variants.map((v) => v.filterGraph)).size, 10, 'every group must get a distinct filterGraph');
+  assert.ok(variants.every((v) => v.filterGraph && v.filterGraph.includes('asetrate=')));
+
+  // Every manual preset (except original) produces a valid filterGraph.
+  for (const eff of VOICE_EFFECTS) {
+    const r = resolveVoiceVariant(eff, { groupChatId: -100999 });
+    if (eff === 'original') assert.equal(r.filterGraph, null);
+    else assert.ok(r.filterGraph && r.filterGraph.includes('atempo='), `preset ${eff} must have filterGraph`);
+  }
+
+  // 2. Upload a fresh voice note and test preview endpoint GET /api/voices/:id?effect=deep & ?effect=auto&sample=2.
+  const oggBytes = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(24, 0), Buffer.from('OpusHead'), Buffer.alloc(24, 5)]);
+  const boundary = '----VoiceChangerBoundary55';
+  const multipartBody = Buffer.concat([
+    Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="vc.ogg"\r\nContent-Type: audio/ogg\r\n\r\n`,
+    ),
+    oggBytes,
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ]);
+  const up = await app.inject({
+    method: 'POST',
+    url: '/api/voices?duration=11',
+    headers: {
+      cookie,
+      'x-requested-with': 'admin',
+      'content-type': `multipart/form-data; boundary=${boundary}`,
+    },
+    payload: multipartBody,
+  });
+  assert.equal(up.statusCode, 200);
+  const voiceId: number = up.json().id;
+
+  const previewDeep = await app.inject({ method: 'GET', url: `/api/voices/${voiceId}?effect=deep`, headers: { cookie } });
+  assert.equal(previewDeep.statusCode, 200);
+  const previewAuto = await app.inject({
+    method: 'GET',
+    url: `/api/voices/${voiceId}?effect=auto&sample=2`,
+    headers: { cookie },
+  });
+  assert.equal(previewAuto.statusCode, 200);
+
+  // 3. Broadcast to TWO groups (-100601, -100602) with voiceEffect = 'auto':
+  //    BOTH groups must upload freshly (NOT reuse Group 1's Telegram file_id!) and store two separate variant rows!
+  calls.length = 0;
+  const bcRes = await request('POST', '/broadcasts', {
+    title: 'Multi-group Voice Changed Broadcast',
+    groupIds: [-100601, -100602],
+    voiceId,
+    voiceEffect: 'auto',
+    body: '',
+  });
+  assert.equal(bcRes.status, 200, JSON.stringify(bcRes.body));
+  assert.equal(bcRes.body.voice_effect, 'auto');
+  assert.equal(bcRes.body.sent_count, 2);
+
+  const bcVoiceCalls = calls.filter((c) => c.method === 'sendVoice');
+  assert.equal(bcVoiceCalls.length, 2);
+  // Both calls MUST upload InputFile objects (not cached string file_id), proving each group got its own unique voice variant!
+  assert.notEqual(typeof bcVoiceCalls[0].payload.voice, 'string', 'Group 1 must upload its own voice variant');
+  assert.notEqual(typeof bcVoiceCalls[1].payload.voice, 'string', 'Group 2 must NOT reuse Group 1 file_id in auto mode');
+
+  const cachedRows = await db.query<{ variant_key: string }>(
+    'SELECT variant_key FROM voice_bot_files WHERE voice_id = $1 AND bot_id = 1 ORDER BY variant_key',
+    [voiceId],
+  );
+  assert.equal(cachedRows.length, 2, 'must cache two distinct variant keys (one per group)');
+  assert.notEqual(cachedRows[0].variant_key, cachedRows[1].variant_key);
+
+  // 4. Schedule voice note with voiceEffect = 'deep' for GROUP (-100123) and confirm voice_effect is saved & delivered.
+  calls.length = 0;
+  const schedRes = await request('POST', '/schedules', {
+    chatId: GROUP.id,
+    voiceId,
+    voiceEffect: 'deep',
+    customText: '',
+    scheduledAt: new Date(Date.now() - 5000).toISOString(),
+    repeatMode: 'once',
+  });
+  assert.equal(schedRes.status, 200, JSON.stringify(schedRes.body));
+  assert.equal(schedRes.body.voice_effect, 'deep');
+  await scheduler.drain();
+  assert.ok(calls.some((c) => c.method === 'sendVoice' && c.payload.chat_id === 88551));
+  const deepCached = await db.one<{ variant_key: string }>(
+    `SELECT variant_key FROM voice_bot_files WHERE voice_id = $1 AND bot_id = 1 AND variant_key = 'deep'`,
+    [voiceId],
+  );
+  assert.equal(deepCached?.variant_key, 'deep');
 });
 
 test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {

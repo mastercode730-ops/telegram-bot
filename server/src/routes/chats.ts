@@ -13,6 +13,7 @@ import {
 } from '../rbac.js';
 import { setMemberBotReachability } from '../store.js';
 import { ensurePrivateGroupTopic, sendReply, sendReplyMedia, type ReplyMediaKind } from '../telegram.js';
+import { applyVoiceEffect, resolveVoiceVariant, VOICE_EFFECTS } from '../voiceChanger.js';
 import { ApiError, connectedBot, filters, idParam, type Deps } from './common.js';
 import { convertToOggOpus, detectAudio } from './voices.js';
 
@@ -488,6 +489,7 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
         botId: z.coerce.number().int().optional(),
         groupId: z.coerce.number().int().optional(),
         duration: z.coerce.number().finite().min(0).max(3600).optional(),
+        voiceEffect: z.enum(VOICE_EFFECTS).default('original'),
       })
       .parse(req.query);
 
@@ -513,6 +515,7 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
     const requestedKind = z
       .enum(['auto', 'photo', 'video', 'voice', 'audio', 'document'])
       .parse(fieldStr('kind') ?? q.kind);
+    const voiceEffect = z.enum(VOICE_EFFECTS).parse(fieldStr('voiceEffect') ?? q.voiceEffect);
 
     let durationSec: number | null = q.duration !== undefined ? Math.max(1, Math.round(q.duration)) : null;
     if (durationSec === null && fieldStr('duration')) {
@@ -551,9 +554,16 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
       if (!detected) {
         throw new ApiError(400, 'Only audio recordings (OGG, WebM, MP3, M4A, WAV) can be sent as a voice note');
       }
-      const converted = await convertToOggOpus(raw, detected);
-      sendBuffer = converted.data;
-      sendFilename = converted.filename;
+      if (voiceEffect !== 'original') {
+        const variant = resolveVoiceVariant(voiceEffect, { groupChatId: scopedGroupId ?? telegramId });
+        const changed = await applyVoiceEffect(raw, variant.filterGraph, detected.ext);
+        sendBuffer = changed.data;
+        sendFilename = changed.filename;
+      } else {
+        const converted = await convertToOggOpus(raw, detected);
+        sendBuffer = converted.data;
+        sendFilename = converted.filename;
+      }
     }
 
     const { api, info } = connectedBot(bots, botId);
@@ -619,6 +629,7 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
         filename: sendFilename,
         bytes: sendBuffer.length,
         durationSec,
+        voiceEffect: mediaKind === 'voice' ? voiceEffect : null,
         preview: captionPreview,
       },
     });
