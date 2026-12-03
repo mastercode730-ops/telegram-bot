@@ -125,7 +125,7 @@ function AssignmentPickers({
             {selectedGroups.length} / {maxGroups} selected
           </span>
         }
-        hint="Only Super Admin can connect/approve groups and assign them here."
+        hint="Super Admins and Managers can connect/approve groups and assign them here."
       >
         {groups.length === 0 ? (
           <p className="rounded-xl border border-line bg-subtle/50 px-3 py-2.5 text-xs text-muted">
@@ -221,6 +221,8 @@ function CreateUserModal({
 
   const toggle = (list: number[], id: number) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
 
+  const effectiveRole: Role = canAssignElevatedRoles ? role : 'admin';
+
   const create = useMutation({
     mutationFn: () =>
       api<AdminAccount>('/users', {
@@ -228,15 +230,15 @@ function CreateUserModal({
         body: {
           username: username.trim(),
           password,
-          role,
-          maxGroups: role === 'admin' ? maxGroups : 1,
-          canViewMemberDetails: role === 'admin' ? canViewMemberDetails : true,
-          canScheduleMessages: role === 'admin' ? canScheduleMessages : true,
-          canBroadcastGroups: role === 'admin' ? canBroadcastGroups : true,
-          canManageGroupTemplates: role === 'admin' ? canManageGroupTemplates : true,
-          telegramUsername: role === 'admin' ? telegramUsername.trim() || null : null,
-          groupIds: role === 'admin' ? groupIds : [],
-          templateIds: role === 'admin' ? templateIds : [],
+          role: effectiveRole,
+          maxGroups: effectiveRole === 'admin' ? maxGroups : 1,
+          canViewMemberDetails: effectiveRole === 'admin' ? canViewMemberDetails : true,
+          canScheduleMessages: effectiveRole === 'admin' ? canScheduleMessages : true,
+          canBroadcastGroups: effectiveRole === 'admin' ? canBroadcastGroups : true,
+          canManageGroupTemplates: effectiveRole === 'admin' ? canManageGroupTemplates : true,
+          telegramUsername: effectiveRole === 'admin' ? telegramUsername.trim() || null : null,
+          groupIds: effectiveRole === 'admin' ? groupIds : [],
+          templateIds: effectiveRole === 'admin' ? templateIds : [],
         },
       }),
     onSuccess: (created) => {
@@ -266,7 +268,7 @@ function CreateUserModal({
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="Add portal user">
+    <Modal open={open} onClose={onClose} title={canAssignElevatedRoles ? 'Add portal user' : 'Add Admin account'}>
       <form onSubmit={submit} className="space-y-4">
         <Field label="Username" hint="2–50 characters: letters, numbers, dots, underscores, or hyphens.">
           <input
@@ -302,30 +304,36 @@ function CreateUserModal({
             </button>
           </div>
         </Field>
-        <Field
-          label="Role"
-          hint={
-            role === 'admin'
-              ? 'Client role under Manager: scoped strictly to assigned groups, permissions, and privacy settings.'
-              : role === 'manager'
-                ? 'Operational role below Super Admin: manages groups, chats, templates, logs, and Admin accounts (no Bots menu or system settings).'
-                : 'Top-level owner access to all bots, groups, templates, data, settings, and user management.'
-          }
-        >
-          <select
-            className="field"
-            aria-label="Role"
-            value={canAssignElevatedRoles ? role : 'admin'}
-            disabled={!canAssignElevatedRoles}
-            onChange={(e) => setRole(e.target.value as Role)}
+        {canAssignElevatedRoles ? (
+          <Field
+            label="Role"
+            hint={
+              effectiveRole === 'admin'
+                ? 'Client role under Manager: scoped strictly to assigned groups, permissions, and privacy settings.'
+                : effectiveRole === 'manager'
+                  ? 'Operational role below Super Admin: manages groups, chats, templates, logs, and Admin accounts (no Bots menu or system settings).'
+                  : 'Top-level owner access to all bots, groups, templates, data, settings, and user management.'
+            }
           >
-            <option value="admin">Admin (client — under Manager)</option>
-            {canAssignElevatedRoles && <option value="manager">Manager (below Super Admin — no Bots)</option>}
-            {canAssignElevatedRoles && <option value="super_admin">Super Admin (full access)</option>}
-          </select>
-        </Field>
+            <select
+              className="field"
+              aria-label="Role"
+              value={effectiveRole}
+              onChange={(e) => setRole(e.target.value as Role)}
+            >
+              <option value="admin">Admin (client — under Manager)</option>
+              <option value="manager">Manager (below Super Admin — no Bots)</option>
+              <option value="super_admin">Super Admin (full access)</option>
+            </select>
+          </Field>
+        ) : (
+          <div className="flex items-center justify-between rounded-xl border border-line bg-subtle/40 px-3.5 py-2.5 text-sm">
+            <span className="text-muted">Role</span>
+            <Badge tone="gray">Admin (under Manager)</Badge>
+          </div>
+        )}
 
-        {role === 'admin' && (
+        {effectiveRole === 'admin' && (
           <AssignmentPickers
             maxGroups={maxGroups}
             onMaxGroupsChange={setMaxGroups}
@@ -352,8 +360,8 @@ function CreateUserModal({
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" icon={UserPlus} loading={create.isPending} disabled={role === 'admin' && groupIds.length > maxGroups}>
-            Create user
+          <Button type="submit" icon={UserPlus} loading={create.isPending} disabled={effectiveRole === 'admin' && groupIds.length > maxGroups}>
+            {canAssignElevatedRoles ? 'Create user' : 'Create Admin'}
           </Button>
         </div>
       </form>

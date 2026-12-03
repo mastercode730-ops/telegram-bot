@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import cookie from '@fastify/cookie';
 import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
@@ -146,9 +147,27 @@ export async function buildApp(deps: Deps) {
   );
 
   const serveWeb = existsSync(config.WEB_DIST);
+  const indexHtmlPath = path.join(config.WEB_DIST, 'index.html');
+  const webVersion =
+    serveWeb && existsSync(indexHtmlPath)
+      ? createHash('sha256').update(readFileSync(indexHtmlPath)).digest('hex').slice(0, 12)
+      : 'dev';
+
+  app.addHook('onSend', async (req, reply, payload) => {
+    if (req.url.startsWith('/api/')) {
+      reply.header('x-web-version', webVersion);
+    } else if (req.url === '/' || req.url === '/index.html' || !req.url.startsWith('/assets/')) {
+      reply.header('cache-control', 'no-store');
+    }
+    return payload;
+  });
+
   if (serveWeb) await app.register(fastifyStatic, { root: config.WEB_DIST });
   app.setNotFoundHandler((req, reply) => {
-    if (serveWeb && req.method === 'GET' && !req.url.startsWith('/api/')) return reply.sendFile('index.html');
+    if (serveWeb && req.method === 'GET' && !req.url.startsWith('/api/')) {
+      reply.header('cache-control', 'no-store');
+      return reply.sendFile('index.html');
+    }
     return reply.status(404).send({ error: 'Not found' });
   });
 

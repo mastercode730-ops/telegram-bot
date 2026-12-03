@@ -23,6 +23,9 @@ if (typeof window !== 'undefined') {
   }
 }
 
+let seenWebVersion: string | null = null;
+let reloadScheduled = false;
+
 export async function api<T = unknown>(
   path: string,
   options: { method?: string; body?: unknown; background?: boolean } = {},
@@ -45,6 +48,15 @@ export async function api<T = unknown>(
     });
   } catch {
     throw new ApiError(0, 'Cannot reach the server. Is it running?');
+  }
+  const serverVersion = res.headers.get('x-web-version');
+  if (serverVersion && serverVersion !== 'dev') {
+    if (seenWebVersion === null) {
+      seenWebVersion = serverVersion;
+    } else if (seenWebVersion !== serverVersion && !reloadScheduled && typeof window !== 'undefined') {
+      reloadScheduled = true;
+      window.location.reload();
+    }
   }
   const data = await res.json().catch(() => null);
   if (!res.ok) {
