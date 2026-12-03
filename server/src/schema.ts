@@ -366,6 +366,7 @@ CREATE TABLE IF NOT EXISTS scheduled_messages (
   chat_id bigint NOT NULL REFERENCES groups(chat_id) ON UPDATE CASCADE ON DELETE CASCADE,
   template_id integer REFERENCES templates(id) ON DELETE SET NULL,
   custom_text text NOT NULL DEFAULT '',
+  voice_id integer,
   scheduled_at timestamptz NOT NULL,
   repeat_mode text NOT NULL DEFAULT 'once' CHECK (repeat_mode IN ('once', 'daily')),
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'completed', 'cancelled', 'failed')),
@@ -440,12 +441,31 @@ CREATE TABLE IF NOT EXISTS verification_challenges (
 );
 CREATE INDEX IF NOT EXISTS verify_challenges_lookup_idx ON verification_challenges (bot_id, telegram_id, status, id DESC);
 
+CREATE TABLE IF NOT EXISTS voices (
+  id serial PRIMARY KEY,
+  filename text NOT NULL,
+  mime text NOT NULL,
+  duration_sec integer,
+  data bytea NOT NULL,
+  created_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
+  deleted_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS voice_bot_files (
+  voice_id integer NOT NULL REFERENCES voices(id) ON DELETE CASCADE,
+  bot_id integer NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+  telegram_file_id text NOT NULL,
+  PRIMARY KEY (voice_id, bot_id)
+);
+
 CREATE TABLE IF NOT EXISTS broadcasts (
   id serial PRIMARY KEY,
   title text NOT NULL DEFAULT '',
   template_id integer REFERENCES templates(id) ON DELETE SET NULL,
   body text NOT NULL DEFAULT '',
   image_id integer REFERENCES images(id) ON DELETE SET NULL,
+  voice_id integer REFERENCES voices(id) ON DELETE SET NULL,
   buttons jsonb NOT NULL DEFAULT '[]'::jsonb,
   disable_notification boolean NOT NULL DEFAULT false,
   pin_message boolean NOT NULL DEFAULT false,
@@ -462,6 +482,8 @@ CREATE TABLE IF NOT EXISTS broadcasts (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE broadcasts ADD COLUMN IF NOT EXISTS voice_id integer REFERENCES voices(id) ON DELETE SET NULL;
+ALTER TABLE scheduled_messages ADD COLUMN IF NOT EXISTS voice_id integer REFERENCES voices(id) ON DELETE SET NULL;
 
 CREATE TABLE IF NOT EXISTS broadcast_deliveries (
   id serial PRIMARY KEY,

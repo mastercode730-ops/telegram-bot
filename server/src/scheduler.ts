@@ -2,13 +2,14 @@ import { GrammyError } from 'grammy';
 import type { Db } from './db.js';
 import { buildVars } from './format.js';
 import { addLog, setMemberBotReachability } from './store.js';
-import { describeError, sendTemplate, sendText, type BotContext, type TemplateRow } from './telegram.js';
+import { describeError, sendTemplate, sendText, sendVoiceMessage, type BotContext, type TemplateRow } from './telegram.js';
 
 interface ScheduleRow {
   id: number;
   chat_id: number;
   template_id: number | null;
   custom_text: string;
+  voice_id: number | null;
   scheduled_at: Date;
   repeat_mode: 'once' | 'daily';
   created_by_admin_id: number | null;
@@ -34,7 +35,7 @@ export function createScheduler(db: Db, botId: number, bot: BotContext) {
     if (stopped || !bot.api || !bot.info) return;
     while (!stopped) {
       const next = await db.one<ScheduleRow>(
-        `SELECT id, chat_id, template_id, custom_text, scheduled_at, repeat_mode, created_by_admin_id
+        `SELECT id, chat_id, template_id, custom_text, voice_id, scheduled_at, repeat_mode, created_by_admin_id
          FROM scheduled_messages
          WHERE bot_id = $1 AND status = 'pending' AND deleted_at IS NULL AND scheduled_at <= $2
          ORDER BY scheduled_at ASC, id ASC LIMIT 1`,
@@ -73,8 +74,8 @@ export function createScheduler(db: Db, botId: number, bot: BotContext) {
         job.template_id,
       ]);
       if (!template) return fail('Selected template was removed from the portal');
-    } else if (!job.custom_text.trim()) {
-      return fail('Schedule has neither a template nor message text');
+    } else if (!job.custom_text.trim() && job.voice_id === null) {
+      return fail('Schedule has no template, message text, or voice note');
     }
 
     const recipients = await db.query<Recipient>(
@@ -124,6 +125,23 @@ export function createScheduler(db: Db, botId: number, bot: BotContext) {
             template,
             vars,
             'scheduled',
+          );
+          if (job.voice_id !== null) {
+            await sendVoiceMessage(
+              db,
+              { botId, api: bot.api!, info: bot.info! },
+              member.telegram_id,
+              job.voice_id,
+              { source: 'scheduled' },
+            );
+          }
+        } else if (job.voice_id !== null) {
+          await sendVoiceMessage(
+            db,
+            { botId, api: bot.api!, info: bot.info! },
+            member.telegram_id,
+            job.voice_id,
+            { source: 'scheduled', captionBody: job.custom_text, vars },
           );
         } else {
           await sendText(db, botId, bot.api!, member.telegram_id, 'scheduled', job.custom_text, vars);
@@ -196,9 +214,9 @@ export function createScheduler(db: Db, botId: number, bot: BotContext) {
       } while (nextAt.getTime() <= nowMs);
 
       await db.query(
-        `INSERT INTO scheduled_messages (bot_id, chat_id, template_id, custom_text, scheduled_at, repeat_mode, created_by_admin_id)
-         VALUES ($1, $2, $3, $4, $5, 'daily', $6)`,
-        [botId, job.chat_id, job.template_id, job.custom_text, nextAt, job.created_by_admin_id],
+        `INSERT INTO scheduled_messages (bot_id, chat_id, template_id, custom_text, voice_id, scheduled_at, repeat_mode, created_by_admin_id)
+         VALUES ($1, $2, $3, $4, $5, $6, 'daily', $7)`,
+        [botId, job.chat_id, job.template_id, job.custom_text, job.voice_id, nextAt, job.created_by_admin_id],
       );
     }
   }

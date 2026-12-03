@@ -7,6 +7,7 @@ interface BroadcastRow {
   id: number;
   body: string;
   image_id: number | null;
+  voice_id: number | null;
   buttons: { text: string; url: string }[];
   disable_notification: boolean;
   pin_message: boolean;
@@ -31,7 +32,7 @@ export function createBroadcaster(db: Db, bots: BotManager) {
 
   async function processOne(broadcastId: number) {
     const bc = await db.one<BroadcastRow>(
-      `SELECT id, body, image_id, buttons, disable_notification, pin_message
+      `SELECT id, body, image_id, voice_id, buttons, disable_notification, pin_message
        FROM broadcasts
        WHERE id = $1 AND deleted_at IS NULL AND status IN ('pending', 'running')`,
       [broadcastId],
@@ -79,6 +80,7 @@ export function createBroadcaster(db: Db, bots: BotManager) {
           {
             body: bc.body,
             imageId: bc.image_id,
+            voiceId: bc.voice_id,
             buttons: Array.isArray(bc.buttons) ? bc.buttons : [],
             disableNotification: bc.disable_notification,
             pinMessage: bc.pin_message,

@@ -300,14 +300,110 @@ export async function sendTemplate(
 export interface GroupPost {
   body: string;
   imageId: number | null;
+  voiceId?: number | null;
   buttons: { text: string; url: string }[];
   disableNotification?: boolean;
   pinMessage?: boolean;
 }
 
+async function loadVoiceForBot(db: Db, botId: number, voiceId: number) {
+  const voice = await db.one<{
+    filename: string;
+    duration_sec: number | null;
+    data: Uint8Array;
+    cached_file_id: string | null;
+  }>(
+    `SELECT v.filename, v.duration_sec, v.data, f.telegram_file_id AS cached_file_id
+     FROM voices v
+     LEFT JOIN voice_bot_files f ON f.voice_id = v.id AND f.bot_id = $2
+     WHERE v.id = $1 AND v.deleted_at IS NULL`,
+    [voiceId, botId],
+  );
+  if (!voice) throw new Error('The attached voice note no longer exists');
+  return voice;
+}
+
+async function cacheVoiceFileId(db: Db, voiceId: number, botId: number, fileId?: string) {
+  if (!fileId) return;
+  await db.query(
+    `INSERT INTO voice_bot_files (voice_id, bot_id, telegram_file_id) VALUES ($1, $2, $3)
+     ON CONFLICT (voice_id, bot_id) DO UPDATE SET telegram_file_id = EXCLUDED.telegram_file_id`,
+    [voiceId, botId, fileId],
+  );
+}
+
 /**
- * Posts a rich broadcast message (optional image + HTML text + inline URL buttons) directly into a Telegram group/channel.
- * Does NOT insert into private 1-on-1 `chat_messages`. Reuses cached per-bot Telegram `file_id` for images.
+ * Sends a voice note (optionally with HTML caption text) to a private user chat and records it in `chat_messages`.
+ * Reuses cached per-bot Telegram `file_id` so multi-recipient scheduled sends upload bytes only once per bot.
+ */
+export async function sendVoiceMessage(
+  db: Db,
+  bot: { botId: number; api: Api; info: BotInfo },
+  chatId: number,
+  voiceId: number,
+  opts: {
+    source: ChatSource;
+    captionBody?: string;
+    vars?: Vars;
+    replyMarkup?: InlineKeyboard;
+    thread?: ChatThreadOptions;
+  },
+) {
+  const voice = await loadVoiceForBot(db, bot.botId, voiceId);
+  const trimmed = (opts.captionBody ?? '').trim();
+  const out = trimmed ? render(trimmed, opts.vars ?? buildVars({}, '')) : null;
+  if (out?.error) throw new Error(out.error);
+  if (out && out.length > TEXT_LIMIT) throw new Error(`Message is longer than ${TEXT_LIMIT} characters`);
+
+  const asCaption = Boolean(out && out.length <= CAPTION_LIMIT);
+  const buttons = opts.replyMarkup?.inline_keyboard
+    .flat()
+    .map((b) => ({ text: b.text, url: 'url' in b ? b.url : undefined }));
+
+  await throttle(bot.botId);
+  const sent = await bot.api.sendVoice(
+    chatId,
+    voice.cached_file_id ?? new InputFile(Buffer.from(voice.data), voice.filename),
+    {
+      ...(voice.duration_sec ? { duration: voice.duration_sec } : {}),
+      ...(asCaption && out ? { caption: out.html, parse_mode: 'HTML' as const } : {}),
+      ...(asCaption && opts.replyMarkup ? { reply_markup: opts.replyMarkup } : {}),
+      ...(!out && opts.replyMarkup ? { reply_markup: opts.replyMarkup } : {}),
+      ...(opts.thread?.messageThreadId ? { message_thread_id: opts.thread.messageThreadId } : {}),
+    },
+  );
+  if (!voice.cached_file_id && sent.voice?.file_id) {
+    await cacheVoiceFileId(db, voiceId, bot.botId, sent.voice.file_id);
+  }
+  await recordOutgoing(db, bot.botId, chatId, opts.source, sent, {
+    text: asCaption && out ? out.plain : '',
+    buttons: asCaption || !out ? buttons : undefined,
+    groupChatId: opts.thread?.groupChatId ?? null,
+    tgThreadId: opts.thread?.messageThreadId ?? sent?.message_thread_id ?? null,
+  });
+
+  if (out && !asCaption) {
+    await throttle(bot.botId);
+    const textSent = await bot.api.sendMessage(chatId, out.html, {
+      parse_mode: 'HTML',
+      ...(opts.replyMarkup ? { reply_markup: opts.replyMarkup } : {}),
+      ...(opts.thread?.messageThreadId ? { message_thread_id: opts.thread.messageThreadId } : {}),
+      link_preview_options: { is_disabled: true },
+    });
+    await recordOutgoing(db, bot.botId, chatId, opts.source, textSent, {
+      text: out.plain,
+      buttons,
+      groupChatId: opts.thread?.groupChatId ?? null,
+      tgThreadId: opts.thread?.messageThreadId ?? textSent?.message_thread_id ?? null,
+    });
+  }
+  return sent;
+}
+
+/**
+ * Posts a rich broadcast message (optional image, optional voice note, HTML text & inline URL buttons)
+ * directly into a Telegram group/channel. Does NOT insert into private 1-on-1 `chat_messages`.
+ * Reuses cached per-bot Telegram `file_id` for both images and voice notes.
  */
 export async function sendGroupPost(
   db: Db,
@@ -316,9 +412,13 @@ export async function sendGroupPost(
   post: GroupPost,
   vars: Vars,
 ): Promise<{ messageId: number }> {
-  const out = render(post.body, vars);
+  const hasBody = post.body.trim().length > 0;
+  const out = hasBody ? render(post.body, vars) : { html: '', plain: '', length: 0, error: undefined };
   if (out.error) throw new Error(out.error);
   if (out.length > TEXT_LIMIT) throw new Error(`Message is longer than ${TEXT_LIMIT} characters`);
+  if (!hasBody && !post.imageId && !post.voiceId) {
+    throw new Error('Broadcast has no text, image, or voice note');
+  }
 
   const kb = new InlineKeyboard();
   for (const b of post.buttons) {
@@ -329,6 +429,8 @@ export async function sendGroupPost(
   const asCaption = out.length <= CAPTION_LIMIT;
 
   let mainMessageId: number | null = null;
+  let bodySent = !hasBody;
+  let buttonsSent = !reply_markup;
 
   if (post.imageId) {
     const image = await db.one<{
@@ -346,13 +448,17 @@ export async function sendGroupPost(
     );
     if (!image) throw new Error('The attached image no longer exists');
     const cached = image.cached_file_id ?? (image.file_id_bot === bot.info.id ? image.telegram_file_id : null);
+    const attachCaption = hasBody && asCaption;
+    const attachButtons = attachCaption || (!hasBody && !post.voiceId);
     await throttle(bot.botId);
     const sent = await bot.api.sendPhoto(
       groupChatId,
       cached ?? new InputFile(Buffer.from(image.data), image.filename),
-      asCaption
-        ? { caption: out.html, parse_mode: 'HTML', reply_markup, disable_notification }
-        : { disable_notification },
+      {
+        ...(attachCaption ? { caption: out.html, parse_mode: 'HTML' as const } : {}),
+        ...(attachButtons && reply_markup ? { reply_markup } : {}),
+        disable_notification,
+      },
     );
     const fileId = sent.photo?.at(-1)?.file_id;
     if (!cached && fileId) {
@@ -363,24 +469,46 @@ export async function sendGroupPost(
       );
     }
     mainMessageId = sent.message_id;
-    if (asCaption) {
-      if (post.pinMessage) {
-        await bot.api.pinChatMessage(groupChatId, mainMessageId, { disable_notification }).catch(() => {});
-      }
-      return { messageId: mainMessageId };
-    }
+    if (attachCaption) bodySent = true;
+    if (attachButtons) buttonsSent = true;
   }
 
-  await throttle(bot.botId);
-  const sent = await bot.api.sendMessage(groupChatId, out.html, {
-    parse_mode: 'HTML',
-    reply_markup,
-    disable_notification,
-    link_preview_options: { is_disabled: false },
-  });
-  mainMessageId = sent.message_id;
-  if (post.pinMessage) {
+  if (post.voiceId) {
+    const voice = await loadVoiceForBot(db, bot.botId, post.voiceId);
+    const attachCaption = !bodySent && asCaption;
+    const attachButtons = !buttonsSent && (attachCaption || bodySent);
+    await throttle(bot.botId);
+    const sentVoice = await bot.api.sendVoice(
+      groupChatId,
+      voice.cached_file_id ?? new InputFile(Buffer.from(voice.data), voice.filename),
+      {
+        ...(voice.duration_sec ? { duration: voice.duration_sec } : {}),
+        ...(attachCaption ? { caption: out.html, parse_mode: 'HTML' as const } : {}),
+        ...(attachButtons && reply_markup ? { reply_markup } : {}),
+        disable_notification,
+      },
+    );
+    if (!voice.cached_file_id && sentVoice.voice?.file_id) {
+      await cacheVoiceFileId(db, post.voiceId, bot.botId, sentVoice.voice.file_id);
+    }
+    if (mainMessageId === null) mainMessageId = sentVoice.message_id;
+    if (attachCaption) bodySent = true;
+    if (attachButtons) buttonsSent = true;
+  }
+
+  if (!bodySent) {
+    await throttle(bot.botId);
+    const sent = await bot.api.sendMessage(groupChatId, out.html, {
+      parse_mode: 'HTML',
+      ...(!buttonsSent && reply_markup ? { reply_markup } : {}),
+      disable_notification,
+      link_preview_options: { is_disabled: false },
+    });
+    mainMessageId = sent.message_id;
+  }
+
+  if (post.pinMessage && mainMessageId !== null) {
     await bot.api.pinChatMessage(groupChatId, mainMessageId, { disable_notification }).catch(() => {});
   }
-  return { messageId: mainMessageId };
+  return { messageId: mainMessageId! };
 }

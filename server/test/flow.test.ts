@@ -26,6 +26,7 @@ api.config.use(async (_prev, method, payload) => {
   if (failure) return { ok: false, ...failure } as any;
   const results: Record<string, unknown> = {
     sendPhoto: { message_id: ++sentId, photo: [{ file_id: 'FILE123' }] },
+    sendVoice: { message_id: ++sentId, voice: { file_id: 'VOICE_FILE_123', duration: payload?.duration ?? 5, mime_type: 'audio/ogg' } },
     sendMessage: { message_id: ++sentId, ...(payload?.message_thread_id ? { message_thread_id: payload.message_thread_id } : {}) },
     createForumTopic: { message_thread_id: ++topicSeq, name: payload?.name ?? 'Topic', icon_color: 0x6fb9f0 },
     getFile: { file_id: 'x', file_path: 'documents/file_7.html' },
@@ -1805,6 +1806,167 @@ test('role hierarchy (Super Admin -> Manager -> Admin): Manager has no Bots acce
 
   // Super Admin can clean up ManagerTest.
   assert.equal((await request('DELETE', `/users/${mgrId}`)).status, 200);
+});
+
+test('voice notes: upload, byte-range stream, RBAC, voice-only & voice+caption broadcasts, and scheduled voice DMs', async () => {
+  // Build a valid minimal OGG/Opus header buffer ("OggS" + "OpusHead").
+  const oggBytes = Buffer.concat([
+    Buffer.from('OggS'),
+    Buffer.alloc(24, 0),
+    Buffer.from('OpusHead'),
+    Buffer.alloc(32, 1),
+  ]);
+  const boundary = '----VoiceTestBoundary99';
+  const multipartBody = Buffer.concat([
+    Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="note.ogg"\r\nContent-Type: audio/ogg\r\n\r\n`,
+    ),
+    oggBytes,
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ]);
+
+  // 1. Upload voice note via POST /api/voices?duration=14
+  const uploadRes = await app.inject({
+    method: 'POST',
+    url: '/api/voices?duration=14',
+    headers: {
+      cookie,
+      'x-requested-with': 'admin',
+      'content-type': `multipart/form-data; boundary=${boundary}`,
+    },
+    payload: multipartBody,
+  });
+  assert.equal(uploadRes.statusCode, 200, uploadRes.body);
+  const uploaded = uploadRes.json() as { id: number; mime: string; duration_sec: number; size: number };
+  assert.ok(uploaded.id > 0);
+  assert.equal(uploaded.mime, 'audio/ogg');
+  assert.equal(uploaded.duration_sec, 14);
+  assert.equal(uploaded.size, oggBytes.length);
+
+  // 2. Non-audio garbage upload is rejected cleanly with 400.
+  const badBody = Buffer.from(
+    `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="bad.txt"\r\nContent-Type: text/plain\r\n\r\nnot audio\r\n--${boundary}--\r\n`,
+  );
+  const badRes = await app.inject({
+    method: 'POST',
+    url: '/api/voices',
+    headers: {
+      cookie,
+      'x-requested-with': 'admin',
+      'content-type': `multipart/form-data; boundary=${boundary}`,
+    },
+    payload: badBody,
+  });
+  assert.equal(badRes.statusCode, 400);
+
+  // 3. Stream voice note via GET /api/voices/:id (full & Range 206) + RBAC isolation.
+  const fullAudio = await app.inject({
+    method: 'GET',
+    url: `/api/voices/${uploaded.id}`,
+    headers: { cookie },
+  });
+  assert.equal(fullAudio.statusCode, 200);
+  assert.equal(fullAudio.headers['accept-ranges'], 'bytes');
+  assert.equal(fullAudio.rawPayload.length, oggBytes.length);
+
+  const rangeAudio = await app.inject({
+    method: 'GET',
+    url: `/api/voices/${uploaded.id}`,
+    headers: { cookie, range: 'bytes=0-15' },
+  });
+  assert.equal(rangeAudio.statusCode, 206);
+  assert.equal(rangeAudio.headers['content-range'], `bytes 0-15/${oggBytes.length}`);
+  assert.equal(rangeAudio.rawPayload.length, 16);
+
+  // Another Admin (staff2) cannot fetch a voice note they did not upload and are not linked to.
+  const forbiddenVoice = await app.inject({
+    method: 'GET',
+    url: `/api/voices/${uploaded.id}`,
+    headers: { cookie: staff2Cookie },
+  });
+  assert.equal(forbiddenVoice.statusCode, 403);
+
+  // 4. Send a VOICE-ONLY group broadcast (no text body required!) to 2 groups (-100601, -100602)
+  //    and confirm sendVoice is called twice AND reuses the cached Telegram file_id on the 2nd group!
+  calls.length = 0;
+  const bcRes = await request('POST', '/broadcasts', {
+    title: 'Evening Voice Update',
+    groupIds: [-100601, -100602],
+    voiceId: uploaded.id,
+    body: '',
+    buttons: [{ text: 'Open Channel', url: 'https://t.me/test_bot' }],
+  });
+  assert.equal(bcRes.status, 200, JSON.stringify(bcRes.body));
+  assert.equal(bcRes.body.status, 'completed');
+  assert.equal(bcRes.body.sent_count, 2);
+  assert.equal(bcRes.body.voice_id, uploaded.id);
+  assert.equal(bcRes.body.voice_duration_sec, 14);
+
+  const voiceCalls = calls.filter((c) => c.method === 'sendVoice');
+  assert.equal(voiceCalls.length, 2, 'must call sendVoice for both target groups');
+  assert.equal(voiceCalls[0].payload.duration, 14);
+  assert.equal(
+    voiceCalls[0].payload.reply_markup?.inline_keyboard?.[0]?.[0]?.text,
+    'Open Channel',
+  );
+  // 1st call uploads InputFile, 2nd call reuses cached Telegram file_id string 'VOICE_FILE_123'!
+  assert.notEqual(typeof voiceCalls[0].payload.voice, 'string');
+  assert.equal(voiceCalls[1].payload.voice, 'VOICE_FILE_123');
+
+  // 5. Send a VOICE + CAPTION group broadcast to Group Alpha (-100601).
+  calls.length = 0;
+  const bcCaptionRes = await request('POST', '/broadcasts', {
+    groupIds: [-100601],
+    voiceId: uploaded.id,
+    body: 'Listen to <b>{group_name}</b> update!',
+  });
+  assert.equal(bcCaptionRes.status, 200, JSON.stringify(bcCaptionRes.body));
+  const capVoiceCall = calls.find((c) => c.method === 'sendVoice');
+  assert.ok(capVoiceCall);
+  assert.equal(capVoiceCall.payload.voice, 'VOICE_FILE_123');
+  assert.equal(capVoiceCall.payload.caption, 'Listen to <b>Group Alpha</b> update!');
+
+  // 6. Schedule & run a VOICE NOTE DM (with caption) to reachable members of GROUP (-100123).
+  // Ensure at least one reachable joined member exists in GROUP.
+  await db.query(
+    `INSERT INTO members (telegram_id, first_name, reachability) VALUES (88551, 'VoiceListener', 'reachable')
+     ON CONFLICT (telegram_id) DO UPDATE SET reachability = 'reachable', deleted_at = NULL`,
+  );
+  await db.query(
+    `INSERT INTO member_bots (bot_id, telegram_id, reachability) VALUES (1, 88551, 'reachable')
+     ON CONFLICT (bot_id, telegram_id) DO UPDATE SET reachability = 'reachable'`,
+  );
+  await db.query(
+    `INSERT INTO memberships (chat_id, telegram_id, status, source, joined_at)
+     VALUES ($1, 88551, 'joined', 'test', now())
+     ON CONFLICT (chat_id, telegram_id) DO UPDATE SET status = 'joined', deleted_at = NULL`,
+    [GROUP.id],
+  );
+
+  calls.length = 0;
+  const schedRes = await request('POST', '/schedules', {
+    chatId: GROUP.id,
+    voiceId: uploaded.id,
+    customText: 'Hi {first_name}, quick voice update!',
+    scheduledAt: new Date(Date.now() - 10_000).toISOString(),
+    repeatMode: 'once',
+  });
+  assert.equal(schedRes.status, 200, JSON.stringify(schedRes.body));
+  assert.equal(schedRes.body.voice_id, uploaded.id);
+  assert.equal(schedRes.body.voice_duration_sec, 14);
+
+  await scheduler.drain();
+  const schedVoiceCall = calls.find((c) => c.method === 'sendVoice' && c.payload.chat_id === 88551);
+  assert.ok(schedVoiceCall, 'scheduler must send voice note to reachable member');
+  assert.equal(schedVoiceCall.payload.voice, 'VOICE_FILE_123');
+  assert.equal(schedVoiceCall.payload.caption, 'Hi VoiceListener, quick voice update!');
+
+  // Confirm outgoing voice note was recorded in chat_messages with kind = 'voice'.
+  const chatRow = await db.one<{ kind: string; text: string }>(
+    `SELECT kind, text FROM chat_messages WHERE bot_id = 1 AND telegram_id = 88551 AND source = 'scheduled' ORDER BY id DESC LIMIT 1`,
+  );
+  assert.equal(chatRow?.kind, 'voice');
+  assert.equal(chatRow?.text, 'Hi VoiceListener, quick voice update!');
 });
 
 test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {

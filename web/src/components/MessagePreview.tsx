@@ -1,6 +1,7 @@
-import { ArrowUpRight, Send } from 'lucide-react';
+import { ArrowUpRight, Play, Send } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useState, type ReactNode } from 'react';
+import { formatDuration } from './VoiceRecorder';
 
 // Same tag rules as the server (server/src/format.ts).
 const TAG = /<(\/?)(b|i|u|s|code|pre|blockquote|tg-spoiler)>|<a href="((?:https?:\/\/|tg:\/\/)[^"<>\s]+)">|<\/a>/g;
@@ -112,10 +113,38 @@ const KeyButton = ({ label }: { label: string }) => (
   </div>
 );
 
+const WAVE_BARS = [35, 60, 45, 85, 70, 40, 95, 65, 50, 80, 90, 55, 75, 45, 85, 60, 40, 70, 50, 35];
+
+function VoiceBubble({ durationSec }: { durationSec?: number | null }) {
+  return (
+    <div className="flex items-center gap-2.5 px-3 py-2.5">
+      <span className="grid size-9 shrink-0 place-items-center rounded-full bg-blue-500 text-white shadow-sm">
+        <Play className="ml-0.5 size-4 fill-current" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex h-5 items-center gap-[2px]">
+          {WAVE_BARS.map((h, i) => (
+            <span
+              key={i}
+              className="w-[3px] rounded-full bg-blue-500/70 dark:bg-sky-400/75"
+              style={{ height: `${Math.max(4, Math.round((h / 100) * 18))}px` }}
+            />
+          ))}
+        </div>
+        <p className="mt-0.5 text-[10px] text-slate-500 tabular-nums dark:text-slate-400">
+          {durationSec ? formatDuration(durationSec) : 'Voice note'}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export function MessagePreview({
   botName,
   body,
   imageUrl,
+  voiceUrl,
+  voiceDuration,
   buttons,
   followUp,
   verify,
@@ -123,15 +152,19 @@ export function MessagePreview({
   botName: string;
   body: string;
   imageUrl: string | null;
+  voiceUrl?: string | null;
+  voiceDuration?: number | null;
   buttons: string[];
   followUp?: string;
   verify?: { prompt: string; emojis: string[] };
 }) {
-  const split = imageUrl !== null && visibleLength(body) > 1024;
+  const hasBody = body.trim().length > 0;
+  const splitImage = imageUrl !== null && visibleLength(body) > 1024;
+  const splitVoice = !imageUrl && Boolean(voiceUrl) && visibleLength(body) > 1024;
   const image = imageUrl && <img src={imageUrl} alt="Message attachment" className="max-h-56 w-full object-cover" />;
   const text = (
     <div className="px-3 py-2 break-words whitespace-pre-wrap">
-      {body ? formatMessage(body) : <span className="text-slate-400">Your message will appear here…</span>}
+      {hasBody ? formatMessage(body) : <span className="text-slate-400">Your message will appear here…</span>}
     </div>
   );
   const sampleEmojis = verify ? (verify.emojis.length >= 4 ? verify.emojis.slice(0, 4) : ['🍍', '🍌', '🥥', '🍎']) : [];
@@ -154,16 +187,41 @@ export function MessagePreview({
         </div>
       </div>
       <div className="h-[28rem] space-y-1.5 overflow-y-auto bg-linear-to-b from-sky-200 to-emerald-100 p-2.5 dark:from-slate-950 dark:to-slate-900">
-        {split ? (
+        {imageUrl ? (
           <>
-            <Bubble>{image}</Bubble>
-            <Bubble>{text}</Bubble>
+            {splitImage ? (
+              <>
+                <Bubble>{image}</Bubble>
+                {hasBody && <Bubble>{text}</Bubble>}
+              </>
+            ) : (
+              <Bubble>
+                {image}
+                {hasBody && text}
+              </Bubble>
+            )}
+            {voiceUrl && (
+              <Bubble>
+                <VoiceBubble durationSec={voiceDuration} />
+              </Bubble>
+            )}
           </>
+        ) : voiceUrl ? (
+          splitVoice ? (
+            <>
+              <Bubble>
+                <VoiceBubble durationSec={voiceDuration} />
+              </Bubble>
+              <Bubble>{text}</Bubble>
+            </>
+          ) : (
+            <Bubble>
+              <VoiceBubble durationSec={voiceDuration} />
+              {hasBody && text}
+            </Bubble>
+          )
         ) : (
-          <Bubble>
-            {image}
-            {text}
-          </Bubble>
+          <Bubble>{text}</Bubble>
         )}
         {buttons.map((label, i) => (
           <KeyButton key={i} label={label || 'Button'} />

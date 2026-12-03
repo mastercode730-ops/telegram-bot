@@ -122,6 +122,8 @@ export interface Template {
   name: string;
   body: string;
   image_id: number | null;
+  voice_id?: number | null;
+  voice_duration_sec?: number | null;
   buttons: Button_[];
   start_button_enabled: boolean;
   start_button_text: string;
@@ -296,6 +298,8 @@ export interface ScheduledMessage {
   template_id: number | null;
   template_name: string | null;
   custom_text: string;
+  voice_id?: number | null;
+  voice_duration_sec?: number | null;
   scheduled_at: string;
   repeat_mode: 'once' | 'daily';
   status: 'pending' | 'running' | 'completed' | 'cancelled' | 'failed';
@@ -331,6 +335,8 @@ export interface Broadcast {
   template_name: string | null;
   body: string;
   image_id: number | null;
+  voice_id?: number | null;
+  voice_duration_sec?: number | null;
   buttons: Button_[];
   disable_notification: boolean;
   pin_message: boolean;

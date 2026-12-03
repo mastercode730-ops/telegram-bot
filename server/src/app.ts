@@ -24,6 +24,7 @@ import { memberRoutes } from './routes/members.js';
 import { scheduleRoutes } from './routes/schedules.js';
 import { templateRoutes } from './routes/templates.js';
 import { userRoutes } from './routes/users.js';
+import { voiceRoutes } from './routes/voices.js';
 import { describeError } from './telegram.js';
 
 declare module 'fastify' {
@@ -61,7 +62,7 @@ export async function buildApp(deps: Deps) {
       } else {
         reply.header(
           'Content-Security-Policy',
-          "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+          "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
         );
       }
     }
@@ -72,7 +73,7 @@ export async function buildApp(deps: Deps) {
     if (err instanceof GrammyError || err instanceof HttpError) {
       return reply.status(502).send({ error: `Telegram: ${describeError(err)}` });
     }
-    if (err.code === 'FST_REQ_FILE_TOO_LARGE') return reply.status(413).send({ error: 'The image must be 5 MB or smaller' });
+    if (err.code === 'FST_REQ_FILE_TOO_LARGE') return reply.status(413).send({ error: 'The uploaded file must be 5 MB or smaller' });
     const status = err.statusCode ?? 500;
     if (status >= 500 && status !== 503) console.error(`${req.method} ${req.url} failed:`, err);
     if (status === 429) return reply.status(429).send({ error: 'Too many attempts. Please wait a minute.' });
@@ -149,6 +150,7 @@ export async function buildApp(deps: Deps) {
       memberRoutes(api, deps);
       chatRoutes(api, deps);
       scheduleRoutes(api, deps);
+      voiceRoutes(api, deps);
     },
     { prefix: '/api' },
   );

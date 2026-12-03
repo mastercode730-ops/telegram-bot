@@ -9,6 +9,7 @@ import {
   ImagePlus,
   LoaderCircle,
   Megaphone,
+  Mic,
   Pin,
   Plus,
   Send,
@@ -21,6 +22,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import { useBots, useStatus } from '../components/Layout';
 import { MessageInput } from '../components/MessageInput';
 import { MessagePreview, visibleLength } from '../components/MessagePreview';
+import { VoiceRecorder, formatDuration } from '../components/VoiceRecorder';
 import { useToast } from '../components/toast';
 import {
   Avatar,
@@ -146,6 +148,10 @@ function BroadcastRow({
       <div className="flex flex-wrap items-start gap-3">
         {item.image_id ? (
           <img src={apiUrl(`/images/${item.image_id}`)} alt="" className="size-11 shrink-0 rounded-xl border border-line object-cover" />
+        ) : item.voice_id ? (
+          <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent">
+            <Mic className="size-5" />
+          </span>
         ) : (
           <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent">
             <Megaphone className="size-5" />
@@ -157,6 +163,11 @@ function BroadcastRow({
             <span className="truncate text-sm font-semibold">{item.title || 'Group broadcast'}</span>
             <StatusBadge value={item.status} />
             {item.template_name && <Badge tone="blue">Template: {item.template_name}</Badge>}
+            {item.voice_id && (
+              <Badge tone="blue">
+                <Mic className="size-3" /> Voice{item.voice_duration_sec ? ` ${formatDuration(item.voice_duration_sec)}` : ''}
+              </Badge>
+            )}
             {item.pin_message && (
               <Badge tone="gray">
                 <Pin className="size-3" /> Pinned
@@ -169,6 +180,14 @@ function BroadcastRow({
             )}
           </div>
           {plainSnippet && <p className="mt-0.5 line-clamp-2 text-xs text-muted">{plainSnippet}</p>}
+          {item.voice_id && (
+            <audio
+              controls
+              preload="none"
+              src={apiUrl(`/voices/${item.voice_id}`)}
+              className="mt-2 h-8 max-w-xs"
+            />
+          )}
           <p className="mt-1 text-xs text-muted">
             {item.scheduled_at && item.status === 'pending' ? (
               <>
@@ -276,6 +295,8 @@ export default function Broadcasts() {
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [imageId, setImageId] = useState<number | null>(null);
+  const [voiceId, setVoiceId] = useState<number | null>(null);
+  const [voiceDuration, setVoiceDuration] = useState<number | null>(null);
   const [buttons, setButtons] = useState<Button_[]>([]);
   const [timing, setTiming] = useState<'now' | 'later'>('now');
   const [scheduledLocal, setScheduledLocal] = useState(defaultScheduleDate);
@@ -330,6 +351,7 @@ export default function Broadcasts() {
           templateId: contentMode === 'template' ? Number(templateId) : null,
           body: contentMode === 'custom' ? body : '',
           imageId: contentMode === 'custom' ? imageId : null,
+          voiceId,
           buttons: contentMode === 'custom' ? buttons : [],
           disableNotification,
           pinMessage,
@@ -348,6 +370,8 @@ export default function Broadcasts() {
       setTitle('');
       setBody('');
       setImageId(null);
+      setVoiceId(null);
+      setVoiceDuration(null);
       setButtons([]);
       setSelectedGroups([]);
       setTiming('now');
@@ -361,7 +385,7 @@ export default function Broadcasts() {
 
   const canSubmit =
     selectedGroups.length > 0 &&
-    (contentMode === 'template' ? Boolean(templateId) : Boolean(body.trim())) &&
+    (contentMode === 'template' ? Boolean(templateId) : Boolean(body.trim() || voiceId)) &&
     bodyLength <= 4096;
 
   const submit = (e: FormEvent) => {
@@ -373,7 +397,7 @@ export default function Broadcasts() {
     <>
       <PageHeader
         title="Group broadcasts"
-        subtitle="Post rich messages, images, emojis, and link buttons directly into your selected Telegram groups"
+        subtitle="Post rich messages, voice notes, images, emojis, and link buttons directly into your selected Telegram groups"
         actions={
           canWrite && (
             <div className="flex gap-1 rounded-xl bg-subtle p-1">
@@ -526,7 +550,7 @@ export default function Broadcasts() {
                 <div>
                   <h2 className="font-semibold">2. Compose broadcast message</h2>
                   <p className="mt-0.5 text-xs text-muted">
-                    Create a custom post with rich formatting, images & link buttons, or reuse an existing template.
+                    Create a custom post with rich text, voice notes, images &amp; link buttons, or reuse an existing template.
                   </p>
                 </div>
                 <div className="flex gap-1 rounded-xl bg-subtle p-1">
@@ -564,39 +588,68 @@ export default function Broadcasts() {
               </Field>
 
               {contentMode === 'template' ? (
-                <Field label="Choose template">
-                  <select
-                    className="field"
-                    aria-label="Template for broadcast"
-                    value={templateId}
-                    onChange={(e) => setTemplateId(e.target.value)}
-                    required
+                <>
+                  <Field label="Choose template">
+                    <select
+                      className="field"
+                      aria-label="Template for broadcast"
+                      value={templateId}
+                      onChange={(e) => setTemplateId(e.target.value)}
+                      required
+                    >
+                      <option value="">Choose a template…</option>
+                      {(templates.data ?? []).map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                          {t.image_id ? ' (with image)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field
+                    label="Voice note (optional)"
+                    hint="Optionally record or upload a voice note to post right along with this template."
                   >
-                    <option value="">Choose a template…</option>
-                    {(templates.data ?? []).map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.name}
-                        {t.image_id ? ' (with image)' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
+                    <VoiceRecorder
+                      voiceId={voiceId}
+                      durationSec={voiceDuration}
+                      onChange={(id, dur) => {
+                        setVoiceId(id);
+                        setVoiceDuration(dur);
+                      }}
+                    />
+                  </Field>
+                </>
               ) : (
                 <>
+                  <Field
+                    label="Voice note (optional)"
+                    hint="Record your voice live or upload an audio file. You can send a voice note alone or together with text/images."
+                  >
+                    <VoiceRecorder
+                      voiceId={voiceId}
+                      durationSec={voiceDuration}
+                      onChange={(id, dur) => {
+                        setVoiceId(id);
+                        setVoiceDuration(dur);
+                      }}
+                    />
+                  </Field>
+
                   <Field label="Image (optional)">
                     <ImageUpload imageId={imageId} onChange={setImageId} />
                   </Field>
 
                   <Field
-                    label="Message"
+                    label={voiceId ? 'Caption / Message (optional)' : 'Message'}
                     counter={
                       <span className={cx('text-xs tabular-nums', bodyLength > 4096 ? 'text-rose-500' : 'text-muted')}>
                         {bodyLength} / 4096
                       </span>
                     }
                     hint={
-                      imageId && bodyLength > 1024
-                        ? 'More than 1024 characters: the image and text will post as two consecutive messages.'
+                      (imageId || voiceId) && bodyLength > 1024
+                        ? 'More than 1024 characters: the media and text will post as two consecutive messages.'
                         : 'Format with bold, italic, underline, strikethrough, spoiler, quote, code, links, emojis, or {group_name}.'
                     }
                   >
@@ -605,7 +658,7 @@ export default function Broadcasts() {
                       rows={7}
                       value={body}
                       onChange={setBody}
-                      placeholder="Write your group announcement…"
+                      placeholder={voiceId ? 'Optional caption under your voice note…' : 'Write your group announcement…'}
                     />
                   </Field>
 
@@ -762,6 +815,8 @@ export default function Broadcasts() {
               botName={status.data?.bot?.name ?? 'Your Bot'}
               body={previewBody}
               imageUrl={previewImageId ? apiUrl(`/images/${previewImageId}`) : null}
+              voiceUrl={voiceId ? apiUrl(`/voices/${voiceId}`) : null}
+              voiceDuration={voiceDuration}
               buttons={previewButtons}
             />
             <p className="mt-3 text-center text-xs text-muted">

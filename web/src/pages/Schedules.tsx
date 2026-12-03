@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, CalendarClock, Clock, Plus, Repeat, Trash2, Users, XCircle } from 'lucide-react';
+import { Bot, CalendarClock, Clock, Mic, Plus, Repeat, Trash2, Users, XCircle } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useBots } from '../components/Layout';
 import { MessageInput } from '../components/MessageInput';
+import { VoiceRecorder, formatDuration } from '../components/VoiceRecorder';
 import { useToast } from '../components/toast';
 import { Badge, Button, ConfirmButton, EmptyState, ErrorBox, Field, Modal, PageHeader, Skeleton, StatusBadge } from '../components/ui';
-import { api, query } from '../lib/api';
+import { api, apiUrl, query } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { dateTime } from '../lib/format';
 import type { Group, ScheduledMessage, Template } from '../lib/types';
@@ -46,9 +47,11 @@ function CreateScheduleModal({
   const approvedGroups = groups.filter((g) => g.is_approved);
 
   const [chatId, setChatId] = useState<string>('');
-  const [mode, setMode] = useState<'template' | 'custom'>('template');
+  const [mode, setMode] = useState<'template' | 'custom' | 'voice'>('template');
   const [templateId, setTemplateId] = useState<string>('');
   const [customText, setCustomText] = useState('');
+  const [voiceId, setVoiceId] = useState<number | null>(null);
+  const [voiceDuration, setVoiceDuration] = useState<number | null>(null);
   const [scheduledLocal, setScheduledLocal] = useState(defaultScheduleDate);
   const [repeatMode, setRepeatMode] = useState<'once' | 'daily'>('once');
 
@@ -74,7 +77,8 @@ function CreateScheduleModal({
         body: {
           chatId: Number(chatId),
           templateId: mode === 'template' ? Number(templateId) : null,
-          customText: mode === 'custom' ? customText.trim() : '',
+          customText: mode === 'template' ? '' : customText.trim(),
+          voiceId,
           scheduledAt: when.toISOString(),
           repeatMode,
         },
@@ -83,6 +87,8 @@ function CreateScheduleModal({
     onSuccess: () => {
       toast.success('Message scheduled');
       setCustomText('');
+      setVoiceId(null);
+      setVoiceDuration(null);
       setRepeatMode('once');
       client.invalidateQueries({ queryKey: ['schedules'] });
       onClose();
@@ -136,38 +142,92 @@ function CreateScheduleModal({
             >
               Custom message
             </button>
+            <button
+              type="button"
+              onClick={() => setMode('voice')}
+              className={`flex-1 rounded-lg py-1.5 text-xs font-medium inline-flex items-center justify-center gap-1 ${mode === 'voice' ? 'bg-surface text-ink shadow-sm' : 'text-muted hover:text-ink'}`}
+            >
+              <Mic className="size-3.5" />
+              Voice note
+            </button>
           </div>
         </Field>
 
         {mode === 'template' ? (
-          <Field label="Template">
-            <select
-              className="field"
-              aria-label="Template"
-              value={templateId}
-              onChange={(e) => setTemplateId(e.target.value)}
-              required
-            >
-              <option value="">Choose a template…</option>
-              {templates.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                  {t.is_active ? '' : ' (turned off)'}
-                </option>
-              ))}
-            </select>
-          </Field>
+          <>
+            <Field label="Template">
+              <select
+                className="field"
+                aria-label="Template"
+                value={templateId}
+                onChange={(e) => setTemplateId(e.target.value)}
+                required
+              >
+                <option value="">Choose a template…</option>
+                {templates.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                    {t.is_active ? '' : ' (turned off)'}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Voice note (optional)" hint="Optionally attach a voice note sent right after the template.">
+              <VoiceRecorder
+                voiceId={voiceId}
+                durationSec={voiceDuration}
+                onChange={(id, dur) => {
+                  setVoiceId(id);
+                  setVoiceDuration(dur);
+                }}
+              />
+            </Field>
+          </>
+        ) : mode === 'voice' ? (
+          <>
+            <Field label="Voice note" hint="Record your voice right here or upload an audio file. Sent as a native Telegram voice note.">
+              <VoiceRecorder
+                voiceId={voiceId}
+                durationSec={voiceDuration}
+                onChange={(id, dur) => {
+                  setVoiceId(id);
+                  setVoiceDuration(dur);
+                }}
+              />
+            </Field>
+            <Field label="Caption (optional)" hint="Optional formatted text sent along with the voice note. Placeholders like {first_name} work too.">
+              <MessageInput
+                label="Voice note caption"
+                rows={3}
+                value={customText}
+                onChange={setCustomText}
+                placeholder="Optional caption under your voice note…"
+              />
+            </Field>
+          </>
         ) : (
-          <Field label="Message text" hint="Use the formatting toolbar for bold, italic, links, quotes, spoilers, and placeholders.">
-            <MessageInput
-              label="Scheduled message text"
-              rows={5}
-              value={customText}
-              onChange={setCustomText}
-              placeholder="Write the message to send to all reachable members of this group…"
-              required
-            />
-          </Field>
+          <>
+            <Field label="Message text" hint="Use the formatting toolbar for bold, italic, links, quotes, spoilers, and placeholders.">
+              <MessageInput
+                label="Scheduled message text"
+                rows={5}
+                value={customText}
+                onChange={setCustomText}
+                placeholder="Write the message to send to all reachable members of this group…"
+                required={!voiceId}
+              />
+            </Field>
+            <Field label="Voice note (optional)" hint="Optionally record or attach a voice note with this message.">
+              <VoiceRecorder
+                voiceId={voiceId}
+                durationSec={voiceDuration}
+                onChange={(id, dur) => {
+                  setVoiceId(id);
+                  setVoiceDuration(dur);
+                }}
+              />
+            </Field>
+          </>
         )}
 
         <Field label="Date & time (your local time)">
@@ -224,7 +284,14 @@ function CreateScheduleModal({
             type="submit"
             icon={CalendarClock}
             loading={create.isPending}
-            disabled={!chatId || (mode === 'template' ? !templateId : !customText.trim())}
+            disabled={
+              !chatId ||
+              (mode === 'template'
+                ? !templateId
+                : mode === 'voice'
+                  ? !voiceId
+                  : !customText.trim() && !voiceId)
+            }
           >
             Schedule message
           </Button>
@@ -268,7 +335,7 @@ export default function Schedules() {
     <>
       <PageHeader
         title="Scheduled messages"
-        subtitle="Send a template or message to all reachable members of a group at a scheduled time"
+        subtitle="Send a template, text message, or voice note to all reachable members of a group at a scheduled time"
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {botList.length > 1 && (
@@ -336,7 +403,7 @@ export default function Schedules() {
             {schedules.data!.map((s) => (
               <li key={s.id} className="flex flex-wrap items-start gap-3 px-4 py-3.5">
                 <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent">
-                  <Clock className="size-5" />
+                  {s.voice_id ? <Mic className="size-5" /> : <Clock className="size-5" />}
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
@@ -348,6 +415,11 @@ export default function Schedules() {
                       </Badge>
                     )}
                     <StatusBadge value={s.status} />
+                    {s.voice_id && (
+                      <Badge tone="blue">
+                        <Mic className="size-3" /> Voice{s.voice_duration_sec ? ` ${formatDuration(s.voice_duration_sec)}` : ''}
+                      </Badge>
+                    )}
                     {s.repeat_mode === 'daily' && (
                       <Badge tone="blue">
                         <Repeat className="size-3" />
@@ -355,9 +427,19 @@ export default function Schedules() {
                       </Badge>
                     )}
                   </div>
-                  <p className="mt-0.5 truncate text-sm text-muted">
-                    {s.template_name ? `Template: ${s.template_name}` : s.custom_text}
-                  </p>
+                  {(s.template_name || s.custom_text) && (
+                    <p className="mt-0.5 truncate text-sm text-muted">
+                      {s.template_name ? `Template: ${s.template_name}` : s.custom_text}
+                    </p>
+                  )}
+                  {s.voice_id && (
+                    <audio
+                      controls
+                      preload="none"
+                      src={apiUrl(`/voices/${s.voice_id}`)}
+                      className="mt-2 h-8 max-w-xs"
+                    />
+                  )}
                   <p className="mt-1 text-xs text-muted">
                     Scheduled for <b className="text-ink">{dateTime(s.scheduled_at)}</b>
                     {s.created_by_username && ` · by ${s.created_by_username}`}

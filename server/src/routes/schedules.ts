@@ -4,18 +4,20 @@ import { recordAudit } from '../audit.js';
 import { buildVars, render, TEXT_LIMIT } from '../format.js';
 import { canAccessGroup, canAccessTemplate, hasGlobalScope } from '../rbac.js';
 import { ApiError, idParam, type Deps } from './common.js';
+import { canUseVoice } from './voices.js';
 
 const createScheduleSchema = z
   .object({
     chatId: z.coerce.number().int(),
     templateId: z.number().int().nullable().default(null),
     customText: z.string().trim().max(8000).default(''),
+    voiceId: z.number().int().nullable().default(null),
     scheduledAt: z.string().datetime({ offset: true, message: 'Pick a valid date and time' }),
     repeatMode: z.enum(['once', 'daily']).default('once'),
   })
   .superRefine((v, ctx) => {
-    if (v.templateId === null && !v.customText.trim()) {
-      ctx.addIssue({ code: 'custom', message: 'Choose a template or write a message' });
+    if (v.templateId === null && !v.customText.trim() && v.voiceId === null) {
+      ctx.addIssue({ code: 'custom', message: 'Choose a template, write a message, or attach a voice note' });
     }
     if (v.templateId === null && v.customText.trim()) {
       const longest = buildVars({ first_name: 'x'.repeat(64), last_name: 'x'.repeat(64) }, 'x'.repeat(128));
@@ -30,11 +32,13 @@ const createScheduleSchema = z
 export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
   const select = `
     SELECT s.*, g.title AS group_title, b.name AS bot_name, b.username AS bot_username,
-      t.name AS template_name, a.username AS created_by_username
+      t.name AS template_name, a.username AS created_by_username,
+      v.duration_sec AS voice_duration_sec
     FROM scheduled_messages s
     JOIN groups g ON g.chat_id = s.chat_id AND g.deleted_at IS NULL
     LEFT JOIN bots b ON b.id = s.bot_id
     LEFT JOIN templates t ON t.id = s.template_id AND t.deleted_at IS NULL
+    LEFT JOIN voices v ON v.id = s.voice_id AND v.deleted_at IS NULL
     LEFT JOIN admins a ON a.id = s.created_by_admin_id
   `;
 
@@ -101,6 +105,9 @@ export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
         throw new ApiError(400, 'That template is not available for your account');
       }
     }
+    if (body.voiceId !== null && !(await canUseVoice(db, admin, body.voiceId))) {
+      throw new ApiError(400, 'The attached voice note is no longer available. Please record or upload it again.');
+    }
 
     const scheduledDate = new Date(body.scheduledAt);
     if (Number.isNaN(scheduledDate.getTime())) {
@@ -108,13 +115,14 @@ export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
     }
 
     const created = await db.one<{ id: number }>(
-      `INSERT INTO scheduled_messages (bot_id, chat_id, template_id, custom_text, scheduled_at, repeat_mode, created_by_admin_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+      `INSERT INTO scheduled_messages (bot_id, chat_id, template_id, custom_text, voice_id, scheduled_at, repeat_mode, created_by_admin_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
       [
         botId,
         body.chatId,
         body.templateId,
         body.templateId !== null ? '' : body.customText,
+        body.voiceId,
         scheduledDate,
         body.repeatMode,
         admin.id,
@@ -125,7 +133,15 @@ export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
     await recordAudit(db, req, {
       action: 'schedule.created',
       category: 'schedules',
-      summary: `Scheduled ${body.repeatMode} ${row?.template_name ? `template "${row.template_name}"` : 'custom message'} for "${row?.group_title ?? body.chatId}"`,
+      summary: `Scheduled ${body.repeatMode} ${
+        row?.template_name
+          ? `template "${row.template_name}"${body.voiceId ? ' + voice note' : ''}`
+          : body.voiceId && !body.customText.trim()
+            ? 'voice note'
+            : body.voiceId
+              ? 'message + voice note'
+              : 'custom message'
+      } for "${row?.group_title ?? body.chatId}"`,
       targetType: 'schedule',
       targetId: created!.id,
       targetLabel: row?.group_title ?? String(body.chatId),
@@ -134,6 +150,7 @@ export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
         botId,
         templateId: body.templateId,
         templateName: row?.template_name ?? null,
+        hasVoice: Boolean(body.voiceId),
         scheduledAt: scheduledDate.toISOString(),
         repeatMode: body.repeatMode,
       },

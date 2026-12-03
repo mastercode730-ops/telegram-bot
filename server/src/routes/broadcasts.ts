@@ -5,6 +5,7 @@ import type { Broadcaster } from '../broadcaster.js';
 import { buildVars, render, TEXT_LIMIT } from '../format.js';
 import { canAccessGroup, canAccessTemplate, hasGlobalScope, type AuthAdmin } from '../rbac.js';
 import { ApiError, idParam, type Deps } from './common.js';
+import { canUseVoice } from './voices.js';
 
 const buttonUrl = z
   .string()
@@ -19,6 +20,7 @@ const createBroadcastSchema = z
     templateId: z.number().int().nullable().default(null),
     body: z.string().trim().max(8000).default(''),
     imageId: z.number().int().nullable().default(null),
+    voiceId: z.number().int().nullable().default(null),
     buttons: z
       .array(z.object({ text: z.string().trim().min(1, 'Every button needs a label').max(64), url: buttonUrl }))
       .max(6)
@@ -28,8 +30,8 @@ const createBroadcastSchema = z
     scheduledAt: z.string().datetime({ offset: true, message: 'Pick a valid date and time' }).nullable().default(null),
   })
   .superRefine((v, ctx) => {
-    if (v.templateId === null && !v.body.trim()) {
-      ctx.addIssue({ code: 'custom', message: 'Choose a template or write a broadcast message' });
+    if (v.templateId === null && !v.body.trim() && v.voiceId === null) {
+      ctx.addIssue({ code: 'custom', message: 'Choose a template, write a message, or attach a voice note' });
     }
     if (v.templateId === null && v.body.trim()) {
       const longest = buildVars({}, 'x'.repeat(128));
@@ -114,9 +116,11 @@ export function broadcastRoutes(app: FastifyInstance, { db }: Deps, broadcaster:
     }
 
     return {
-      sql: `SELECT bc.*, t.name AS template_name, a.username AS created_by_username, ${deliveriesSub}
+      sql: `SELECT bc.*, t.name AS template_name, a.username AS created_by_username,
+              v.duration_sec AS voice_duration_sec, ${deliveriesSub}
             FROM broadcasts bc
             LEFT JOIN templates t ON t.id = bc.template_id AND t.deleted_at IS NULL
+            LEFT JOIN voices v ON v.id = bc.voice_id AND v.deleted_at IS NULL
             LEFT JOIN admins a ON a.id = bc.created_by_admin_id
             WHERE ${whereParts.join(' AND ')}
             ORDER BY bc.id DESC
@@ -153,8 +157,13 @@ export function broadcastRoutes(app: FastifyInstance, { db }: Deps, broadcaster:
 
     let body = input.body;
     let imageId = input.imageId;
+    const voiceId = input.voiceId;
     let buttons = input.buttons;
     let title = input.title;
+
+    if (voiceId !== null && !(await canUseVoice(db, admin, voiceId))) {
+      throw new ApiError(400, 'The attached voice note is no longer available. Please record or upload it again.');
+    }
 
     if (input.templateId !== null) {
       if (!(await canAccessTemplate(db, admin, input.templateId))) {
@@ -177,7 +186,7 @@ export function broadcastRoutes(app: FastifyInstance, { db }: Deps, broadcaster:
       }
       if (!title) {
         const plain = body.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
-        title = plain.slice(0, 60) || 'Group broadcast';
+        title = plain.slice(0, 60) || (voiceId ? 'Voice broadcast' : 'Group broadcast');
       }
     }
 
@@ -190,13 +199,14 @@ export function broadcastRoutes(app: FastifyInstance, { db }: Deps, broadcaster:
     const createdId = await db.tx(async (q) => {
       const [bc] = await q.query<{ id: number }>(
         `INSERT INTO broadcasts
-           (title, template_id, body, image_id, buttons, disable_notification, pin_message, scheduled_at, total_groups, created_by_admin_id)
-         VALUES ($1, $2, $3, $4, $5::text::jsonb, $6, $7, $8, $9, $10) RETURNING id`,
+           (title, template_id, body, image_id, voice_id, buttons, disable_notification, pin_message, scheduled_at, total_groups, created_by_admin_id)
+         VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7, $8, $9, $10, $11) RETURNING id`,
         [
           title,
           input.templateId,
           body,
           imageId,
+          voiceId,
           JSON.stringify(buttons),
           input.disableNotification,
           input.pinMessage,
@@ -224,6 +234,7 @@ export function broadcastRoutes(app: FastifyInstance, { db }: Deps, broadcaster:
       meta: {
         templateId: input.templateId,
         hasImage: Boolean(imageId),
+        hasVoice: Boolean(voiceId),
         buttonCount: buttons.length,
         groupIds: targetGroups.map((g) => g.chat_id),
         groupTitles: targetGroups.map((g) => g.title),
