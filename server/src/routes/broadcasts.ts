@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { recordAudit } from '../audit.js';
 import type { Broadcaster } from '../broadcaster.js';
 import { buildVars, render, TEXT_LIMIT } from '../format.js';
-import { canAccessGroup, canAccessTemplate, isSuperAdmin, type AuthAdmin } from '../rbac.js';
+import { canAccessGroup, canAccessTemplate, hasGlobalScope, type AuthAdmin } from '../rbac.js';
 import { ApiError, idParam, type Deps } from './common.js';
 
 const buttonUrl = z
@@ -43,7 +43,7 @@ const createBroadcastSchema = z
 
 export function broadcastRoutes(app: FastifyInstance, { db }: Deps, broadcaster: Broadcaster) {
   const canUseImage = async (admin: AuthAdmin, imageId: number) => {
-    if (isSuperAdmin(admin)) {
+    if (hasGlobalScope(admin)) {
       return Boolean(await db.one('SELECT 1 FROM images WHERE id = $1 AND deleted_at IS NULL', [imageId]));
     }
     return Boolean(
@@ -67,7 +67,7 @@ export function broadcastRoutes(app: FastifyInstance, { db }: Deps, broadcaster:
   };
 
   const selectBroadcast = (admin: AuthAdmin, botFilter: number | null, singleId?: number) => {
-    const superAdmin = isSuperAdmin(admin);
+    const superAdmin = hasGlobalScope(admin);
     const deliveriesSub = `COALESCE((
       SELECT json_agg(json_build_object(
         'id', d.id,
@@ -251,7 +251,7 @@ export function broadcastRoutes(app: FastifyInstance, { db }: Deps, broadcaster:
       [id],
     );
     if (!bc) throw new ApiError(404, 'Broadcast not found');
-    if (!isSuperAdmin(req.admin!) && bc.created_by_admin_id !== req.admin!.id) {
+    if (!hasGlobalScope(req.admin!) && bc.created_by_admin_id !== req.admin!.id) {
       throw new ApiError(403, 'You do not have access to cancel this broadcast');
     }
     if (bc.status !== 'pending') {

@@ -2,8 +2,14 @@ import type { FastifyRequest } from 'fastify';
 import type { Db } from './db.js';
 import { ApiError } from './routes/common.js';
 
-export const ROLES = ['super_admin', 'admin'] as const;
+export const ROLES = ['super_admin', 'manager', 'admin'] as const;
 export type Role = (typeof ROLES)[number];
+
+export const ROLE_DISPLAY_NAMES: Record<Role, string> = {
+  super_admin: 'Super Admin',
+  manager: 'Manager',
+  admin: 'Admin',
+};
 
 export const PERMISSIONS = [
   'templates:read',
@@ -44,6 +50,7 @@ export interface AuthAdmin {
 
 const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
   super_admin: PERMISSIONS,
+  manager: PERMISSIONS.filter((p) => p !== 'bots:manage'),
   admin: [
     'templates:read',
     'templates:write',
@@ -103,8 +110,17 @@ export function isSuperAdmin(admin: Pick<AuthAdmin, 'role'>): boolean {
   return admin.role === 'super_admin';
 }
 
+export function isManager(admin: Pick<AuthAdmin, 'role'>): boolean {
+  return admin.role === 'manager';
+}
+
+/** True for Super Admin and Manager — both have platform-wide operational visibility (groups, chats, members, templates, logs). */
+export function hasGlobalScope(admin: Pick<AuthAdmin, 'role'>): boolean {
+  return admin.role === 'super_admin' || admin.role === 'manager';
+}
+
 export function canViewMemberDetails(admin: Pick<AuthAdmin, 'role' | 'can_view_member_details'>): boolean {
-  return isSuperAdmin(admin) || admin.can_view_member_details;
+  return hasGlobalScope(admin) || admin.can_view_member_details;
 }
 
 export function requirePermission(req: FastifyRequest, permission: Permission): void {
@@ -113,9 +129,9 @@ export function requirePermission(req: FastifyRequest, permission: Permission): 
   }
 }
 
-/** Checks if an admin has access to an active, approved group. Super Admins can access all active groups. */
+/** Checks if an admin has access to an active, approved group. Super Admins and Managers can access all active groups. */
 export async function canAccessGroup(db: Db, admin: AuthAdmin, chatId: number): Promise<boolean> {
-  if (isSuperAdmin(admin)) {
+  if (hasGlobalScope(admin)) {
     return Boolean(await db.one('SELECT 1 FROM groups WHERE chat_id = $1 AND deleted_at IS NULL', [chatId]));
   }
   return Boolean(
@@ -129,7 +145,7 @@ export async function canAccessGroup(db: Db, admin: AuthAdmin, chatId: number): 
 
 /** Checks if an admin can view/edit an active template (created by them, assigned to them, or used by one of their approved groups). */
 export async function canAccessTemplate(db: Db, admin: AuthAdmin, templateId: number): Promise<boolean> {
-  if (isSuperAdmin(admin)) {
+  if (hasGlobalScope(admin)) {
     return Boolean(await db.one('SELECT 1 FROM templates WHERE id = $1 AND deleted_at IS NULL', [templateId]));
   }
   return Boolean(
@@ -150,7 +166,7 @@ export async function canAccessTemplate(db: Db, admin: AuthAdmin, templateId: nu
 
 /** Checks if an admin can access an active member (via at least one active membership in their approved assigned groups). */
 export async function canAccessMember(db: Db, admin: AuthAdmin, telegramId: number): Promise<boolean> {
-  if (isSuperAdmin(admin)) {
+  if (hasGlobalScope(admin)) {
     return Boolean(await db.one('SELECT 1 FROM members WHERE telegram_id = $1 AND deleted_at IS NULL', [telegramId]));
   }
   return Boolean(

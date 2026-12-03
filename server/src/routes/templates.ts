@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
 import { buildVars, render, TEXT_LIMIT } from '../format.js';
-import { canAccessMember, isSuperAdmin, resolveMemberTelegramId, type AuthAdmin } from '../rbac.js';
+import { canAccessMember, hasGlobalScope, resolveMemberTelegramId, type AuthAdmin } from '../rbac.js';
 import { addLog } from '../store.js';
 import { describeError, sendTemplate, type TemplateRow } from '../telegram.js';
 import { DEFAULT_VERIFY_EMOJIS, DEFAULT_VERIFY_PROMPT, DEFAULT_VERIFY_WRONG } from '../updates.js';
@@ -66,7 +66,7 @@ function imageType(data: Buffer) {
 
 export function templateRoutes(app: FastifyInstance, { db, bots }: Deps) {
   const selectFor = (admin: AuthAdmin) => {
-    if (isSuperAdmin(admin)) {
+    if (hasGlobalScope(admin)) {
       return `SELECT t.*, a.username AS created_by_username,
         (SELECT count(*) FROM groups g WHERE g.template_id = t.id AND g.deleted_at IS NULL) AS group_count,
         (SELECT count(*) FROM message_logs l JOIN members mb ON mb.telegram_id = l.telegram_id
@@ -94,7 +94,7 @@ export function templateRoutes(app: FastifyInstance, { db, bots }: Deps) {
   )`;
 
   const getTemplate = async (admin: AuthAdmin, id: number) => {
-    const row = isSuperAdmin(admin)
+    const row = hasGlobalScope(admin)
       ? await db.one<TemplateRow>(`${selectFor(admin)} WHERE t.id = $1 AND t.deleted_at IS NULL`, [id])
       : await db.one<TemplateRow>(
           `${selectFor(admin)} WHERE t.id = $2 AND t.deleted_at IS NULL AND ${visiblePredicate('$1')}`,
@@ -109,7 +109,7 @@ export function templateRoutes(app: FastifyInstance, { db, bots }: Deps) {
   };
 
   async function canUseImage(admin: AuthAdmin, imageId: number) {
-    if (isSuperAdmin(admin)) {
+    if (hasGlobalScope(admin)) {
       return Boolean(await db.one('SELECT 1 FROM images WHERE id = $1 AND deleted_at IS NULL', [imageId]));
     }
     return Boolean(
@@ -156,7 +156,7 @@ export function templateRoutes(app: FastifyInstance, { db, bots }: Deps) {
 
   app.get('/templates', { config: { permission: 'templates:read' } }, (req) => {
     const admin = req.admin!;
-    if (isSuperAdmin(admin)) {
+    if (hasGlobalScope(admin)) {
       return db.query(`${selectFor(admin)} WHERE t.deleted_at IS NULL ORDER BY t.updated_at DESC`);
     }
     return db.query(

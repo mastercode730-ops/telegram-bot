@@ -7,7 +7,7 @@ import {
   canAccessGroup,
   canAccessMember,
   canViewMemberDetails,
-  isSuperAdmin,
+  hasGlobalScope,
   resolveMemberTelegramId,
   type AuthAdmin,
 } from '../rbac.js';
@@ -69,7 +69,7 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
 
     if (!botId) {
       // Pick the latest bot that exchanged messages with this person (scoped for Admins), or fall back to primary.
-      const latest = isSuperAdmin(admin)
+      const latest = hasGlobalScope(admin)
         ? await db.one<{ bot_id: number }>(
             'SELECT bot_id FROM chat_messages WHERE telegram_id = $1 AND deleted_at IS NULL AND bot_id IS NOT NULL ORDER BY id DESC LIMIT 1',
             [telegramId],
@@ -94,7 +94,7 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
           );
       botId = latest?.bot_id ?? null;
       if (!botId) {
-        const grp = isSuperAdmin(admin)
+        const grp = hasGlobalScope(admin)
           ? await db.one<{ bot_id: number }>(
               `SELECT g.bot_id FROM memberships x JOIN groups g ON g.chat_id = x.chat_id
                WHERE x.telegram_id = $1 AND x.deleted_at IS NULL AND g.deleted_at IS NULL AND g.bot_id IS NOT NULL
@@ -112,7 +112,7 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
       }
     }
 
-    if (!isSuperAdmin(admin)) {
+    if (!hasGlobalScope(admin)) {
       if (scopedGroupId) {
         const okGroup = await canAccessGroup(db, admin, scopedGroupId);
         if (!okGroup) throw new ApiError(403, 'You do not have access to this group chat');
@@ -148,7 +148,7 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
     const f = filters();
     f.add(`cm.direction = 'in' AND cm.read_at IS NULL AND cm.deleted_at IS NULL AND m.deleted_at IS NULL AND ?::boolean`, true);
     if (botId) f.add('cm.bot_id = ?', botId);
-    if (!isSuperAdmin(admin)) {
+    if (!hasGlobalScope(admin)) {
       f.add(
         `(
           (cm.group_chat_id IS NOT NULL AND EXISTS (
@@ -190,13 +190,13 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
         `(c.group_key = ? OR (c.group_key = 0 AND EXISTS (
            SELECT 1 FROM memberships mg
            JOIN groups gg ON gg.chat_id = mg.chat_id AND gg.deleted_at IS NULL
-           ${isSuperAdmin(admin) ? '' : `JOIN admin_groups mag ON mag.chat_id = mg.chat_id AND mag.admin_id = ${Number(admin.id)} AND gg.is_approved = true`}
+           ${hasGlobalScope(admin) ? '' : `JOIN admin_groups mag ON mag.chat_id = mg.chat_id AND mag.admin_id = ${Number(admin.id)} AND gg.is_approved = true`}
            WHERE mg.telegram_id = m.telegram_id AND mg.deleted_at IS NULL AND mg.chat_id = ?
          )))`,
         q.groupId,
       );
     }
-    if (!isSuperAdmin(admin)) {
+    if (!hasGlobalScope(admin)) {
       f.add(
         `(
           (c.group_key <> 0 AND EXISTS (
@@ -452,7 +452,7 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
       [id],
     );
     if (!row?.file_id) throw new ApiError(404, 'File not found');
-    if (!isSuperAdmin(req.admin!)) {
+    if (!hasGlobalScope(req.admin!)) {
       const ok = row.group_chat_id
         ? await canAccessGroup(db, req.admin!, Number(row.group_chat_id))
         : row.bot_id

@@ -7,7 +7,7 @@ import {
   adminHasPermission,
   canAccessGroup,
   canAccessTemplate,
-  isSuperAdmin,
+  hasGlobalScope,
   requirePermission,
   type AuthAdmin,
 } from '../rbac.js';
@@ -17,7 +17,7 @@ import { ApiError, connectedBot, idParam, type Deps } from './common.js';
 
 export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
   const list = (admin: AuthAdmin, opts: { chatId?: number | null; botId?: number | null } = {}) => {
-    const superAdmin = isSuperAdmin(admin);
+    const superAdmin = hasGlobalScope(admin);
     const chatId = opts.chatId ?? null;
     const botId = opts.botId ?? null;
     return db.query(
@@ -68,7 +68,7 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
     const chat = await api.getChat(ref);
     if (chat.type === 'private') throw new ApiError(400, 'That is a private chat, not a group or channel');
 
-    if (!isSuperAdmin(admin) && approve) {
+    if (!hasGlobalScope(admin) && approve) {
       const existing = await db.one<{ is_approved: boolean; deleted_at: Date | null }>(
         'SELECT is_approved, deleted_at FROM groups WHERE chat_id = $1',
         [chat.id],
@@ -104,7 +104,7 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
         'UPDATE groups SET bot_id = $2, is_approved = true, created_by_admin_id = COALESCE(created_by_admin_id, $3), updated_at = now() WHERE chat_id = $1',
         [chat.id, resolvedBotId, admin.id],
       );
-      if (!isSuperAdmin(admin)) {
+      if (!hasGlobalScope(admin)) {
         await db.query(
           'INSERT INTO admin_groups (admin_id, chat_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
           [admin.id, chat.id],
@@ -129,7 +129,7 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
       throw new ApiError(400, 'Enter a chat ID such as -1001234567890, or a public @username');
     }
     let targetBotId: number | null = botId ?? null;
-    if (!isSuperAdmin(admin)) {
+    if (!hasGlobalScope(admin)) {
       if (admin.max_groups <= 0) {
         throw new ApiError(403, 'Adding groups is disabled for your account (max groups limit is 0). Contact a Super Admin.');
       }

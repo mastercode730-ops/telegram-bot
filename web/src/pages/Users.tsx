@@ -196,11 +196,13 @@ function CreateUserModal({
   onClose,
   groups,
   templates,
+  canAssignElevatedRoles,
 }: {
   open: boolean;
   onClose: () => void;
   groups: Group[];
   templates: Template[];
+  canAssignElevatedRoles: boolean;
 }) {
   const toast = useToast();
   const client = useQueryClient();
@@ -304,13 +306,22 @@ function CreateUserModal({
           label="Role"
           hint={
             role === 'admin'
-              ? 'Client role: strictly limited to Super-Admin-assigned groups, permissions, and privacy settings.'
-              : 'Full owner access to all groups, templates, data, settings, and user management.'
+              ? 'Client role under Manager: scoped strictly to assigned groups, permissions, and privacy settings.'
+              : role === 'manager'
+                ? 'Operational role below Super Admin: manages groups, chats, templates, logs, and Admin accounts (no Bots menu or system settings).'
+                : 'Top-level owner access to all bots, groups, templates, data, settings, and user management.'
           }
         >
-          <select className="field" aria-label="Role" value={role} onChange={(e) => setRole(e.target.value as Role)}>
-            <option value="admin">Admin (client — restricted)</option>
-            <option value="super_admin">Super Admin (full access)</option>
+          <select
+            className="field"
+            aria-label="Role"
+            value={canAssignElevatedRoles ? role : 'admin'}
+            disabled={!canAssignElevatedRoles}
+            onChange={(e) => setRole(e.target.value as Role)}
+          >
+            <option value="admin">Admin (client — under Manager)</option>
+            {canAssignElevatedRoles && <option value="manager">Manager (below Super Admin — no Bots)</option>}
+            {canAssignElevatedRoles && <option value="super_admin">Super Admin (full access)</option>}
           </select>
         </Field>
 
@@ -516,7 +527,7 @@ function ResetPasswordModal({ target, onClose }: { target: AdminAccount | null; 
 }
 
 export default function Users() {
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, isSuperAdmin } = useAuth();
   const toast = useToast();
   const client = useQueryClient();
   const [creating, setCreating] = useState(false);
@@ -548,27 +559,46 @@ export default function Users() {
     <>
       <PageHeader
         title="Users & Roles"
-        subtitle="Control Super Admin and client Admin accounts, privacy visibility, scheduling, and group limits"
+        subtitle={
+          isSuperAdmin
+            ? 'Role hierarchy: Super Admin → Manager → Admin · Control accounts, privacy visibility, scheduling, and group limits'
+            : 'Manage Admin accounts under your Manager role, group limits, and permissions'
+        }
         actions={
           <Button icon={UserPlus} onClick={() => setCreating(true)}>
-            Add user
+            {isSuperAdmin ? 'Add user' : 'Add Admin'}
           </Button>
         }
       />
 
-      <div className="mb-6 grid gap-4 md:grid-cols-2">
+      <div className="mb-6 grid gap-4 md:grid-cols-3">
         <section className="card p-5">
           <div className="mb-3 flex items-center gap-2.5">
             <span className="grid size-8 place-items-center rounded-lg bg-blue-500/12 text-blue-600 dark:text-blue-300">
               <ShieldCheck className="size-4.5" />
             </span>
             <div>
-              <h2 className="text-sm font-semibold">Super Admin (Owner)</h2>
-              <p className="text-xs text-muted">Full bot, group, privacy, and portal control</p>
+              <h2 className="text-sm font-semibold">1. Super Admin (Top)</h2>
+              <p className="text-xs text-muted">Full system, Bots &amp; role control</p>
             </div>
           </div>
-          <p className="text-sm text-muted">
-            Controls everything: approves/connects Telegram groups, assigns groups &amp; templates, controls per-Admin user personal detail visibility, scheduling access, and group limits. Portal removals archive records safely in PostgreSQL.
+          <p className="text-xs text-muted">
+            Top-most authority: manages Telegram bots &amp; tokens, creates Managers and Admins, controls full Settings, and accesses all groups, chats, and logs.
+          </p>
+        </section>
+
+        <section className="card p-5">
+          <div className="mb-3 flex items-center gap-2.5">
+            <span className="grid size-8 place-items-center rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-300">
+              <ShieldCheck className="size-4.5" />
+            </span>
+            <div>
+              <h2 className="text-sm font-semibold">2. Manager</h2>
+              <p className="text-xs text-muted">Below Super Admin · No Bots menu</p>
+            </div>
+          </div>
+          <p className="text-xs text-muted">
+            Manages groups, templates, broadcasts, chats, logs, and Admin accounts below them. Settings includes only Change Password, Theme Mode, and Manage Users &amp; Roles.
           </p>
         </section>
 
@@ -578,21 +608,21 @@ export default function Users() {
               <Shield className="size-4.5" />
             </span>
             <div>
-              <h2 className="text-sm font-semibold">Admin (Client)</h2>
-              <p className="text-xs text-muted">Restricted strictly to Super-Admin-granted access</p>
+              <h2 className="text-sm font-semibold">3. Admin (Under Manager)</h2>
+              <p className="text-xs text-muted">Scoped client access</p>
             </div>
           </div>
-          <div className="grid gap-3 text-xs sm:grid-cols-2">
-            <ul className="space-y-1.5">
-              {ADMIN_ALLOWED.map((item) => (
+          <div className="space-y-2 text-xs">
+            <ul className="space-y-1">
+              {ADMIN_ALLOWED.slice(0, 2).map((item) => (
                 <li key={item} className="flex items-start gap-1.5 text-ink">
                   <Check className="mt-0.5 size-3.5 shrink-0 text-emerald-500" />
                   <span>{item}</span>
                 </li>
               ))}
             </ul>
-            <ul className="space-y-1.5">
-              {ADMIN_RESTRICTED.map((item) => (
+            <ul className="space-y-1">
+              {ADMIN_RESTRICTED.slice(0, 2).map((item) => (
                 <li key={item} className="flex items-start gap-1.5 text-muted">
                   <X className="mt-0.5 size-3.5 shrink-0 text-rose-500" />
                   <span>{item}</span>
@@ -648,7 +678,9 @@ export default function Users() {
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="truncate text-sm font-semibold">{account.username}</span>
-                      <Badge tone={account.role === 'super_admin' ? 'blue' : 'gray'}>{ROLE_LABELS[account.role]}</Badge>
+                      <Badge tone={account.role === 'super_admin' ? 'blue' : account.role === 'manager' ? 'green' : 'gray'}>
+                        {ROLE_LABELS[account.role]}
+                      </Badge>
                       {isSelf && <Badge tone="green">You</Badge>}
                       {account.role === 'admin' && (
                         <>
@@ -698,17 +730,20 @@ export default function Users() {
                       </Button>
                     )}
 
-                    <select
-                      className="field w-auto py-1.5 text-xs"
-                      aria-label={`Role for ${account.username}`}
-                      value={account.role}
-                      disabled={lockRole || changeRole.isPending}
-                      title={isSelf ? 'You cannot change your own role' : isLastSuper ? 'At least one Super Admin must remain' : 'Change role'}
-                      onChange={(e) => changeRole.mutate({ id: account.id, role: e.target.value as Role })}
-                    >
-                      <option value="admin">Admin</option>
-                      <option value="super_admin">Super Admin</option>
-                    </select>
+                    {isSuperAdmin && (
+                      <select
+                        className="field w-auto py-1.5 text-xs"
+                        aria-label={`Role for ${account.username}`}
+                        value={account.role}
+                        disabled={lockRole || changeRole.isPending}
+                        title={isSelf ? 'You cannot change your own role' : isLastSuper ? 'At least one Super Admin must remain' : 'Change role'}
+                        onChange={(e) => changeRole.mutate({ id: account.id, role: e.target.value as Role })}
+                      >
+                        <option value="admin">Admin</option>
+                        <option value="manager">Manager</option>
+                        <option value="super_admin">Super Admin</option>
+                      </select>
+                    )}
 
                     <Button variant="secondary" size="sm" icon={KeyRound} onClick={() => setResetTarget(account)}>
                       Reset password
@@ -748,6 +783,7 @@ export default function Users() {
         onClose={() => setCreating(false)}
         groups={groups.data ?? []}
         templates={templates.data ?? []}
+        canAssignElevatedRoles={isSuperAdmin}
       />
       <AccessModal
         target={accessTarget}

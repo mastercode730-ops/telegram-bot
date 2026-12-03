@@ -6,12 +6,15 @@ import type { AuthUser, Permission, Role } from './types';
 
 export const ROLE_LABELS: Record<Role, string> = {
   super_admin: 'Super Admin',
+  manager: 'Manager',
   admin: 'Admin',
 };
 
 interface AuthContextValue {
   user: AuthUser;
   isSuperAdmin: boolean;
+  isManager: boolean;
+  hasGlobalScope: boolean;
   canViewMemberDetails: boolean;
   canScheduleMessages: boolean;
   can: (permission: Permission) => boolean;
@@ -24,8 +27,10 @@ export function AuthProvider({ user, children }: { user: AuthUser; children: Rea
     () => ({
       user,
       isSuperAdmin: user.role === 'super_admin',
-      canViewMemberDetails: user.role === 'super_admin' || user.canViewMemberDetails,
-      canScheduleMessages: user.role === 'super_admin' || user.canScheduleMessages,
+      isManager: user.role === 'manager',
+      hasGlobalScope: user.role === 'super_admin' || user.role === 'manager',
+      canViewMemberDetails: user.role !== 'admin' || user.canViewMemberDetails,
+      canScheduleMessages: user.role !== 'admin' || user.canScheduleMessages,
       can: (permission) => user.permissions.includes(permission),
     }),
     [user],

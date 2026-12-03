@@ -161,7 +161,7 @@ function Sidebar({ onNavigate, onLogout, id }: { onNavigate?: () => void; onLogo
           <div className="min-w-0 flex-1">
             <p className="truncate text-xs font-semibold leading-tight">{user.username}</p>
             <div className="mt-1">
-              <Badge tone={isSuperAdmin ? 'blue' : 'gray'}>{ROLE_LABELS[user.role]}</Badge>
+              <Badge tone={isSuperAdmin ? 'blue' : user.role === 'manager' ? 'green' : 'gray'}>{ROLE_LABELS[user.role]}</Badge>
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-0.5">

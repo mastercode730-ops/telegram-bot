@@ -1,6 +1,6 @@
 export type Reachability = 'reachable' | 'not_started' | 'blocked';
 
-export type Role = 'super_admin' | 'admin';
+export type Role = 'super_admin' | 'manager' | 'admin';
 
 export type Permission =
   | 'templates:read'

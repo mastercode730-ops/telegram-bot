@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { canViewMemberDetails, hasPermission, isSuperAdmin } from '../rbac.js';
+import { canViewMemberDetails, hasGlobalScope, isSuperAdmin } from '../rbac.js';
 import { filters, pageQuery, type Deps } from './common.js';
 
 function validTimeZone(tz: string) {
@@ -15,7 +15,7 @@ function validTimeZone(tz: string) {
 export function dashboardRoutes(app: FastifyInstance, { db, bots, config }: Deps) {
   app.get('/status', { config: { authenticated: true } }, async (req) => {
     const admin = req.admin!;
-    const rows = isSuperAdmin(admin)
+    const rows = hasGlobalScope(admin)
       ? await db.query<{ id: number; name: string; username: string | null; is_active: boolean }>(
           'SELECT id, name, username, is_active FROM bots WHERE deleted_at IS NULL ORDER BY id ASC',
         )
@@ -45,7 +45,7 @@ export function dashboardRoutes(app: FastifyInstance, { db, bots, config }: Deps
         online: onlineBots.length,
       },
     };
-    if (!hasPermission(admin.role, 'settings:manage')) return base;
+    if (!isSuperAdmin(admin)) return base;
     return {
       ...base,
       mode: config.BOT_MODE,
@@ -67,7 +67,7 @@ export function dashboardRoutes(app: FastifyInstance, { db, bots, config }: Deps
     const showDetails = canViewMemberDetails(admin);
     const botFilter = botId ?? null;
 
-    if (isSuperAdmin(admin)) {
+    if (hasGlobalScope(admin)) {
       const totals = await db.one(
         `SELECT
           (SELECT count(*) FROM members m WHERE m.deleted_at IS NULL AND (
@@ -221,7 +221,7 @@ export function dashboardRoutes(app: FastifyInstance, { db, bots, config }: Deps
     const f = filters();
     f.add('l.deleted_at IS NULL AND m.deleted_at IS NULL AND ?::boolean', true);
     if (q.botId) f.add('l.bot_id = ?', q.botId);
-    if (!isSuperAdmin(admin)) {
+    if (!hasGlobalScope(admin)) {
       f.add(
         `(EXISTS (
             SELECT 1 FROM admin_groups ag JOIN groups gx ON gx.chat_id = ag.chat_id

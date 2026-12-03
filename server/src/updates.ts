@@ -242,10 +242,10 @@ export function createUpdateHandler(db: Db, botId: number, bot: BotContext, work
       target = { id: owner.id, username: owner.username, max_groups: owner.max_groups };
     } else {
       // Shared (unassigned) bot:
-      // If a Super Admin linked to this Telegram account added the bot, leave it owned by Super Admin.
+      // If a Super Admin or Manager linked to this Telegram account added the bot, leave it owned by management.
       const matchedSuper = await db.one(
         `SELECT id FROM admins
-         WHERE role = 'super_admin' AND deleted_at IS NULL
+         WHERE role IN ('super_admin', 'manager') AND deleted_at IS NULL
            AND (telegram_id = $1 OR ($2::text IS NOT NULL AND lower(telegram_username) = lower($2)))
          LIMIT 1`,
         [actor.id, actorUsername],

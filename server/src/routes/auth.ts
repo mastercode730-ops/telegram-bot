@@ -8,7 +8,7 @@ import {
   hashPassword,
   verifyPassword,
 } from '../auth.js';
-import { canViewMemberDetails, permissionsForAdmin, type AuthAdmin } from '../rbac.js';
+import { canViewMemberDetails, hasGlobalScope, permissionsForAdmin, type AuthAdmin } from '../rbac.js';
 import { ApiError, type Deps } from './common.js';
 
 export const SESSION_COOKIE = 'session';
@@ -19,9 +19,9 @@ const authResponse = (user: AuthAdmin) => ({
   role: user.role,
   maxGroups: user.max_groups,
   canViewMemberDetails: canViewMemberDetails(user),
-  canScheduleMessages: user.role === 'super_admin' || user.can_schedule_messages,
-  canBroadcastGroups: user.role === 'super_admin' || user.can_broadcast_groups,
-  canManageGroupTemplates: user.role === 'super_admin' || user.can_manage_group_templates,
+  canScheduleMessages: hasGlobalScope(user) || user.can_schedule_messages,
+  canBroadcastGroups: hasGlobalScope(user) || user.can_broadcast_groups,
+  canManageGroupTemplates: hasGlobalScope(user) || user.can_manage_group_templates,
   permissions: permissionsForAdmin(user),
 });
 

@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
 import { decryptToken, encryptToken, maskToken } from '../crypto.js';
-import { isSuperAdmin } from '../rbac.js';
+import { isManager, isSuperAdmin } from '../rbac.js';
 import { createApi, describeError, type BotInfo } from '../telegram.js';
 import { ApiError, idParam, type Deps } from './common.js';
 
@@ -87,6 +87,28 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
          ORDER BY b.id ASC`,
       );
       return rows.map(formatSuperRow);
+    }
+
+    // Managers get a minimal non-sensitive bot list (for group/inbox filters & connecting groups) with NO tokens or management access.
+    if (isManager(admin)) {
+      const rows = await db.query<{
+        id: number;
+        name: string;
+        username: string | null;
+        first_name: string | null;
+        is_active: boolean;
+      }>('SELECT id, name, username, first_name, is_active FROM bots WHERE deleted_at IS NULL ORDER BY id ASC');
+      return rows.map((r) => {
+        const state = bots.runtimeState(r.id);
+        return {
+          id: r.id,
+          name: r.name,
+          username: state.bot?.username ?? r.username,
+          first_name: state.bot?.name ?? r.first_name,
+          is_active: r.is_active,
+          connected: r.is_active && state.connected,
+        };
+      });
     }
 
     // Admins only see bots assigned to them, bots linked to their approved groups,

@@ -23,12 +23,8 @@ ALTER TABLE admins ADD COLUMN IF NOT EXISTS role text;
 UPDATE admins SET role = 'super_admin' WHERE role IS NULL;
 ALTER TABLE admins ALTER COLUMN role SET DEFAULT 'admin';
 ALTER TABLE admins ALTER COLUMN role SET NOT NULL;
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'admins_role_check') THEN
-    ALTER TABLE admins ADD CONSTRAINT admins_role_check CHECK (role IN ('super_admin', 'admin'));
-  END IF;
-END $$;
+ALTER TABLE admins DROP CONSTRAINT IF EXISTS admins_role_check;
+ALTER TABLE admins ADD CONSTRAINT admins_role_check CHECK (role IN ('super_admin', 'manager', 'admin'));
 
 -- Per-admin group limit (defaults to 1), privacy & scheduling toggles, and soft-delete support.
 ALTER TABLE admins ADD COLUMN IF NOT EXISTS max_groups integer;

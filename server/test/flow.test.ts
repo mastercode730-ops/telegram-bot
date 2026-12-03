@@ -1704,6 +1704,104 @@ test('per-group separate private chats: same user clicking Group A and Group B o
   assert.equal((await request('GET', `/chats/${staff2RefId}?botId=1&groupId=-100602`, undefined, staff2Cookie)).status, 403);
 });
 
+test('role hierarchy (Super Admin -> Manager -> Admin): Manager has no Bots access, scoped Settings, and manages Admins only', async () => {
+  // Super Admin creates a Manager account.
+  const createMgr = await request('POST', '/users', {
+    username: 'ManagerTest',
+    password: 'Manager@123',
+    role: 'manager',
+  });
+  assert.equal(createMgr.status, 200, JSON.stringify(createMgr.body));
+  assert.equal(createMgr.body.role, 'manager');
+  const mgrId: number = createMgr.body.id;
+
+  // Manager signs in (use isolated IP to avoid sharing login rate limit with other tests).
+  const loginMgr = await app.inject({
+    method: 'POST',
+    url: '/api/auth/login',
+    remoteAddress: '10.0.0.41',
+    headers: { 'x-requested-with': 'admin' },
+    payload: { username: 'ManagerTest', password: 'Manager@123' },
+  });
+  assert.equal(loginMgr.statusCode, 200);
+  const mgrCookie = String(loginMgr.headers['set-cookie']).split(';')[0];
+
+  // Check /auth/me permissions: has settings:manage & users:manage, does NOT have bots:manage.
+  const meMgr = (await request('GET', '/auth/me', undefined, mgrCookie)).body;
+  assert.equal(meMgr.role, 'manager');
+  assert.equal(meMgr.permissions.includes('bots:manage'), false, 'Manager must NOT have bots:manage');
+  assert.equal(meMgr.permissions.includes('users:manage'), true, 'Manager must have users:manage');
+  assert.equal(meMgr.permissions.includes('settings:manage'), true, 'Manager must have settings:manage');
+  assert.equal(meMgr.permissions.includes('groups:manage'), true);
+
+  // Bots management endpoints are strictly 403 for Manager; GET /bots returns non-sensitive info without token_hint.
+  assert.equal(
+    (await request('POST', '/bots', { name: 'Mgr Bot', token: '999999:BAD_TOKEN' }, mgrCookie)).status,
+    403,
+  );
+  assert.equal((await request('PATCH', '/bots/1', { name: 'Hacked' }, mgrCookie)).status, 403);
+  assert.equal((await request('POST', '/bots/1/restart', undefined, mgrCookie)).status, 403);
+  assert.equal((await request('DELETE', '/bots/1', undefined, mgrCookie)).status, 403);
+  const mgrBots = await request('GET', '/bots', undefined, mgrCookie);
+  assert.equal(mgrBots.status, 200);
+  assert.equal(mgrBots.body.every((b: any) => !('token_hint' in b)), true, 'Manager must not receive token_hint');
+
+  // Status endpoint hides Super-Admin-only system fields (privacyText, database, mode) from Manager.
+  const mgrStatus = (await request('GET', '/status', undefined, mgrCookie)).body;
+  assert.equal('privacyText' in mgrStatus, false);
+  assert.equal('database' in mgrStatus, false);
+  assert.equal('mode' in mgrStatus, false);
+
+  // Users hierarchy: Manager ONLY sees Admin accounts, cannot create/promote/edit/delete Super Admin or Manager.
+  const mgrUsers = (await request('GET', '/users', undefined, mgrCookie)).body;
+  assert.ok(mgrUsers.length > 0);
+  assert.equal(mgrUsers.every((u: any) => u.role === 'admin'), true, 'Manager must only list Admin accounts');
+
+  assert.equal(
+    (await request('POST', '/users', { username: 'rogue_super', password: 'password123', role: 'super_admin' }, mgrCookie)).status,
+    403,
+  );
+  assert.equal(
+    (await request('POST', '/users', { username: 'rogue_mgr', password: 'password123', role: 'manager' }, mgrCookie)).status,
+    403,
+  );
+
+  // Manager CAN create, update, and remove an Admin account under them.
+  const createdSubAdmin = await request(
+    'POST',
+    '/users',
+    { username: 'sub_admin_1', password: 'password123', role: 'admin', maxGroups: 5 },
+    mgrCookie,
+  );
+  assert.equal(createdSubAdmin.status, 200, JSON.stringify(createdSubAdmin.body));
+  const subAdminId: number = createdSubAdmin.body.id;
+
+  // Manager cannot promote that Admin to Manager or Super Admin.
+  assert.equal((await request('PATCH', `/users/${subAdminId}`, { role: 'manager' }, mgrCookie)).status, 403);
+  assert.equal((await request('PATCH', `/users/${subAdminId}`, { role: 'super_admin' }, mgrCookie)).status, 403);
+  // Manager CAN update Admin settings (e.g. maxGroups).
+  assert.equal((await request('PATCH', `/users/${subAdminId}`, { maxGroups: 8 }, mgrCookie)).status, 200);
+  // Manager cannot edit or delete Super Admin (#1) or another Manager.
+  assert.equal((await request('PATCH', '/users/1', { password: 'password999' }, mgrCookie)).status, 403);
+  assert.equal((await request('DELETE', '/users/1', undefined, mgrCookie)).status, 403);
+  // Manager CAN soft-delete an Admin under them.
+  assert.equal((await request('DELETE', `/users/${subAdminId}`, undefined, mgrCookie)).status, 200);
+
+  // Manager has operational visibility over groups, dashboard, members, and audit logs.
+  assert.equal((await request('GET', '/groups', undefined, mgrCookie)).status, 200);
+  assert.equal((await request('GET', '/dashboard', undefined, mgrCookie)).status, 200);
+  assert.equal((await request('GET', '/audit-logs', undefined, mgrCookie)).status, 200);
+
+  // Manager CAN change their own password via Settings.
+  assert.equal(
+    (await request('POST', '/auth/password', { currentPassword: 'Manager@123', newPassword: 'Manager@456' }, mgrCookie)).status,
+    200,
+  );
+
+  // Super Admin can clean up ManagerTest.
+  assert.equal((await request('DELETE', `/users/${mgrId}`)).status, 200);
+});
+
 test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {
   const login1 = await request('POST', '/auth/login', { username: 'admin', password: 'password123' }, '');
   assert.equal(login1.status, 200);

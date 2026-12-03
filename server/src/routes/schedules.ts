@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
 import { buildVars, render, TEXT_LIMIT } from '../format.js';
-import { canAccessGroup, canAccessTemplate, isSuperAdmin } from '../rbac.js';
+import { canAccessGroup, canAccessTemplate, hasGlobalScope } from '../rbac.js';
 import { ApiError, idParam, type Deps } from './common.js';
 
 const createScheduleSchema = z
@@ -41,7 +41,7 @@ export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
   app.get('/schedules', { config: { permission: 'schedules:read' } }, (req) => {
     const admin = req.admin!;
     const { botId } = z.object({ botId: z.coerce.number().int().optional() }).parse(req.query);
-    if (isSuperAdmin(admin)) {
+    if (hasGlobalScope(admin)) {
       return db.query(
         `${select} WHERE s.deleted_at IS NULL AND ($1::integer IS NULL OR s.bot_id = $1)
          ORDER BY s.scheduled_at DESC, s.id DESC LIMIT 200`,

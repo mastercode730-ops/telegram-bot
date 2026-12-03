@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
 import { deleteOtherSessions, deleteUserSessions, hashPassword } from '../auth.js';
-import { ROLES, type Role } from '../rbac.js';
+import { isSuperAdmin, ROLE_DISPLAY_NAMES, ROLES, type Role } from '../rbac.js';
 import { SESSION_COOKIE } from './auth.js';
 import { ApiError, idParam, type Deps } from './common.js';
 
@@ -65,11 +65,12 @@ const uniq = (ids: number[]) => [...new Set(ids)];
 export function userRoutes(app: FastifyInstance, { db }: Deps) {
   const getUser = (id: number) => db.one<AdminUserRow>(`${SELECT_USERS} AND a.id = $1`, [id]);
 
-  app.get('/users', { config: { permission: 'users:manage' } }, () =>
-    db.query<AdminUserRow>(
-      `${SELECT_USERS} ORDER BY CASE WHEN a.role = 'super_admin' THEN 0 ELSE 1 END, a.created_at ASC, a.id ASC`,
-    ),
-  );
+  app.get('/users', { config: { permission: 'users:manage' } }, (req) => {
+    const scope = isSuperAdmin(req.admin!) ? '' : `AND a.role = 'admin'`;
+    return db.query<AdminUserRow>(
+      `${SELECT_USERS} ${scope} ORDER BY CASE WHEN a.role = 'super_admin' THEN 0 WHEN a.role = 'manager' THEN 1 ELSE 2 END, a.created_at ASC, a.id ASC`,
+    );
+  });
 
   app.post('/users', { config: { permission: 'users:manage' } }, async (req) => {
     const body = z
@@ -98,6 +99,10 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
     const groupIds = uniq(body.groupIds);
     const templateIds = uniq(body.templateIds);
 
+    if (!isSuperAdmin(req.admin!) && body.role !== 'admin') {
+      throw new ApiError(403, 'Managers can only create Admin accounts');
+    }
+
     if (body.role === 'admin' && groupIds.length > body.maxGroups) {
       throw new ApiError(400, `Cannot assign ${groupIds.length} groups when the max groups limit is ${body.maxGroups}`);
     }
@@ -120,6 +125,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
           if (!t) throw new ApiError(400, `Template ${tplId} was not found`);
         }
 
+        const isElevated = body.role === 'super_admin' || body.role === 'manager';
         const [created] = await q.query<{ id: number }>(
           `INSERT INTO admins (username, password_hash, role, max_groups, can_view_member_details, can_schedule_messages, can_broadcast_groups, can_manage_group_templates, telegram_id, telegram_username)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
@@ -128,10 +134,10 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
             passwordHash,
             body.role,
             body.maxGroups,
-            body.role === 'super_admin' ? true : body.canViewMemberDetails,
-            body.role === 'super_admin' ? true : body.canScheduleMessages,
-            body.role === 'super_admin' ? true : body.canBroadcastGroups,
-            body.role === 'super_admin' ? true : body.canManageGroupTemplates,
+            isElevated ? true : body.canViewMemberDetails,
+            isElevated ? true : body.canScheduleMessages,
+            isElevated ? true : body.canBroadcastGroups,
+            isElevated ? true : body.canManageGroupTemplates,
             body.telegramId ?? null,
             body.telegramUsername ?? null,
           ],
@@ -152,20 +158,21 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         return created.id;
       });
       const createdUser = await getUser(createdId);
+      const isElevated = body.role === 'super_admin' || body.role === 'manager';
       await recordAudit(db, req, {
         action: 'user.created',
         category: 'users',
-        summary: `Created ${body.role === 'super_admin' ? 'Super Admin' : 'Admin'} account "${body.username}"`,
+        summary: `Created ${ROLE_DISPLAY_NAMES[body.role]} account "${body.username}"`,
         targetType: 'admin',
         targetId: createdId,
         targetLabel: body.username,
         meta: {
           role: body.role,
           maxGroups: body.maxGroups,
-          canViewMemberDetails: body.role === 'super_admin' ? true : body.canViewMemberDetails,
-          canScheduleMessages: body.role === 'super_admin' ? true : body.canScheduleMessages,
-          canBroadcastGroups: body.role === 'super_admin' ? true : body.canBroadcastGroups,
-          canManageGroupTemplates: body.role === 'super_admin' ? true : body.canManageGroupTemplates,
+          canViewMemberDetails: isElevated ? true : body.canViewMemberDetails,
+          canScheduleMessages: isElevated ? true : body.canScheduleMessages,
+          canBroadcastGroups: isElevated ? true : body.canBroadcastGroups,
+          canManageGroupTemplates: isElevated ? true : body.canManageGroupTemplates,
           groupIds,
           templateIds,
         },
@@ -226,6 +233,15 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         [id],
       );
       if (!target) throw new ApiError(404, 'User not found');
+
+      if (!isSuperAdmin(req.admin!)) {
+        if (target.role !== 'admin') {
+          throw new ApiError(403, 'Managers can only manage Admin accounts');
+        }
+        if (body.role !== undefined && body.role !== 'admin') {
+          throw new ApiError(403, 'Managers cannot promote accounts to Manager or Super Admin');
+        }
+      }
 
       if (body.role !== undefined && body.role !== target.role) {
         if (target.id === req.admin!.id) {
@@ -387,6 +403,9 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         [id],
       );
       if (!target) throw new ApiError(404, 'User not found');
+      if (!isSuperAdmin(req.admin!) && target.role !== 'admin') {
+        throw new ApiError(403, 'Managers can only remove Admin accounts');
+      }
       if (target.role === 'super_admin') {
         const [count] = await q.query<{ n: number }>(
           `SELECT count(*)::int AS n FROM admins WHERE role = 'super_admin' AND deleted_at IS NULL`,
@@ -403,7 +422,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
     await recordAudit(db, req, {
       action: 'user.deleted',
       category: 'users',
-      summary: `Removed ${deleted.role === 'super_admin' ? 'Super Admin' : 'Admin'} account "${deleted.username}" from portal`,
+      summary: `Removed ${ROLE_DISPLAY_NAMES[deleted.role]} account "${deleted.username}" from portal`,
       targetType: 'admin',
       targetId: id,
       targetLabel: deleted.username,

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
-import { canAccessMember, canViewMemberDetails, isSuperAdmin, type AuthAdmin } from '../rbac.js';
+import { canAccessMember, canViewMemberDetails, hasGlobalScope, type AuthAdmin } from '../rbac.js';
 import { ApiError, filters, idParam, pageQuery, type Deps } from './common.js';
 
 const memberQuery = z.object({
@@ -18,7 +18,7 @@ function memberFilters(q: z.infer<typeof memberQuery>, admin: AuthAdmin) {
   const showDetails = canViewMemberDetails(admin);
   f.add('m.deleted_at IS NULL AND ?::boolean', true);
 
-  if (!isSuperAdmin(admin)) {
+  if (!hasGlobalScope(admin)) {
     f.add(
       `EXISTS (
          SELECT 1 FROM memberships sx
@@ -66,7 +66,7 @@ function memberFilters(q: z.infer<typeof memberQuery>, admin: AuthAdmin) {
     );
   }
 
-  const scopeJoin = isSuperAdmin(admin)
+  const scopeJoin = hasGlobalScope(admin)
     ? 'JOIN groups g ON g.chat_id = x.chat_id AND g.deleted_at IS NULL'
     : `JOIN groups g ON g.chat_id = x.chat_id AND g.deleted_at IS NULL AND g.is_approved = true
        JOIN admin_groups ag ON ag.chat_id = x.chat_id AND ag.admin_id = ${Number(admin.id)}`;
@@ -102,8 +102,8 @@ const membershipsJsonFor = (admin: AuthAdmin) => {
     'inviteLink', ${showDetails ? 'x.invite_link' : 'NULL'},
     'inviteLinkName', ${showDetails ? 'x.invite_link_name' : 'NULL'}) ORDER BY x.updated_at DESC)
   FROM memberships x
-  JOIN groups g ON g.chat_id = x.chat_id AND g.deleted_at IS NULL ${isSuperAdmin(admin) ? '' : 'AND g.is_approved = true'}
-  ${isSuperAdmin(admin) ? '' : `JOIN admin_groups ag ON ag.chat_id = x.chat_id AND ag.admin_id = ${Number(admin.id)}`}
+  JOIN groups g ON g.chat_id = x.chat_id AND g.deleted_at IS NULL ${hasGlobalScope(admin) ? '' : 'AND g.is_approved = true'}
+  ${hasGlobalScope(admin) ? '' : `JOIN admin_groups ag ON ag.chat_id = x.chat_id AND ag.admin_id = ${Number(admin.id)}`}
   WHERE x.telegram_id = m.telegram_id AND x.deleted_at IS NULL
 ), '[]') AS memberships`;
 };
@@ -150,7 +150,7 @@ export function memberRoutes(app: FastifyInstance, { db }: Deps) {
       `SELECT m.*, g.title AS group_title, x.chat_id, x.status, x.source, x.requested_at, x.joined_at, x.left_at, x.invite_link
        FROM members m
        ${
-         isSuperAdmin(admin)
+         hasGlobalScope(admin)
            ? `LEFT JOIN memberships x ON x.telegram_id = m.telegram_id AND x.deleted_at IS NULL
               LEFT JOIN groups g ON g.chat_id = x.chat_id AND g.deleted_at IS NULL`
            : `JOIN memberships x ON x.telegram_id = m.telegram_id AND x.deleted_at IS NULL
@@ -201,7 +201,7 @@ export function memberRoutes(app: FastifyInstance, { db }: Deps) {
       [id],
     );
     if (!member) throw new ApiError(404, 'Member not found');
-    const logs = isSuperAdmin(admin)
+    const logs = hasGlobalScope(admin)
       ? await db.query(
           `SELECT l.*, g.title AS group_title FROM message_logs l
            LEFT JOIN groups g ON g.chat_id = l.chat_id AND g.deleted_at IS NULL

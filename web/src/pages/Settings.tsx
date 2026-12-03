@@ -5,8 +5,10 @@ import { useStatus, useTheme } from '../components/Layout';
 import { useToast } from '../components/toast';
 import { Badge, Button, Field, PageHeader, Switch } from '../components/ui';
 import { api } from '../lib/api';
+import { ROLE_LABELS, useAuth } from '../lib/auth';
 
 export default function Settings({ username }: { username: string }) {
+  const { user, isSuperAdmin } = useAuth();
   const { data } = useStatus();
   const { dark, toggle } = useTheme();
   const toast = useToast();
@@ -42,34 +44,36 @@ export default function Settings({ username }: { username: string }) {
 
   return (
     <>
-      <PageHeader title="Settings" subtitle={`Signed in as ${username} · Super Admin`} />
+      <PageHeader title="Settings" subtitle={`Signed in as ${username} · ${ROLE_LABELS[user.role]}`} />
       <div className="grid items-start gap-6 lg:grid-cols-2">
-        <section className="card p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="font-semibold">Telegram bots</h2>
-            {data && (
-              <Badge tone={data.connected ? 'green' : 'red'} dot>
-                {data.connected ? 'Online' : 'Offline'}
-              </Badge>
-            )}
-          </div>
-          <dl className="divide-y divide-line">
-            {rows.map(([label, value]) => (
-              <div key={label} className="flex justify-between gap-3 py-2.5 text-sm">
-                <dt className="text-muted">{label}</dt>
-                <dd className="truncate">{value ?? '—'}</dd>
-              </div>
-            ))}
-          </dl>
-          {data?.error && <p className="mt-3 rounded-xl bg-rose-500/10 p-3 text-sm text-rose-700 dark:text-rose-300">{data.error}</p>}
-          <div className="mt-4">
-            <Link to="/bots" tabIndex={-1}>
-              <Button variant="secondary" icon={Bot}>
-                Manage bots
-              </Button>
-            </Link>
-          </div>
-        </section>
+        {isSuperAdmin && (
+          <section className="card p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="font-semibold">Telegram bots</h2>
+              {data && (
+                <Badge tone={data.connected ? 'green' : 'red'} dot>
+                  {data.connected ? 'Online' : 'Offline'}
+                </Badge>
+              )}
+            </div>
+            <dl className="divide-y divide-line">
+              {rows.map(([label, value]) => (
+                <div key={label} className="flex justify-between gap-3 py-2.5 text-sm">
+                  <dt className="text-muted">{label}</dt>
+                  <dd className="truncate">{value ?? '—'}</dd>
+                </div>
+              ))}
+            </dl>
+            {data?.error && <p className="mt-3 rounded-xl bg-rose-500/10 p-3 text-sm text-rose-700 dark:text-rose-300">{data.error}</p>}
+            <div className="mt-4">
+              <Link to="/bots" tabIndex={-1}>
+                <Button variant="secondary" icon={Bot}>
+                  Manage bots
+                </Button>
+              </Link>
+            </div>
+          </section>
+        )}
 
         <form onSubmit={changePassword} className="card space-y-4 p-5">
           <h2 className="font-semibold">Change password</h2>
@@ -97,11 +101,13 @@ export default function Settings({ username }: { username: string }) {
           </div>
         </section>
 
-        <section className="card p-5">
-          <h2 className="mb-2 font-semibold">Privacy message</h2>
-          <p className="mb-3 text-xs text-muted">The bot replies with this when someone sends /privacy. Change it with PRIVACY_TEXT in .env, and make sure it matches the law that applies to you.</p>
-          <p className="rounded-xl bg-subtle p-3 text-sm">{data?.privacyText}</p>
-        </section>
+        {isSuperAdmin && (
+          <section className="card p-5">
+            <h2 className="mb-2 font-semibold">Privacy message</h2>
+            <p className="mb-3 text-xs text-muted">The bot replies with this when someone sends /privacy. Change it with PRIVACY_TEXT in .env, and make sure it matches the law that applies to you.</p>
+            <p className="rounded-xl bg-subtle p-3 text-sm">{data?.privacyText}</p>
+          </section>
+        )}
 
         <section className="card p-5 lg:col-span-2">
           <div className="flex flex-wrap items-center justify-between gap-4">
@@ -111,7 +117,11 @@ export default function Settings({ username }: { username: string }) {
               </span>
               <div>
                 <h2 className="font-semibold">Users & Roles</h2>
-                <p className="mt-0.5 text-sm text-muted">Create restricted Admin accounts, manage roles, or reset account passwords.</p>
+                <p className="mt-0.5 text-sm text-muted">
+                  {isSuperAdmin
+                    ? 'Create Manager and Admin accounts, manage roles, or reset account passwords.'
+                    : 'Create and manage Admin accounts, permissions, group limits, or reset their passwords.'}
+                </p>
               </div>
             </div>
             <Link to="/users" tabIndex={-1}>

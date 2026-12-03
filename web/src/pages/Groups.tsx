@@ -612,7 +612,7 @@ export default function Groups() {
   const status = useStatus();
   const bots = useBots();
   const botList = bots.data ?? [];
-  const { user, isSuperAdmin, can } = useAuth();
+  const { user, hasGlobalScope, can } = useAuth();
   const canManage = can('groups:manage');
   const canAddGroup = canManage || user.maxGroups > 0;
   const canAssignTemplate = canManage || can('groups:template');
@@ -628,7 +628,7 @@ export default function Groups() {
   const allGroups = useQuery({
     queryKey: ['groups', ''],
     queryFn: () => api<Group[]>('/groups'),
-    enabled: !isSuperAdmin && Boolean(botFilter),
+    enabled: !hasGlobalScope && Boolean(botFilter),
   });
   const templates = useQuery({ queryKey: ['templates'], queryFn: () => api<Template[]>('/templates'), enabled: canAssignTemplate });
   const [adding, setAdding] = useState(false);
@@ -642,8 +642,8 @@ export default function Groups() {
     if (preferred) setAddBotId(String(preferred.id));
   }, [adding, addBotId, botList]);
 
-  const usedGroups = (botFilter && !isSuperAdmin ? allGroups.data?.length : groups.data?.length) ?? 0;
-  const atLimit = !isSuperAdmin && usedGroups >= user.maxGroups;
+  const usedGroups = (botFilter && !hasGlobalScope ? allGroups.data?.length : groups.data?.length) ?? 0;
+  const atLimit = !hasGlobalScope && usedGroups >= user.maxGroups;
   const add = useMutation({
     mutationFn: () =>
       api<Group>('/groups', {
@@ -670,7 +670,7 @@ export default function Groups() {
       <PageHeader
         title="Groups"
         subtitle={
-          isSuperAdmin
+          hasGlobalScope
             ? 'Approve groups, assign templates, and control what happens when someone joins'
             : `Connect and manage up to ${user.maxGroups} group${user.maxGroups === 1 ? '' : 's'} assigned to your account`
         }
@@ -692,7 +692,7 @@ export default function Groups() {
                 ))}
               </select>
             )}
-            {!isSuperAdmin && (
+            {!hasGlobalScope && (
               <Badge tone={atLimit ? 'amber' : 'blue'}>
                 Groups: {usedGroups} / {user.maxGroups}
               </Badge>
@@ -732,7 +732,7 @@ export default function Groups() {
             </li>
             <li>Give it the <b className="text-ink">Invite users via link</b> permission.</li>
             <li>
-              {isSuperAdmin ? (
+              {hasGlobalScope ? (
                 <>
                   Click <b className="text-ink">Add group</b> and enter the group&apos;s chat ID or @username, or approve auto-detected groups below.
                 </>
