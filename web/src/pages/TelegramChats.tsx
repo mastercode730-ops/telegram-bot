@@ -2,11 +2,13 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import {
   ArrowLeft,
   Download,
+  EyeOff,
   FileText,
   Film,
   Image as ImageIcon,
   KeyRound,
   LoaderCircle,
+  Lock,
   LogOut,
   Megaphone,
   Mic,
@@ -38,6 +40,7 @@ import type { TelegramAccountStatus, TgDialogItem, TgMessageItem, VoiceEffect } 
 
 const CHAT_FILTERS = [
   ['all', 'All'],
+  ['portal_only', 'Portal-only'],
   ['users', 'Private'],
   ['groups', 'Groups'],
   ['channels', 'Channels'],
@@ -925,12 +928,52 @@ export default function TelegramChats() {
     queryKey: ['tg-messages', activeAccount?.adminId, selectedPeerId],
     queryFn: () =>
       api<{
-        peer: { peerId: string; title: string; username: string | null; type: TgDialogItem['type'] };
+        peer: { peerId: string; title: string; username: string | null; type: TgDialogItem['type']; portalOnly?: boolean };
         messages: TgMessageItem[];
       }>(`/telegram-client/chats/${encodeURIComponent(selectedPeerId!)}/messages${query({ adminId: activeAccount!.adminId, limit: 60 })}`),
     enabled: Boolean(activeAccount?.connected && selectedPeerId),
     placeholderData: keepPreviousData,
     refetchInterval: 4000,
+  });
+
+  const toggleAutoPortalOnly = useMutation({
+    mutationFn: (enabled: boolean) =>
+      api<TelegramAccountStatus>('/telegram-client/portal-only', {
+        method: 'PUT',
+        body: { adminId: activeAccount!.adminId, enabled },
+      }),
+    onSuccess: (res) => {
+      toast.success(
+        res.autoPortalOnly
+          ? 'Auto Portal-Only ON — all new private chats will stay only on our portal'
+          : 'Auto Portal-Only turned off',
+      );
+      client.invalidateQueries({ queryKey: ['tg-accounts'] });
+    },
+    onError: toast.error,
+  });
+
+  const toggleChatPortalOnly = useMutation({
+    mutationFn: ({ peerId, enabled }: { peerId: string; enabled: boolean }) =>
+      api<{ portalOnly: boolean; archivedCount: number; hiddenOnTelegram: number }>(
+        `/telegram-client/chats/${encodeURIComponent(peerId)}/portal-only`,
+        {
+          method: 'PUT',
+          body: { adminId: activeAccount!.adminId, enabled },
+        },
+      ),
+    onSuccess: (res) => {
+      if (res.portalOnly) {
+        toast.success(
+          `Portal-Only ON! Saved ${res.archivedCount} message${res.archivedCount === 1 ? '' : 's'} to portal and hid them from your Telegram app.`,
+        );
+      } else {
+        toast.success('Portal-Only turned off for this chat');
+      }
+      client.invalidateQueries({ queryKey: ['tg-dialogs'] });
+      client.invalidateQueries({ queryKey: ['tg-messages'] });
+    },
+    onError: toast.error,
   });
 
   const disconnect = useMutation({
@@ -1038,7 +1081,17 @@ export default function TelegramChats() {
         </div>
 
         {activeAccount.connected && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant={activeAccount.autoPortalOnly ? 'primary' : 'secondary'}
+              size="sm"
+              icon={activeAccount.autoPortalOnly ? Lock : EyeOff}
+              loading={toggleAutoPortalOnly.isPending}
+              title="Automatically keep all new private 1-on-1 Telegram chats on this portal only and hide them from your Telegram app"
+              onClick={() => toggleAutoPortalOnly.mutate(!activeAccount.autoPortalOnly)}
+            >
+              {activeAccount.autoPortalOnly ? 'All Private: Portal-Only ON' : 'Auto Portal-Only: Off'}
+            </Button>
             <Button
               variant="secondary"
               size="sm"
@@ -1154,6 +1207,14 @@ export default function TelegramChats() {
                                 <UserRound className="size-3.5 shrink-0 text-emerald-500" />
                               )}
                               <span className="truncate">{d.title}</span>
+                              {d.portalOnly && (
+                                <span
+                                  title="Portal-Only Mode active (hidden on Telegram app)"
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300"
+                                >
+                                  <Lock className="size-2.5" /> Portal
+                                </span>
+                              )}
                               {d.isPinned && <Pin className="size-3 shrink-0 text-muted" />}
                             </span>
                             <span className="shrink-0 text-[11px] text-muted">{shortTime(d.lastMessageDate)}</span>
@@ -1194,7 +1255,7 @@ export default function TelegramChats() {
               </div>
             ) : (
               <>
-                <header className="flex items-center gap-3 border-b border-line bg-surface px-4 py-3 sm:px-6">
+                <header className="flex flex-wrap items-center gap-3 border-b border-line bg-surface px-4 py-3 sm:px-6">
                   <button
                     type="button"
                     onClick={() => setSelectedPeerId(null)}
@@ -1216,12 +1277,44 @@ export default function TelegramChats() {
                             ? 'Channel'
                             : 'Private chat'}
                       </Badge>
+                      {(messagesQuery.data?.peer.portalOnly || activeDialog?.portalOnly) && (
+                        <Badge tone="green">
+                          <Lock className="size-3" /> Portal-only
+                        </Badge>
+                      )}
                     </div>
                     {(messagesQuery.data?.peer.username ?? activeDialog?.username) && (
                       <p className="truncate text-xs text-muted">@{messagesQuery.data?.peer.username ?? activeDialog?.username}</p>
                     )}
                   </div>
+                  {(messagesQuery.data?.peer.type ?? activeDialog?.type) === 'user' && selectedPeerId !== '777000' && (
+                    <Button
+                      variant={messagesQuery.data?.peer.portalOnly || activeDialog?.portalOnly ? 'secondary' : 'primary'}
+                      size="sm"
+                      icon={messagesQuery.data?.peer.portalOnly || activeDialog?.portalOnly ? Lock : EyeOff}
+                      loading={toggleChatPortalOnly.isPending}
+                      onClick={() =>
+                        toggleChatPortalOnly.mutate({
+                          peerId: selectedPeerId,
+                          enabled: !(messagesQuery.data?.peer.portalOnly || activeDialog?.portalOnly),
+                        })
+                      }
+                    >
+                      {messagesQuery.data?.peer.portalOnly || activeDialog?.portalOnly
+                        ? 'Portal-Only ON'
+                        : 'Hide on Telegram'}
+                    </Button>
+                  )}
                 </header>
+
+                {(messagesQuery.data?.peer.portalOnly || activeDialog?.portalOnly) && (
+                  <div className="flex items-center gap-2 border-b border-emerald-500/20 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-800 dark:text-emerald-200 sm:px-6">
+                    <Lock className="size-3.5 shrink-0" />
+                    <span>
+                      <b>Portal-Only Mode active:</b> All messages here are saved on our portal and automatically hidden from your Telegram app (the other person still sees everything normally).
+                    </span>
+                  </div>
+                )}
 
                 <div ref={scrollerRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
                   <div className="mx-auto max-w-4xl">

@@ -339,6 +339,7 @@ export interface TelegramAccountStatus {
   assignedTelegramId: number | null;
   assignedTelegramUsername: string | null;
   connected: boolean;
+  autoPortalOnly?: boolean;
   status: 'connected' | 'disconnected' | 'not_linked';
   tgUserId: number | null;
   tgUsername: string | null;
@@ -356,6 +357,7 @@ export interface TgDialogItem {
   username: string | null;
   unreadCount: number;
   isPinned: boolean;
+  portalOnly?: boolean;
   lastMessageText: string;
   lastMessageOut: boolean;
   lastMessageDate: string | null;

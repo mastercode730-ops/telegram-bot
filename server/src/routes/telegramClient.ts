@@ -254,11 +254,48 @@ export function telegramClientRoutes(app: FastifyInstance, { db, config }: Deps,
     return { ok: true };
   });
 
+  app.put('/telegram-client/portal-only', { config: { authenticated: true } }, async (req) => {
+    const { adminId, enabled } = z
+      .object({ adminId: z.coerce.number().int().optional(), enabled: z.boolean() })
+      .parse(req.body);
+    const targetId = await resolveTargetAdmin(req.admin!, adminId);
+    const updated = await tgUsers.setAutoPortalOnly(targetId, enabled);
+    await recordAudit(db, req, {
+      action: 'telegram.auto_portal_only',
+      category: 'telegram',
+      summary: `${enabled ? 'Enabled' : 'Disabled'} Portal-Only Mode for all new private Telegram chats (${updated.username})`,
+      targetType: 'admin',
+      targetId,
+      targetLabel: updated.username,
+      meta: { enabled },
+    });
+    return updated;
+  });
+
+  app.put('/telegram-client/chats/:peerId/portal-only', { config: { authenticated: true } }, async (req) => {
+    const { peerId } = z.object({ peerId: z.string().min(1).max(64) }).parse(req.params);
+    const { adminId, enabled } = z
+      .object({ adminId: z.coerce.number().int().optional(), enabled: z.boolean() })
+      .parse(req.body);
+    const targetId = await resolveTargetAdmin(req.admin!, adminId);
+    const result = await tgUsers.setChatPortalOnly(targetId, peerId, enabled);
+    await recordAudit(db, req, {
+      action: 'telegram.chat_portal_only',
+      category: 'telegram',
+      summary: `${enabled ? 'Enabled' : 'Disabled'} Portal-Only Mode on Telegram chat ${peerId}${enabled ? ` (archived ${result.archivedCount} messages & hid on Telegram)` : ''}`,
+      targetType: 'telegram_chat',
+      targetId: peerId,
+      targetLabel: peerId,
+      meta: { accountAdminId: targetId, ...result },
+    });
+    return result;
+  });
+
   app.get('/telegram-client/dialogs', { config: { authenticated: true } }, async (req) => {
     const q = z
       .object({
         adminId: z.coerce.number().int().optional(),
-        filter: z.enum(['all', 'users', 'groups', 'channels', 'unread']).default('all'),
+        filter: z.enum(['all', 'users', 'groups', 'channels', 'unread', 'portal_only']).default('all'),
         search: z.string().trim().max(100).optional(),
         limit: z.coerce.number().int().min(1).max(120).default(80),
       })
@@ -418,6 +455,7 @@ export function telegramClientRoutes(app: FastifyInstance, { db, config }: Deps,
       kind: mediaKind,
       data: sendBuffer,
       filename: sendFilename,
+      mime: mediaKind === 'voice' ? 'audio/ogg' : file.mimetype || undefined,
       caption,
       duration: durationSec,
     });

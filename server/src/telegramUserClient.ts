@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto';
+import bigInt from 'big-integer';
 import QRCode from 'qrcode';
 import { Api as TgApi, TelegramClient } from 'telegram';
 import { CustomFile } from 'telegram/client/uploads.js';
+import { NewMessage, type NewMessageEvent } from 'telegram/events/index.js';
 import { Logger, LogLevel } from 'telegram/extensions/Logger.js';
 import { computeCheck } from 'telegram/Password.js';
 import { StringSession } from 'telegram/sessions/index.js';
@@ -13,6 +15,8 @@ import { ApiError } from './routes/common.js';
 const IDLE_DISCONNECT_MS = 20 * 60_000;
 const LOGIN_TTL_MS = 5 * 60_000;
 const MAX_MEDIA_DOWNLOAD_BYTES = 15 * 1024 * 1024;
+/** Official Telegram service notifications ID — never auto-hide so login codes/alerts remain visible. */
+const TELEGRAM_SERVICE_USER_ID = '777000';
 
 export interface TelegramAppCredentials {
   apiId: number;
@@ -27,6 +31,7 @@ export interface TelegramAccountStatus {
   assignedTelegramId: number | null;
   assignedTelegramUsername: string | null;
   connected: boolean;
+  autoPortalOnly: boolean;
   status: 'connected' | 'disconnected' | 'not_linked';
   tgUserId: number | null;
   tgUsername: string | null;
@@ -44,6 +49,7 @@ export interface TgDialogItem {
   username: string | null;
   unreadCount: number;
   isPinned: boolean;
+  portalOnly: boolean;
   lastMessageText: string;
   lastMessageOut: boolean;
   lastMessageDate: string | null;
@@ -82,6 +88,8 @@ interface ActiveClient {
   client: TelegramClient;
   lastUsedAt: number;
   dialogsPrimed: boolean;
+  listenerAttached: boolean;
+  tgSelfId: string | null;
 }
 
 function makeSilentLogger() {
@@ -95,6 +103,10 @@ function formatPeerId(dialog: any): string {
   if (ent.className === 'Channel') return `-100${ent.id}`;
   if (ent.className === 'Chat') return `-${ent.id}`;
   return String(ent.id);
+}
+
+function isPrivateUserPeerId(peerId: string): boolean {
+  return /^\d+$/.test(peerId.trim()) && peerId.trim() !== TELEGRAM_SERVICE_USER_ID;
 }
 
 function describeGramJsMedia(msg: any): {
@@ -263,7 +275,15 @@ export async function saveTelegramAppCredentials(
 export function createTelegramUserManager(db: Db, config: Config) {
   const active = new Map<number, ActiveClient>();
   const pendingLogins = new Map<string, PendingLogin>();
+  /** Tracks messages recently sent from our Portal so the real-time listener doesn't double-archive/delete them. */
+  const recentlySentKeys = new Set<string>();
   let sweepTimer: NodeJS.Timeout | undefined;
+
+  function markRecentlySent(adminId: number, peerId: string, msgId: number) {
+    const k = `${adminId}:${peerId}:${msgId}`;
+    recentlySentKeys.add(k);
+    setTimeout(() => recentlySentKeys.delete(k), 30_000);
+  }
 
   async function cleanupPending(loginId: string, disconnectClient = true) {
     const p = pendingLogins.get(loginId);
@@ -272,6 +292,248 @@ export function createTelegramUserManager(db: Db, config: Config) {
     if (disconnectClient) {
       await p.client.disconnect().catch(() => {});
     }
+  }
+
+  async function hasActivePortalOnly(adminId: number): Promise<boolean> {
+    const row = await db.one<{ keep: boolean }>(
+      `SELECT (
+         COALESCE((SELECT auto_portal_only FROM admin_telegram_sessions WHERE admin_id = $1 AND status = 'connected'), false)
+         OR EXISTS (SELECT 1 FROM admin_telegram_portal_chats WHERE admin_id = $1 AND portal_only = true)
+       ) AS keep`,
+      [adminId],
+    );
+    return Boolean(row?.keep);
+  }
+
+  async function isPeerPortalOnly(adminId: number, peerId: string): Promise<boolean> {
+    if (!isPrivateUserPeerId(peerId)) return false;
+    const chatRow = await db.one<{ portal_only: boolean }>(
+      'SELECT portal_only FROM admin_telegram_portal_chats WHERE admin_id = $1 AND peer_id = $2',
+      [adminId, peerId],
+    );
+    if (chatRow) return Boolean(chatRow.portal_only);
+    const sess = await db.one<{ auto_portal_only: boolean }>(
+      'SELECT auto_portal_only FROM admin_telegram_sessions WHERE admin_id = $1',
+      [adminId],
+    );
+    return Boolean(sess?.auto_portal_only);
+  }
+
+  /**
+   * Mutes & archives a private chat on Telegram and deletes specified message IDs ONLY for our side (`revoke: false`).
+   * The other person still sees every message completely normally!
+   */
+  async function hideOnTelegramForMe(
+    client: TelegramClient,
+    inputPeer: any,
+    messageIds: number[],
+    opts: { muteAndArchive?: boolean } = {},
+  ) {
+    if (opts.muteAndArchive) {
+      await client
+        .invoke(
+          new TgApi.account.UpdateNotifySettings({
+            peer: new TgApi.InputNotifyPeer({ peer: inputPeer }),
+            settings: new TgApi.InputPeerNotifySettings({ muteUntil: 2147483647, silent: true }),
+          }),
+        )
+        .catch(() => {});
+      await client
+        .invoke(
+          new TgApi.folders.EditPeerFolders({
+            folderPeers: [new TgApi.InputFolderPeer({ peer: inputPeer, folderId: 1 })],
+          }),
+        )
+        .catch(() => {});
+    }
+    const cleanIds = [...new Set(messageIds.filter((id) => Number.isInteger(id) && id > 0))];
+    for (let i = 0; i < cleanIds.length; i += 100) {
+      const batch = cleanIds.slice(i, i + 100);
+      await client.deleteMessages(inputPeer, batch, { revoke: false }).catch(() => {});
+    }
+  }
+
+  async function restoreOnTelegram(client: TelegramClient, inputPeer: any) {
+    await client
+      .invoke(
+        new TgApi.account.UpdateNotifySettings({
+          peer: new TgApi.InputNotifyPeer({ peer: inputPeer }),
+          settings: new TgApi.InputPeerNotifySettings({ muteUntil: 0, silent: false }),
+        }),
+      )
+      .catch(() => {});
+    await client
+      .invoke(
+        new TgApi.folders.EditPeerFolders({
+          folderPeers: [new TgApi.InputFolderPeer({ peer: inputPeer, folderId: 0 })],
+        }),
+      )
+      .catch(() => {});
+  }
+
+  async function archiveMessageRow(
+    adminId: number,
+    peerInfo: { peerId: string; accessHash?: string | null; title: string; username?: string | null; portalOnly: boolean },
+    msgData: {
+      tgMessageId: number;
+      isOut: boolean;
+      senderName: string | null;
+      text: string;
+      kind: TgMessageItem['kind'];
+      hasMedia: boolean;
+      inlineType: string | null;
+      fileName: string | null;
+      mimeType: string | null;
+      fileSize: number | null;
+      duration: number | null;
+      replyToId: number | null;
+      edited: boolean;
+      mediaData: Buffer | null;
+      sentAt: Date;
+      snippet: string;
+      incrementUnread?: boolean;
+    },
+  ) {
+    await db.tx(async (q) => {
+      await q.query(
+        `INSERT INTO admin_telegram_portal_chats
+           (admin_id, peer_id, access_hash, peer_type, title, username, portal_only, last_message_text, last_message_out, last_message_at, unread_count, updated_at)
+         VALUES ($1, $2, $3, 'user', $4, $5, $6, $7, $8, $9, $10, now())
+         ON CONFLICT (admin_id, peer_id) DO UPDATE SET
+           access_hash = COALESCE(EXCLUDED.access_hash, admin_telegram_portal_chats.access_hash),
+           title = COALESCE(NULLIF(EXCLUDED.title, ''), admin_telegram_portal_chats.title),
+           username = COALESCE(EXCLUDED.username, admin_telegram_portal_chats.username),
+           portal_only = EXCLUDED.portal_only,
+           last_message_text = CASE
+             WHEN admin_telegram_portal_chats.last_message_at IS NULL OR EXCLUDED.last_message_at >= admin_telegram_portal_chats.last_message_at
+             THEN EXCLUDED.last_message_text
+             ELSE admin_telegram_portal_chats.last_message_text
+           END,
+           last_message_out = CASE
+             WHEN admin_telegram_portal_chats.last_message_at IS NULL OR EXCLUDED.last_message_at >= admin_telegram_portal_chats.last_message_at
+             THEN EXCLUDED.last_message_out
+             ELSE admin_telegram_portal_chats.last_message_out
+           END,
+           last_message_at = GREATEST(COALESCE(admin_telegram_portal_chats.last_message_at, EXCLUDED.last_message_at), EXCLUDED.last_message_at),
+           unread_count = CASE
+             WHEN $11::boolean THEN admin_telegram_portal_chats.unread_count + 1
+             ELSE admin_telegram_portal_chats.unread_count
+           END,
+           updated_at = now()`,
+        [
+          adminId,
+          peerInfo.peerId,
+          peerInfo.accessHash ?? null,
+          peerInfo.title,
+          peerInfo.username ?? null,
+          peerInfo.portalOnly,
+          msgData.snippet.slice(0, 160),
+          msgData.isOut,
+          msgData.sentAt,
+          msgData.incrementUnread ? 1 : 0,
+          Boolean(msgData.incrementUnread),
+        ],
+      );
+
+      await q.query(
+        `INSERT INTO admin_telegram_messages
+           (admin_id, peer_id, tg_message_id, is_out, sender_name, text, kind, has_media, inline_type, file_name, mime_type, file_size, duration, reply_to_id, edited, media_data, sent_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+         ON CONFLICT (admin_id, peer_id, tg_message_id) DO NOTHING`,
+        [
+          adminId,
+          peerInfo.peerId,
+          msgData.tgMessageId,
+          msgData.isOut,
+          msgData.senderName,
+          msgData.text,
+          msgData.kind,
+          msgData.hasMedia,
+          msgData.inlineType,
+          msgData.fileName,
+          msgData.mimeType,
+          msgData.fileSize,
+          msgData.duration,
+          msgData.replyToId,
+          msgData.edited,
+          msgData.mediaData,
+          msgData.sentAt,
+        ],
+      );
+    });
+  }
+
+  function attachRealtimeListener(adminId: number, entry: ActiveClient) {
+    if (entry.listenerAttached) return;
+    entry.listenerAttached = true;
+
+    entry.client.addEventHandler(async (event: NewMessageEvent) => {
+      try {
+        if (!event.isPrivate) return;
+        const msg: any = event.message;
+        if (!msg || !msg.id) return;
+
+        const chatIdRaw = event.chatId ?? msg.peerId?.userId;
+        if (chatIdRaw == null) return;
+        const peerId = String(chatIdRaw);
+        if (!isPrivateUserPeerId(peerId)) return;
+        if (entry.tgSelfId && peerId === entry.tgSelfId) return; // Never hide Saved Messages
+        if (recentlySentKeys.has(`${adminId}:${peerId}:${msg.id}`)) return;
+
+        if (!(await isPeerPortalOnly(adminId, peerId))) return;
+
+        const chatEntity: any = await msg.getChat().catch(() => null);
+        const title =
+          chatEntity?.title ??
+          ([chatEntity?.firstName, chatEntity?.lastName].filter(Boolean).join(' ') || chatEntity?.username || 'Chat');
+        const username = chatEntity?.username ? String(chatEntity.username) : null;
+        const accessHash = chatEntity?.accessHash != null ? String(chatEntity.accessHash) : null;
+
+        const mediaInfo = describeGramJsMedia(msg);
+        let mediaData: Buffer | null = null;
+        if (mediaInfo.hasMedia && (!mediaInfo.fileSize || mediaInfo.fileSize <= MAX_MEDIA_DOWNLOAD_BYTES)) {
+          const downloaded = await entry.client.downloadMedia(msg, {}).catch(() => null);
+          if (downloaded && Buffer.isBuffer(downloaded)) mediaData = downloaded;
+        }
+
+        const text = typeof msg.message === 'string' ? msg.message : '';
+        const snippet = text.trim() || mediaInfo.label || 'Message';
+        const sentAt = msg.date ? new Date(Number(msg.date) * 1000) : new Date();
+
+        await archiveMessageRow(
+          adminId,
+          { peerId, accessHash, title: String(title), username, portalOnly: true },
+          {
+            tgMessageId: Number(msg.id),
+            isOut: Boolean(msg.out),
+            senderName: !msg.out ? String(title) : null,
+            text,
+            kind: mediaInfo.kind,
+            hasMedia: mediaInfo.hasMedia,
+            inlineType: mediaInfo.inlineType,
+            fileName: mediaInfo.fileName,
+            mimeType: mediaInfo.mimeType,
+            fileSize: mediaInfo.fileSize ?? (mediaData ? mediaData.length : null),
+            duration: mediaInfo.duration,
+            replyToId: msg.replyTo?.replyToMsgId ? Number(msg.replyTo.replyToMsgId) : null,
+            edited: Boolean(msg.editDate),
+            mediaData,
+            sentAt,
+            snippet,
+            incrementUnread: !msg.out,
+          },
+        );
+
+        const inputPeer =
+          (await entry.client.getInputEntity(msg.peerId).catch(() => null)) ??
+          (accessHash ? new TgApi.InputPeerUser({ userId: bigInt(peerId), accessHash: bigInt(accessHash) }) : null);
+        if (inputPeer) {
+          await hideOnTelegramForMe(entry.client, inputPeer, [Number(msg.id)], { muteAndArchive: true });
+        }
+      } catch (err) {
+        console.error(`[TelegramClient #${adminId}] Portal-Only handler error:`, friendlyMtprotoError(err));
+      }
+    }, new NewMessage({}));
   }
 
   async function sweepIdle() {
@@ -283,6 +545,11 @@ export function createTelegramUserManager(db: Db, config: Config) {
     }
     for (const [adminId, entry] of active.entries()) {
       if (now - entry.lastUsedAt >= IDLE_DISCONNECT_MS) {
+        // Keep background MTProto connection alive 24/7 for accounts using Portal-Only stealth mode!
+        if (await hasActivePortalOnly(adminId).catch(() => false)) {
+          entry.lastUsedAt = now;
+          continue;
+        }
         active.delete(adminId);
         await entry.client.disconnect().catch(() => {});
       }
@@ -376,12 +643,19 @@ export function createTelegramUserManager(db: Db, config: Config) {
       }
     });
 
-    // Replace any previous active client for this admin.
     const prev = active.get(adminId);
     if (prev && prev.client !== client) {
       await prev.client.disconnect().catch(() => {});
     }
-    active.set(adminId, { client, lastUsedAt: Date.now(), dialogsPrimed: false });
+    const entry: ActiveClient = {
+      client,
+      lastUsedAt: Date.now(),
+      dialogsPrimed: false,
+      listenerAttached: false,
+      tgSelfId: String(tgUserId),
+    };
+    attachRealtimeListener(adminId, entry);
+    active.set(adminId, entry);
 
     return (await getAccountStatus(adminId))!;
   }
@@ -394,6 +668,7 @@ export function createTelegramUserManager(db: Db, config: Config) {
       telegram_id: number | null;
       telegram_username: string | null;
       session_status: string | null;
+      auto_portal_only: boolean | null;
       tg_user_id: number | null;
       tg_username: string | null;
       tg_first_name: string | null;
@@ -403,7 +678,7 @@ export function createTelegramUserManager(db: Db, config: Config) {
       connected_at: Date | null;
     }>(
       `SELECT a.id, a.username, a.role, a.telegram_id, a.telegram_username,
-              s.status AS session_status, s.tg_user_id, s.tg_username, s.tg_first_name, s.tg_last_name,
+              s.status AS session_status, s.auto_portal_only, s.tg_user_id, s.tg_username, s.tg_first_name, s.tg_last_name,
               s.tg_phone, s.last_error, s.connected_at
        FROM admins a
        LEFT JOIN admin_telegram_sessions s ON s.admin_id = a.id
@@ -419,6 +694,7 @@ export function createTelegramUserManager(db: Db, config: Config) {
       assignedTelegramId: row.telegram_id != null ? Number(row.telegram_id) : null,
       assignedTelegramUsername: row.telegram_username,
       connected: status === 'connected',
+      autoPortalOnly: Boolean(row.auto_portal_only),
       status,
       tgUserId: row.tg_user_id != null ? Number(row.tg_user_id) : null,
       tgUsername: row.tg_username,
@@ -437,12 +713,13 @@ export function createTelegramUserManager(db: Db, config: Config) {
         await existing.client.connect();
       }
       existing.lastUsedAt = Date.now();
+      attachRealtimeListener(adminId, existing);
       return existing;
     }
 
     const creds = await requireCredentials();
-    const row = await db.one<{ session_enc: string; status: string }>(
-      'SELECT session_enc, status FROM admin_telegram_sessions WHERE admin_id = $1',
+    const row = await db.one<{ session_enc: string; status: string; tg_user_id: number | null }>(
+      'SELECT session_enc, status, tg_user_id FROM admin_telegram_sessions WHERE admin_id = $1',
       [adminId],
     );
     if (!row || row.status !== 'connected') {
@@ -480,19 +757,41 @@ export function createTelegramUserManager(db: Db, config: Config) {
       throw new ApiError(502, `Could not connect to Telegram: ${msg}`);
     }
 
-    const entry: ActiveClient = { client, lastUsedAt: Date.now(), dialogsPrimed: false };
+    const entry: ActiveClient = {
+      client,
+      lastUsedAt: Date.now(),
+      dialogsPrimed: false,
+      listenerAttached: false,
+      tgSelfId: row.tg_user_id != null ? String(row.tg_user_id) : null,
+    };
+    attachRealtimeListener(adminId, entry);
     active.set(adminId, entry);
     return entry;
   }
 
-  async function resolveEntity(entry: ActiveClient, peerId: string) {
+  async function resolveEntity(adminId: number, entry: ActiveClient, peerId: string) {
     const clean = peerId.trim();
+    // 1. Check saved access_hash in admin_telegram_portal_chats first (works even after the chat is cleared from Telegram's dialog list!).
+    if (/^\d+$/.test(clean)) {
+      const saved = await db.one<{ access_hash: string | null; username: string | null }>(
+        'SELECT access_hash, username FROM admin_telegram_portal_chats WHERE admin_id = $1 AND peer_id = $2',
+        [adminId, clean],
+      );
+      if (saved?.access_hash && /^-?\d+$/.test(saved.access_hash)) {
+        return new TgApi.InputPeerUser({ userId: bigInt(clean), accessHash: bigInt(saved.access_hash) });
+      }
+      if (saved?.username) {
+        const byUser = await entry.client.getInputEntity(saved.username).catch(() => null);
+        if (byUser) return byUser;
+      }
+    }
+
     const tryResolve = async () => {
       try {
         return await entry.client.getInputEntity(clean);
       } catch {
         if (/^-?\d+$/.test(clean)) {
-          return await entry.client.getInputEntity(BigInt(clean) as any);
+          return await entry.client.getInputEntity(bigInt(clean) as any);
         }
         throw new Error('Could not find that Telegram chat');
       }
@@ -525,9 +824,31 @@ export function createTelegramUserManager(db: Db, config: Config) {
     throw new ApiError(502, msg);
   }
 
+  async function bootPortalOnlyClients() {
+    try {
+      const creds = await getTelegramAppCredentials(db, config);
+      if (!creds) return;
+      const rows = await db.query<{ admin_id: number }>(
+        `SELECT s.admin_id FROM admin_telegram_sessions s
+         WHERE s.status = 'connected'
+           AND (s.auto_portal_only = true OR EXISTS (
+             SELECT 1 FROM admin_telegram_portal_chats pc WHERE pc.admin_id = s.admin_id AND pc.portal_only = true
+           ))`,
+      );
+      for (const r of rows) {
+        await getActiveClient(r.admin_id).catch((err) => {
+          console.error(`[TelegramClient #${r.admin_id}] Auto-start skipped:`, friendlyMtprotoError(err));
+        });
+      }
+    } catch {
+      // Non-fatal on boot
+    }
+  }
+
   return {
     start() {
       sweepTimer = setInterval(() => void sweepIdle(), 60_000);
+      void bootPortalOnlyClients();
     },
     async stop() {
       clearInterval(sweepTimer);
@@ -542,9 +863,133 @@ export function createTelegramUserManager(db: Db, config: Config) {
 
     getAccountStatus,
 
+    async setAutoPortalOnly(adminId: number, enabled: boolean) {
+      const row = await db.one<{ status: string }>(
+        'SELECT status FROM admin_telegram_sessions WHERE admin_id = $1',
+        [adminId],
+      );
+      if (!row || row.status !== 'connected') {
+        throw new ApiError(409, 'Connect the Telegram account first');
+      }
+      await db.query(
+        'UPDATE admin_telegram_sessions SET auto_portal_only = $2, updated_at = now() WHERE admin_id = $1',
+        [adminId, enabled],
+      );
+      if (enabled) {
+        // Ensure real-time MTProto listener is running immediately.
+        await getActiveClient(adminId).catch(() => {});
+      }
+      return (await getAccountStatus(adminId))!;
+    },
+
+    async setChatPortalOnly(adminId: number, peerId: string, enabled: boolean) {
+      const cleanPeer = peerId.trim();
+      if (!isPrivateUserPeerId(cleanPeer)) {
+        throw new ApiError(
+          400,
+          cleanPeer === TELEGRAM_SERVICE_USER_ID
+            ? 'Official Telegram service notifications cannot be hidden.'
+            : 'Portal-Only mode is only supported for private 1-on-1 chats (Telegram does not allow hiding group/channel messages for yourself only).',
+        );
+      }
+
+      const entry = await getActiveClient(adminId);
+      try {
+        const inputPeer = await resolveEntity(adminId, entry, cleanPeer);
+        const fullEntity: any = await entry.client.getEntity(inputPeer).catch(() => null);
+        const title =
+          fullEntity?.title ??
+          ([fullEntity?.firstName, fullEntity?.lastName].filter(Boolean).join(' ') || fullEntity?.username || 'Chat');
+        const username = fullEntity?.username ? String(fullEntity.username) : null;
+        const accessHash =
+          fullEntity?.accessHash != null
+            ? String(fullEntity.accessHash)
+            : (inputPeer as any)?.accessHash != null
+              ? String((inputPeer as any).accessHash)
+              : null;
+
+        if (!enabled) {
+          await db.query(
+            `UPDATE admin_telegram_portal_chats SET portal_only = false, updated_at = now() WHERE admin_id = $1 AND peer_id = $2`,
+            [adminId, cleanPeer],
+          );
+          await restoreOnTelegram(entry.client, inputPeer);
+          return { portalOnly: false, archivedCount: 0, hiddenOnTelegram: 0 };
+        }
+
+        // Archive existing recent messages (including media up to 15 MB) BEFORE hiding from Telegram!
+        const existingMsgs = await entry.client.getMessages(inputPeer, { limit: 100 });
+        const ordered = [...existingMsgs].reverse();
+        const idsToHide: number[] = [];
+
+        if (ordered.length === 0) {
+          await db.query(
+            `INSERT INTO admin_telegram_portal_chats (admin_id, peer_id, access_hash, peer_type, title, username, portal_only, updated_at)
+             VALUES ($1, $2, $3, 'user', $4, $5, true, now())
+             ON CONFLICT (admin_id, peer_id) DO UPDATE SET
+               access_hash = COALESCE(EXCLUDED.access_hash, admin_telegram_portal_chats.access_hash),
+               title = COALESCE(NULLIF(EXCLUDED.title, ''), admin_telegram_portal_chats.title),
+               username = COALESCE(EXCLUDED.username, admin_telegram_portal_chats.username),
+               portal_only = true,
+               updated_at = now()`,
+            [adminId, cleanPeer, accessHash, String(title), username],
+          );
+        }
+
+        for (const m of ordered as any[]) {
+          if (!m || !m.id) continue;
+          const mediaInfo = describeGramJsMedia(m);
+          let mediaData: Buffer | null = null;
+          if (mediaInfo.hasMedia && (!mediaInfo.fileSize || mediaInfo.fileSize <= MAX_MEDIA_DOWNLOAD_BYTES)) {
+            const existingRow = await db.one<{ has_bytes: boolean }>(
+              'SELECT media_data IS NOT NULL AS has_bytes FROM admin_telegram_messages WHERE admin_id = $1 AND peer_id = $2 AND tg_message_id = $3',
+              [adminId, cleanPeer, Number(m.id)],
+            );
+            if (!existingRow?.has_bytes) {
+              const dl = await entry.client.downloadMedia(m, {}).catch(() => null);
+              if (dl && Buffer.isBuffer(dl)) mediaData = dl;
+            }
+          }
+          const text = typeof m.message === 'string' ? m.message : '';
+          const snippet = text.trim() || mediaInfo.label || 'Message';
+          const sentAt = m.date ? new Date(Number(m.date) * 1000) : new Date();
+
+          await archiveMessageRow(
+            adminId,
+            { peerId: cleanPeer, accessHash, title: String(title), username, portalOnly: true },
+            {
+              tgMessageId: Number(m.id),
+              isOut: Boolean(m.out),
+              senderName: !m.out ? String(title) : null,
+              text,
+              kind: mediaInfo.kind,
+              hasMedia: mediaInfo.hasMedia,
+              inlineType: mediaInfo.inlineType,
+              fileName: mediaInfo.fileName,
+              mimeType: mediaInfo.mimeType,
+              fileSize: mediaInfo.fileSize ?? (mediaData ? mediaData.length : null),
+              duration: mediaInfo.duration,
+              replyToId: m.replyTo?.replyToMsgId ? Number(m.replyTo.replyToMsgId) : null,
+              edited: Boolean(m.editDate),
+              mediaData,
+              sentAt,
+              snippet,
+              incrementUnread: false,
+            },
+          );
+          idsToHide.push(Number(m.id));
+        }
+
+        // Mute, archive, and delete all existing messages on our Telegram side ONLY (revoke: false).
+        await hideOnTelegramForMe(entry.client, inputPeer, idsToHide, { muteAndArchive: true });
+        return { portalOnly: true, archivedCount: ordered.length, hiddenOnTelegram: idsToHide.length };
+      } catch (err) {
+        return handleClientError(adminId, err);
+      }
+    },
+
     async startQrLogin(adminId: number) {
       const creds = await requireCredentials();
-      // Cancel any existing pending login for this admin.
       for (const [lid, p] of pendingLogins.entries()) {
         if (p.adminId === adminId) await cleanupPending(lid, true);
       }
@@ -752,42 +1197,97 @@ export function createTelegramUserManager(db: Db, config: Config) {
 
     async listDialogs(
       adminId: number,
-      opts: { filter?: 'all' | 'users' | 'groups' | 'channels' | 'unread'; search?: string; limit?: number } = {},
+      opts: { filter?: 'all' | 'users' | 'groups' | 'channels' | 'unread' | 'portal_only'; search?: string; limit?: number } = {},
     ): Promise<TgDialogItem[]> {
       const entry = await getActiveClient(adminId);
       try {
-        const dialogs = await entry.client.getDialogs({ limit: Math.min(opts.limit ?? 80, 120) });
+        const [dialogs, portalChats] = await Promise.all([
+          entry.client.getDialogs({ limit: Math.min(opts.limit ?? 80, 120) }),
+          db.query<{
+            peer_id: string;
+            peer_type: string;
+            title: string;
+            username: string | null;
+            portal_only: boolean;
+            last_message_text: string;
+            last_message_out: boolean;
+            last_message_at: Date | null;
+            unread_count: number;
+          }>(
+            `SELECT peer_id, peer_type, title, username, portal_only, last_message_text, last_message_out, last_message_at, unread_count
+             FROM admin_telegram_portal_chats
+             WHERE admin_id = $1
+             ORDER BY last_message_at DESC NULLS LAST`,
+            [adminId],
+          ),
+        ]);
         entry.dialogsPrimed = true;
         entry.lastUsedAt = Date.now();
 
-        let items: TgDialogItem[] = dialogs.map((d: any) => {
-          const type: TgDialogItem['type'] = d.isUser
-            ? 'user'
-            : d.isGroup
-              ? 'group'
-              : 'channel';
+        const portalMap = new Map(portalChats.map((p) => [p.peer_id, p]));
+        const byPeer = new Map<string, TgDialogItem>();
+
+        for (const d of dialogs as any[]) {
+          const peerId = formatPeerId(d);
+          const type: TgDialogItem['type'] = d.isUser ? 'user' : d.isGroup ? 'group' : 'channel';
           const msg = d.message;
           const mediaInfo = describeGramJsMedia(msg);
           const rawText = typeof msg?.message === 'string' ? msg.message.trim() : '';
           const lastText = rawText || mediaInfo.label || '';
+          const liveDate = msg?.date ? new Date(Number(msg.date) * 1000) : null;
           const ent = d.entity;
-          return {
-            peerId: formatPeerId(d),
+          const saved = portalMap.get(peerId);
+
+          const savedNewer =
+            saved?.last_message_at && (!liveDate || saved.last_message_at.getTime() >= liveDate.getTime());
+
+          byPeer.set(peerId, {
+            peerId,
             type,
-            title: String(d.title || d.name || 'Chat'),
-            username: ent?.username ? String(ent.username) : null,
-            unreadCount: Number(d.unreadCount ?? 0),
+            title: String(d.title || d.name || saved?.title || 'Chat'),
+            username: ent?.username ? String(ent.username) : (saved?.username ?? null),
+            unreadCount: Number(d.unreadCount ?? 0) + (saved?.portal_only ? Number(saved.unread_count ?? 0) : 0),
             isPinned: Boolean(d.pinned),
-            lastMessageText: lastText.slice(0, 160),
-            lastMessageOut: Boolean(msg?.out),
-            lastMessageDate: msg?.date ? new Date(Number(msg.date) * 1000).toISOString() : null,
-          };
+            portalOnly: Boolean(saved?.portal_only),
+            lastMessageText: (savedNewer ? saved.last_message_text : lastText).slice(0, 160),
+            lastMessageOut: savedNewer ? Boolean(saved.last_message_out) : Boolean(msg?.out),
+            lastMessageDate: savedNewer
+              ? saved.last_message_at!.toISOString()
+              : liveDate
+                ? liveDate.toISOString()
+                : null,
+          });
+        }
+
+        // Include Portal-Only chats that were completely cleared from Telegram's dialog list!
+        for (const p of portalChats) {
+          if (byPeer.has(p.peer_id)) continue;
+          byPeer.set(p.peer_id, {
+            peerId: p.peer_id,
+            type: p.peer_type === 'group' ? 'group' : p.peer_type === 'channel' ? 'channel' : 'user',
+            title: p.title || 'Chat',
+            username: p.username,
+            unreadCount: Number(p.unread_count ?? 0),
+            isPinned: false,
+            portalOnly: Boolean(p.portal_only),
+            lastMessageText: p.last_message_text.slice(0, 160),
+            lastMessageOut: Boolean(p.last_message_out),
+            lastMessageDate: p.last_message_at ? p.last_message_at.toISOString() : null,
+          });
+        }
+
+        let items = [...byPeer.values()].sort((a, b) => {
+          if (a.portalOnly !== b.portalOnly && !a.lastMessageDate && !b.lastMessageDate) return a.portalOnly ? -1 : 1;
+          const ta = a.lastMessageDate ? new Date(a.lastMessageDate).getTime() : 0;
+          const tb = b.lastMessageDate ? new Date(b.lastMessageDate).getTime() : 0;
+          return tb - ta;
         });
 
         if (opts.filter === 'users') items = items.filter((i) => i.type === 'user');
         else if (opts.filter === 'groups') items = items.filter((i) => i.type === 'group');
         else if (opts.filter === 'channels') items = items.filter((i) => i.type === 'channel');
         else if (opts.filter === 'unread') items = items.filter((i) => i.unreadCount > 0);
+        else if (opts.filter === 'portal_only') items = items.filter((i) => i.portalOnly);
 
         if (opts.search?.trim()) {
           const term = opts.search.trim().toLowerCase().replace(/^@/, '');
@@ -809,39 +1309,96 @@ export function createTelegramUserManager(db: Db, config: Config) {
       adminId: number,
       peerId: string,
       opts: { limit?: number; offsetId?: number; markRead?: boolean } = {},
-    ): Promise<{ peer: { peerId: string; title: string; username: string | null; type: TgDialogItem['type'] }; messages: TgMessageItem[] }> {
+    ): Promise<{
+      peer: { peerId: string; title: string; username: string | null; type: TgDialogItem['type']; portalOnly: boolean };
+      messages: TgMessageItem[];
+    }> {
       const entry = await getActiveClient(adminId);
+      const cleanPeer = peerId.trim();
       try {
-        const inputEntity = await resolveEntity(entry, peerId);
-        const fullEntity: any = await entry.client.getEntity(inputEntity).catch(() => null);
-        const rawMsgs = await entry.client.getMessages(inputEntity, {
-          limit: Math.min(opts.limit ?? 50, 100),
-          ...(opts.offsetId ? { offsetId: opts.offsetId } : {}),
-        });
+        const savedChat = await db.one<{ title: string; username: string | null; peer_type: string; portal_only: boolean }>(
+          'SELECT title, username, peer_type, portal_only FROM admin_telegram_portal_chats WHERE admin_id = $1 AND peer_id = $2',
+          [adminId, cleanPeer],
+        );
+
+        let fullEntity: any = null;
+        let liveMsgs: any[] = [];
+        try {
+          const inputEntity = await resolveEntity(adminId, entry, cleanPeer);
+          fullEntity = await entry.client.getEntity(inputEntity).catch(() => null);
+          liveMsgs = await entry.client.getMessages(inputEntity, {
+            limit: Math.min(opts.limit ?? 50, 100),
+            ...(opts.offsetId ? { offsetId: opts.offsetId } : {}),
+          });
+          if (opts.markRead) {
+            await entry.client.markAsRead(inputEntity).catch(() => {});
+          }
+        } catch (err) {
+          if (!savedChat) throw err;
+        }
         entry.lastUsedAt = Date.now();
 
-        if (opts.markRead) {
-          await entry.client.markAsRead(inputEntity).catch(() => {});
+        if (opts.markRead && savedChat) {
+          await db.query(
+            'UPDATE admin_telegram_portal_chats SET unread_count = 0 WHERE admin_id = $1 AND peer_id = $2 AND unread_count > 0',
+            [adminId, cleanPeer],
+          );
         }
 
-        const peerType: TgDialogItem['type'] =
-          fullEntity?.className === 'User'
-            ? 'user'
-            : fullEntity?.className === 'Channel' && fullEntity?.broadcast
-              ? 'channel'
-              : 'group';
-        const peerTitle =
-          fullEntity?.title ??
-          ([fullEntity?.firstName, fullEntity?.lastName].filter(Boolean).join(' ') || 'Chat');
+        // Load archived DB messages for this peer.
+        const dbRows = await db.query<{
+          tg_message_id: number;
+          is_out: boolean;
+          sender_name: string | null;
+          text: string;
+          kind: TgMessageItem['kind'];
+          has_media: boolean;
+          inline_type: string | null;
+          file_name: string | null;
+          mime_type: string | null;
+          file_size: number | null;
+          duration: number | null;
+          reply_to_id: number | null;
+          edited: boolean;
+          sent_at: Date;
+        }>(
+          `SELECT tg_message_id, is_out, sender_name, text, kind, has_media, inline_type, file_name, mime_type, file_size, duration, reply_to_id, edited, sent_at
+           FROM admin_telegram_messages
+           WHERE admin_id = $1 AND peer_id = $2
+           ORDER BY tg_message_id DESC
+           LIMIT $3`,
+          [adminId, cleanPeer, Math.min(opts.limit ?? 80, 150)],
+        );
 
-        const messages: TgMessageItem[] = [...rawMsgs].reverse().map((m: any) => {
+        const merged = new Map<number, TgMessageItem>();
+        for (const r of dbRows) {
+          merged.set(Number(r.tg_message_id), {
+            id: Number(r.tg_message_id),
+            out: Boolean(r.is_out),
+            date: r.sent_at.toISOString(),
+            senderName: r.sender_name,
+            text: r.text,
+            kind: r.kind,
+            hasMedia: Boolean(r.has_media),
+            inlineType: r.inline_type,
+            fileName: r.file_name,
+            mimeType: r.mime_type,
+            fileSize: r.file_size != null ? Number(r.file_size) : null,
+            duration: r.duration != null ? Number(r.duration) : null,
+            replyToId: r.reply_to_id != null ? Number(r.reply_to_id) : null,
+            edited: Boolean(r.edited),
+          });
+        }
+
+        for (const m of liveMsgs as any[]) {
+          if (!m || !m.id || merged.has(Number(m.id))) continue;
           const mediaInfo = describeGramJsMedia(m);
           const sender = m.sender;
           const senderName =
             !m.out && sender
               ? sender.title ?? ([sender.firstName, sender.lastName].filter(Boolean).join(' ') || sender.username || null)
               : null;
-          return {
+          merged.set(Number(m.id), {
             id: Number(m.id),
             out: Boolean(m.out),
             date: m.date ? new Date(Number(m.date) * 1000).toISOString() : new Date().toISOString(),
@@ -856,15 +1413,32 @@ export function createTelegramUserManager(db: Db, config: Config) {
             duration: mediaInfo.duration,
             replyToId: m.replyTo?.replyToMsgId ? Number(m.replyTo.replyToMsgId) : null,
             edited: Boolean(m.editDate),
-          };
-        });
+          });
+        }
+
+        const messages = [...merged.values()].sort((a, b) => a.id - b.id);
+
+        const peerType: TgDialogItem['type'] =
+          fullEntity?.className === 'User'
+            ? 'user'
+            : fullEntity?.className === 'Channel' && fullEntity?.broadcast
+              ? 'channel'
+              : savedChat?.peer_type === 'user'
+                ? 'user'
+                : savedChat?.peer_type === 'channel'
+                  ? 'channel'
+                  : 'group';
+        const peerTitle =
+          fullEntity?.title ??
+          ([fullEntity?.firstName, fullEntity?.lastName].filter(Boolean).join(' ') || savedChat?.title || 'Chat');
 
         return {
           peer: {
-            peerId,
+            peerId: cleanPeer,
             title: String(peerTitle),
-            username: fullEntity?.username ? String(fullEntity.username) : null,
+            username: fullEntity?.username ? String(fullEntity.username) : (savedChat?.username ?? null),
             type: peerType,
+            portalOnly: Boolean(savedChat?.portal_only),
           },
           messages,
         };
@@ -874,9 +1448,31 @@ export function createTelegramUserManager(db: Db, config: Config) {
     },
 
     async downloadMessageMedia(adminId: number, peerId: string, msgId: number) {
+      const cleanPeer = peerId.trim();
+      // 1. Serve from Portal DB archive first (instant & works forever even after deleted from Telegram app!).
+      const archived = await db.one<{
+        media_data: Uint8Array | null;
+        inline_type: string | null;
+        mime_type: string | null;
+        file_name: string | null;
+        kind: string;
+      }>(
+        'SELECT media_data, inline_type, mime_type, file_name, kind FROM admin_telegram_messages WHERE admin_id = $1 AND peer_id = $2 AND tg_message_id = $3',
+        [adminId, cleanPeer, msgId],
+      );
+      if (archived?.media_data) {
+        return {
+          data: Buffer.from(archived.media_data),
+          mime: archived.inline_type ?? archived.mime_type ?? 'application/octet-stream',
+          inline: Boolean(archived.inline_type),
+          filename: archived.file_name ?? `${archived.kind}-${msgId}`,
+        };
+      }
+
+      // 2. Fallback to live Telegram download for non-archived chats.
       const entry = await getActiveClient(adminId);
       try {
-        const inputEntity = await resolveEntity(entry, peerId);
+        const inputEntity = await resolveEntity(adminId, entry, cleanPeer);
         const [msg] = await entry.client.getMessages(inputEntity, { ids: [msgId] });
         if (!msg) throw new ApiError(404, 'Message not found');
         const info = describeGramJsMedia(msg);
@@ -902,14 +1498,57 @@ export function createTelegramUserManager(db: Db, config: Config) {
 
     async sendMessage(adminId: number, peerId: string, text: string, replyToId?: number) {
       const entry = await getActiveClient(adminId);
+      const cleanPeer = peerId.trim();
       try {
-        const inputEntity = await resolveEntity(entry, peerId);
+        const inputEntity = await resolveEntity(adminId, entry, cleanPeer);
         const sent = await entry.client.sendMessage(inputEntity, {
           message: text,
           ...(replyToId ? { replyTo: replyToId } : {}),
         });
         entry.lastUsedAt = Date.now();
-        return { id: Number(sent.id) };
+        const sentId = Number(sent.id);
+
+        if (await isPeerPortalOnly(adminId, cleanPeer)) {
+          markRecentlySent(adminId, cleanPeer, sentId);
+          const fullEntity: any = await entry.client.getEntity(inputEntity).catch(() => null);
+          const title =
+            fullEntity?.title ??
+            ([fullEntity?.firstName, fullEntity?.lastName].filter(Boolean).join(' ') || fullEntity?.username || 'Chat');
+          const username = fullEntity?.username ? String(fullEntity.username) : null;
+          const accessHash =
+            fullEntity?.accessHash != null
+              ? String(fullEntity.accessHash)
+              : (inputEntity as any)?.accessHash != null
+                ? String((inputEntity as any).accessHash)
+                : null;
+
+          await archiveMessageRow(
+            adminId,
+            { peerId: cleanPeer, accessHash, title: String(title), username, portalOnly: true },
+            {
+              tgMessageId: sentId,
+              isOut: true,
+              senderName: null,
+              text,
+              kind: 'text',
+              hasMedia: false,
+              inlineType: null,
+              fileName: null,
+              mimeType: null,
+              fileSize: null,
+              duration: null,
+              replyToId: replyToId ?? null,
+              edited: false,
+              mediaData: null,
+              sentAt: new Date(),
+              snippet: text,
+              incrementUnread: false,
+            },
+          );
+          await hideOnTelegramForMe(entry.client, inputEntity, [sentId], { muteAndArchive: true });
+        }
+
+        return { id: sentId };
       } catch (err) {
         return handleClientError(adminId, err);
       }
@@ -922,32 +1561,23 @@ export function createTelegramUserManager(db: Db, config: Config) {
         kind: 'photo' | 'video' | 'voice' | 'audio' | 'document';
         data: Buffer;
         filename: string;
+        mime?: string;
         caption?: string;
         duration?: number | null;
       },
     ) {
       const entry = await getActiveClient(adminId);
+      const cleanPeer = peerId.trim();
       try {
-        const inputEntity = await resolveEntity(entry, peerId);
+        const inputEntity = await resolveEntity(adminId, entry, cleanPeer);
         const file = new CustomFile(media.filename, media.data.length, '', media.data);
         const attrs: any[] = [];
         if (media.kind === 'voice') {
-          attrs.push(
-            new TgApi.DocumentAttributeAudio({
-              voice: true,
-              duration: media.duration ?? 1,
-            }),
-          );
+          attrs.push(new TgApi.DocumentAttributeAudio({ voice: true, duration: media.duration ?? 1 }));
         } else if (media.kind === 'audio') {
-          attrs.push(
-            new TgApi.DocumentAttributeAudio({
-              voice: false,
-              duration: media.duration ?? 1,
-              title: media.filename,
-            }),
-          );
+          attrs.push(new TgApi.DocumentAttributeAudio({ voice: false, duration: media.duration ?? 1, title: media.filename }));
         }
-        const sent = await entry.client.sendFile(inputEntity, {
+        const sent: any = await entry.client.sendFile(inputEntity, {
           file,
           caption: media.caption || undefined,
           voiceNote: media.kind === 'voice',
@@ -955,7 +1585,67 @@ export function createTelegramUserManager(db: Db, config: Config) {
           attributes: attrs.length ? attrs : undefined,
         });
         entry.lastUsedAt = Date.now();
-        return { id: Number((sent as any)?.id ?? 0) };
+        const sentId = Number(sent?.id ?? 0);
+
+        if (sentId > 0 && (await isPeerPortalOnly(adminId, cleanPeer))) {
+          markRecentlySent(adminId, cleanPeer, sentId);
+          const fullEntity: any = await entry.client.getEntity(inputEntity).catch(() => null);
+          const title =
+            fullEntity?.title ??
+            ([fullEntity?.firstName, fullEntity?.lastName].filter(Boolean).join(' ') || fullEntity?.username || 'Chat');
+          const username = fullEntity?.username ? String(fullEntity.username) : null;
+          const accessHash =
+            fullEntity?.accessHash != null
+              ? String(fullEntity.accessHash)
+              : (inputEntity as any)?.accessHash != null
+                ? String((inputEntity as any).accessHash)
+                : null;
+
+          const inlineType =
+            media.kind === 'photo'
+              ? 'image/jpeg'
+              : media.kind === 'voice'
+                ? 'audio/ogg'
+                : media.kind === 'video'
+                  ? 'video/mp4'
+                  : media.kind === 'audio'
+                    ? (media.mime ?? 'audio/mpeg')
+                    : null;
+          const labelMap: Record<typeof media.kind, string> = {
+            photo: '📷 Photo',
+            video: '🎬 Video',
+            voice: '🎤 Voice message',
+            audio: '🎵 Audio',
+            document: `📎 ${media.filename}`,
+          };
+
+          await archiveMessageRow(
+            adminId,
+            { peerId: cleanPeer, accessHash, title: String(title), username, portalOnly: true },
+            {
+              tgMessageId: sentId,
+              isOut: true,
+              senderName: null,
+              text: media.caption ?? '',
+              kind: media.kind,
+              hasMedia: true,
+              inlineType,
+              fileName: media.filename,
+              mimeType: media.mime ?? inlineType ?? 'application/octet-stream',
+              fileSize: media.data.length,
+              duration: media.duration ?? null,
+              replyToId: null,
+              edited: false,
+              mediaData: media.data,
+              sentAt: new Date(),
+              snippet: (media.caption ?? '').trim() || labelMap[media.kind],
+              incrementUnread: false,
+            },
+          );
+          await hideOnTelegramForMe(entry.client, inputEntity, [sentId], { muteAndArchive: true });
+        }
+
+        return { id: sentId };
       } catch (err) {
         return handleClientError(adminId, err);
       }

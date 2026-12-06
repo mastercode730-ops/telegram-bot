@@ -2286,6 +2286,53 @@ test('personal Telegram menu: unlocks for Admin when Telegram User ID is set, Su
   // 5. Super Admin sees staff2 in /telegram-client/accounts for monitoring.
   const superAccts = (await request('GET', '/telegram-client/accounts')).body;
   assert.ok(superAccts.accounts.some((a: any) => a.adminId === staff2.id));
+
+  // 6. Portal-Only Mode validation, DB archive media streaming, and RBAC:
+  // Groups (-100...) and Telegram service account (777000) are rejected cleanly with 400.
+  assert.equal(
+    (await request('PUT', '/telegram-client/chats/-100999888/portal-only', { adminId: staff2.id, enabled: true })).status,
+    400,
+  );
+  assert.equal(
+    (await request('PUT', '/telegram-client/chats/777000/portal-only', { adminId: staff2.id, enabled: true })).status,
+    400,
+  );
+
+  // Seed an archived Portal-Only chat + message with media bytes for staff2 and verify direct DB media streaming & byte-range + RBAC!
+  await db.query(
+    `INSERT INTO admin_telegram_portal_chats (admin_id, peer_id, access_hash, peer_type, title, username, portal_only, last_message_text, last_message_out, last_message_at, unread_count)
+     VALUES ($1, '888111222', '999888777666', 'user', 'J', 'Asmaaa8569', true, 'Secret portal-only note', false, now(), 1)`,
+    [staff2.id],
+  );
+  const sampleMedia = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+  await db.query(
+    `INSERT INTO admin_telegram_messages (admin_id, peer_id, tg_message_id, is_out, sender_name, text, kind, has_media, inline_type, file_name, mime_type, file_size, media_data, sent_at)
+     VALUES ($1, '888111222', 42, false, 'J', 'Secret portal-only note', 'photo', true, 'image/jpeg', 'photo-42.jpg', 'image/jpeg', $2, $3, now())`,
+    [staff2.id, sampleMedia.length, sampleMedia],
+  );
+
+  const archivedMediaRes = await app.inject({
+    method: 'GET',
+    url: `/api/telegram-client/chats/888111222/media/42?adminId=${staff2.id}`,
+    headers: { cookie: staff2Cookie },
+  });
+  assert.equal(archivedMediaRes.statusCode, 200);
+  assert.equal(archivedMediaRes.headers['content-type'], 'image/jpeg');
+  assert.equal(archivedMediaRes.rawPayload.length, sampleMedia.length);
+
+  // Super Admin can also view staff2's archived Portal-Only media, while staff2 cannot view admin #1's.
+  const superMediaRes = await app.inject({
+    method: 'GET',
+    url: `/api/telegram-client/chats/888111222/media/42?adminId=${staff2.id}`,
+    headers: { cookie },
+  });
+  assert.equal(superMediaRes.statusCode, 200);
+  const crossForbidden = await app.inject({
+    method: 'GET',
+    url: `/api/telegram-client/chats/888111222/media/42?adminId=1`,
+    headers: { cookie: staff2Cookie },
+  });
+  assert.equal(crossForbidden.statusCode, 403);
 });
 
 test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {

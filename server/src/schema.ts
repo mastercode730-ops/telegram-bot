@@ -531,9 +531,52 @@ CREATE TABLE IF NOT EXISTS admin_telegram_sessions (
   tg_first_name text,
   tg_last_name text,
   tg_phone text,
+  auto_portal_only boolean NOT NULL DEFAULT false,
   status text NOT NULL DEFAULT 'connected',
   last_error text,
   connected_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE admin_telegram_sessions ADD COLUMN IF NOT EXISTS auto_portal_only boolean NOT NULL DEFAULT false;
+
+CREATE TABLE IF NOT EXISTS admin_telegram_portal_chats (
+  admin_id integer NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+  peer_id text NOT NULL,
+  access_hash text,
+  peer_type text NOT NULL DEFAULT 'user',
+  title text NOT NULL DEFAULT 'Chat',
+  username text,
+  portal_only boolean NOT NULL DEFAULT true,
+  last_message_text text NOT NULL DEFAULT '',
+  last_message_out boolean NOT NULL DEFAULT false,
+  last_message_at timestamptz,
+  unread_count integer NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (admin_id, peer_id)
+);
+
+CREATE TABLE IF NOT EXISTS admin_telegram_messages (
+  id serial PRIMARY KEY,
+  admin_id integer NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+  peer_id text NOT NULL,
+  tg_message_id integer NOT NULL,
+  is_out boolean NOT NULL DEFAULT false,
+  sender_name text,
+  text text NOT NULL DEFAULT '',
+  kind text NOT NULL DEFAULT 'text',
+  has_media boolean NOT NULL DEFAULT false,
+  inline_type text,
+  file_name text,
+  mime_type text,
+  file_size bigint,
+  duration integer,
+  reply_to_id integer,
+  edited boolean NOT NULL DEFAULT false,
+  media_data bytea,
+  sent_at timestamptz NOT NULL DEFAULT now(),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (admin_id, peer_id, tg_message_id)
+);
+CREATE INDEX IF NOT EXISTS admin_tg_msgs_lookup_idx ON admin_telegram_messages (admin_id, peer_id, tg_message_id DESC);
 `;
