@@ -323,6 +323,21 @@ export function telegramClientRoutes(app: FastifyInstance, { db, config }: Deps,
     });
   });
 
+  app.get('/telegram-client/chats/:peerId/photo', { config: { authenticated: true } }, async (req, reply) => {
+    const { peerId } = z.object({ peerId: z.string().min(1).max(64) }).parse(req.params);
+    const { adminId } = z.object({ adminId: z.coerce.number().int().optional() }).parse(req.query);
+    const targetId = await resolveTargetAdmin(req.admin!, adminId);
+    const data = await tgUsers.downloadProfilePhoto(targetId, peerId);
+    if (!data) {
+      return reply.status(204).header('Cache-Control', 'private, max-age=1800').send();
+    }
+    return reply
+      .type('image/jpeg')
+      .header('Cache-Control', 'private, max-age=86400')
+      .header('Content-Security-Policy', "default-src 'none'; sandbox")
+      .send(data);
+  });
+
   app.get('/telegram-client/chats/:peerId/media/:msgId', { config: { authenticated: true } }, async (req, reply) => {
     const { peerId, msgId } = z
       .object({ peerId: z.string().min(1).max(64), msgId: z.coerce.number().int().positive() })

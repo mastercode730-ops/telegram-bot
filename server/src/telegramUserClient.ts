@@ -277,6 +277,8 @@ export function createTelegramUserManager(db: Db, config: Config) {
   const pendingLogins = new Map<string, PendingLogin>();
   /** Tracks messages recently sent from our Portal so the real-time listener doesn't double-archive/delete them. */
   const recentlySentKeys = new Set<string>();
+  /** Short-lived in-memory cache of Telegram profile thumbnails (null = no photo). */
+  const avatarCache = new Map<string, { data: Buffer | null; expiresAt: number }>();
   let sweepTimer: NodeJS.Timeout | undefined;
 
   function markRecentlySent(adminId: number, peerId: string, msgId: number) {
@@ -1444,6 +1446,33 @@ export function createTelegramUserManager(db: Db, config: Config) {
         };
       } catch (err) {
         return handleClientError(adminId, err);
+      }
+    },
+
+    async downloadProfilePhoto(adminId: number, peerId: string): Promise<Buffer | null> {
+      const cleanPeer = peerId.trim();
+      const cacheKey = `${adminId}:${cleanPeer}`;
+      const cached = avatarCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.data;
+      }
+
+      const entry = await getActiveClient(adminId);
+      try {
+        const inputEntity = await resolveEntity(adminId, entry, cleanPeer);
+        const downloaded = await entry.client.downloadProfilePhoto(inputEntity, { isBig: false }).catch(() => null);
+        entry.lastUsedAt = Date.now();
+        const buf = downloaded && Buffer.isBuffer(downloaded) && downloaded.length > 0 ? downloaded : null;
+        // Cap cache at 300 entries to keep VPS memory minimal.
+        if (avatarCache.size >= 300) {
+          const oldest = avatarCache.keys().next().value;
+          if (oldest) avatarCache.delete(oldest);
+        }
+        avatarCache.set(cacheKey, { data: buf, expiresAt: Date.now() + 6 * 60 * 60_000 });
+        return buf;
+      } catch {
+        avatarCache.set(cacheKey, { data: null, expiresAt: Date.now() + 15 * 60_000 });
+        return null;
       }
     },
 
