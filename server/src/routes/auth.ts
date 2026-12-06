@@ -22,6 +22,9 @@ const authResponse = (user: AuthAdmin) => ({
   canScheduleMessages: hasGlobalScope(user) || user.can_schedule_messages,
   canBroadcastGroups: hasGlobalScope(user) || user.can_broadcast_groups,
   canManageGroupTemplates: hasGlobalScope(user) || user.can_manage_group_templates,
+  telegramId: user.telegram_id ?? null,
+  telegramUsername: user.telegram_username ?? null,
+  hasTelegramMenu: hasGlobalScope(user) || Boolean(user.telegram_id || user.telegram_username),
   permissions: permissionsForAdmin(user),
 });
 
@@ -51,7 +54,7 @@ export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
         .object({ username: z.string().max(100), password: z.string().max(200) })
         .parse(req.body);
       const admin = await db.one<AuthAdmin & { password_hash: string }>(
-        `SELECT id, username, password_hash, role, max_groups, can_view_member_details, can_schedule_messages, can_broadcast_groups, can_manage_group_templates
+        `SELECT id, username, password_hash, role, max_groups, can_view_member_details, can_schedule_messages, can_broadcast_groups, can_manage_group_templates, telegram_id, telegram_username
          FROM admins WHERE username = $1 AND deleted_at IS NULL`,
         [username],
       );

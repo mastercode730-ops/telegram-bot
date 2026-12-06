@@ -4,6 +4,7 @@ import { createBotManager } from './botManager.js';
 import { createBroadcaster } from './broadcaster.js';
 import { loadConfig } from './config.js';
 import { openDb } from './db.js';
+import { createTelegramUserManager } from './telegramUserClient.js';
 
 const config = loadConfig();
 const db = await openDb({ url: config.DATABASE_URL, dataDir: config.DATA_DIR });
@@ -12,13 +13,15 @@ await ensureAdmin(db, config.ADMIN_USERNAME, config.ADMIN_PASSWORD);
 const bots = createBotManager(db, config);
 await bots.ensureDefaultBot();
 const broadcaster = createBroadcaster(db, bots);
+const tgUsers = createTelegramUserManager(db, config);
 
-const app = await buildApp({ config, db, bots, broadcaster });
+const app = await buildApp({ config, db, bots, broadcaster, tgUsers });
 await app.listen({ port: config.PORT, host: config.HOST });
 console.log(`API listening on http://localhost:${config.PORT}`);
 
 await bots.startAll();
 broadcaster.start();
+tgUsers.start();
 
 // Old update IDs are only needed to detect redelivery.
 const prune = () =>
@@ -34,6 +37,7 @@ async function shutdown() {
   closing = true;
   clearInterval(pruneTimer);
   await broadcaster.stop();
+  await tgUsers.stop();
   await bots.stopAll();
   await app.close();
   await db.close();

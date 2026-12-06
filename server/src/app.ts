@@ -22,10 +22,12 @@ import { dashboardRoutes } from './routes/dashboard.js';
 import { groupRoutes } from './routes/groups.js';
 import { memberRoutes } from './routes/members.js';
 import { scheduleRoutes } from './routes/schedules.js';
+import { telegramClientRoutes } from './routes/telegramClient.js';
 import { templateRoutes } from './routes/templates.js';
 import { userRoutes } from './routes/users.js';
 import { voiceRoutes } from './routes/voices.js';
 import { describeError } from './telegram.js';
+import { createTelegramUserManager } from './telegramUserClient.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -74,7 +76,7 @@ export async function buildApp(deps: Deps) {
       return reply.status(502).send({ error: `Telegram: ${describeError(err)}` });
     }
     if (err.code === 'FST_REQ_FILE_TOO_LARGE') {
-      const limitLabel = req.url.includes('/chats/') ? '15 MB' : '5 MB';
+      const limitLabel = req.url.includes('/chats/') || req.url.includes('/telegram-client/') ? '15 MB' : '5 MB';
       return reply.status(413).send({ error: `The uploaded file must be ${limitLabel} or smaller` });
     }
     const status = err.statusCode ?? 500;
@@ -154,6 +156,7 @@ export async function buildApp(deps: Deps) {
       chatRoutes(api, deps);
       scheduleRoutes(api, deps);
       voiceRoutes(api, deps);
+      telegramClientRoutes(api, deps, deps.tgUsers ?? createTelegramUserManager(db, config));
     },
     { prefix: '/api' },
   );

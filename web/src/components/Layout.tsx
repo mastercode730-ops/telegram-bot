@@ -26,9 +26,10 @@ import { ROLE_LABELS, useAuth } from '../lib/auth';
 import type { BotAccount, Permission, Status } from '../lib/types';
 import { Badge, cx } from './ui';
 
-const NAV: { to: string; label: string; icon: typeof LayoutDashboard; permission?: Permission }[] = [
+const NAV: { to: string; label: string; icon: typeof LayoutDashboard; permission?: Permission; requiresTelegramMenu?: boolean }[] = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, permission: 'data:read' },
   { to: '/inbox', label: 'Inbox', icon: Inbox, permission: 'chat:access' },
+  { to: '/telegram', label: 'Telegram', icon: Send, requiresTelegramMenu: true },
   { to: '/groups', label: 'Groups', icon: UsersRound, permission: 'data:read' },
   { to: '/templates', label: 'Templates', icon: MessageSquareText, permission: 'templates:read' },
   { to: '/broadcasts', label: 'Broadcast', icon: Megaphone, permission: 'broadcasts:read' },
@@ -126,7 +127,10 @@ function Sidebar({ onNavigate, onLogout, id }: { onNavigate?: () => void; onLogo
   const { dark, toggle } = useTheme();
   const { user, isSuperAdmin, can } = useAuth();
   const unread = Number(useUnread().data?.messages ?? 0);
-  const items = NAV.filter((item) => !item.permission || can(item.permission));
+  const items = NAV.filter((item) => {
+    if (item.requiresTelegramMenu) return Boolean(user.hasTelegramMenu);
+    return !item.permission || can(item.permission);
+  });
   const row = 'flex w-full items-center gap-2.5 rounded-xl px-3 py-1.5 text-[13px] font-medium transition-colors';
   return (
     <div className="flex h-full flex-col gap-2.5 p-3">
@@ -196,7 +200,7 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
   const location = useLocation();
   const outlet = useOutlet();
   const section = location.pathname.split('/')[1];
-  const fullBleed = section === 'inbox';
+  const fullBleed = section === 'inbox' || section === 'telegram';
   useEffect(() => {
     // Braces matter: newer browsers return a Promise here, which React would treat as a cleanup function.
     window.scrollTo(0, 0);

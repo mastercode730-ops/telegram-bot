@@ -46,6 +46,8 @@ export interface AuthAdmin {
   can_schedule_messages: boolean;
   can_broadcast_groups: boolean;
   can_manage_group_templates: boolean;
+  telegram_id: number | null;
+  telegram_username: string | null;
 }
 
 const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {

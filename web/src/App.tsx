@@ -18,6 +18,7 @@ import Logs from './pages/Logs';
 import Members from './pages/Members';
 import Schedules from './pages/Schedules';
 import Settings from './pages/Settings';
+import TelegramChats from './pages/TelegramChats';
 import TemplateEditor from './pages/TemplateEditor';
 import Templates from './pages/Templates';
 import Users from './pages/Users';
@@ -112,6 +113,10 @@ export default function App() {
         <Route element={<Layout onLogout={logout} />}>
           <Route index element={<Dashboard />} />
           <Route path="inbox/:id?" element={<Inbox />} />
+          <Route
+            path="telegram"
+            element={me.data.hasTelegramMenu ? <TelegramChats /> : <Navigate to="/" replace />}
+          />
           <Route path="groups" element={<Groups />} />
           <Route path="templates" element={<Templates />} />
           <Route path="templates/:id" element={<TemplateEditor />} />

@@ -44,7 +44,7 @@ export async function findSession(
   const idleMinutes = opts.idleMinutes ?? DEFAULT_SESSION_IDLE_MINUTES;
   const hash = sha256(token);
   const row = await db.one<AuthAdmin>(
-    `SELECT a.id, a.username, a.role, a.max_groups, a.can_view_member_details, a.can_schedule_messages, a.can_broadcast_groups, a.can_manage_group_templates
+    `SELECT a.id, a.username, a.role, a.max_groups, a.can_view_member_details, a.can_schedule_messages, a.can_broadcast_groups, a.can_manage_group_templates, a.telegram_id, a.telegram_username
      FROM sessions s JOIN admins a ON a.id = s.admin_id
      WHERE s.token_hash = $1
        AND s.expires_at > now()

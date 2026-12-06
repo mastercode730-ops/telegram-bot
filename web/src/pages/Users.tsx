@@ -32,6 +32,8 @@ function AssignmentPickers({
   onCanBroadcastGroupsChange,
   canManageGroupTemplates,
   onCanManageGroupTemplatesChange,
+  telegramId,
+  onTelegramIdChange,
   telegramUsername,
   onTelegramUsernameChange,
   groups,
@@ -51,6 +53,8 @@ function AssignmentPickers({
   onCanBroadcastGroupsChange: (v: boolean) => void;
   canManageGroupTemplates: boolean;
   onCanManageGroupTemplatesChange: (v: boolean) => void;
+  telegramId: string;
+  onTelegramIdChange: (v: string) => void;
   telegramUsername: string;
   onTelegramUsernameChange: (v: string) => void;
   groups: Group[];
@@ -89,18 +93,34 @@ function AssignmentPickers({
         />
       </div>
 
-      <Field
-        label="Admin's Telegram @username"
-        hint="Only this Telegram @username can add this Admin's assigned bots to Telegram groups and have them auto-appear on their portal (within their total Max groups limit)."
-      >
-        <input
-          className="field"
-          maxLength={64}
-          placeholder="e.g. @client_handle"
-          value={telegramUsername}
-          onChange={(e) => onTelegramUsernameChange(e.target.value)}
-        />
-      </Field>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field
+          label="Admin's Telegram User ID"
+          hint="Setting Telegram User ID (or @username) unlocks the personal Telegram menu in this Admin's login."
+        >
+          <input
+            className="field"
+            type="text"
+            inputMode="numeric"
+            maxLength={20}
+            placeholder="e.g. 5123456789"
+            value={telegramId}
+            onChange={(e) => onTelegramIdChange(e.target.value.replace(/[^\d]/g, ''))}
+          />
+        </Field>
+        <Field
+          label="Admin's Telegram @username"
+          hint="Used for bot group auto-connect & verifying their personal Telegram menu."
+        >
+          <input
+            className="field"
+            maxLength={64}
+            placeholder="e.g. @client_handle"
+            value={telegramUsername}
+            onChange={(e) => onTelegramUsernameChange(e.target.value)}
+          />
+        </Field>
+      </div>
 
       <Field
         label="Max groups limit"
@@ -214,6 +234,7 @@ function CreateUserModal({
   const [canScheduleMessages, setCanScheduleMessages] = useState(true);
   const [canBroadcastGroups, setCanBroadcastGroups] = useState(false);
   const [canManageGroupTemplates, setCanManageGroupTemplates] = useState(false);
+  const [telegramId, setTelegramId] = useState('');
   const [telegramUsername, setTelegramUsername] = useState('');
   const [groupIds, setGroupIds] = useState<number[]>([]);
   const [templateIds, setTemplateIds] = useState<number[]>([]);
@@ -236,6 +257,7 @@ function CreateUserModal({
           canScheduleMessages: effectiveRole === 'admin' ? canScheduleMessages : true,
           canBroadcastGroups: effectiveRole === 'admin' ? canBroadcastGroups : true,
           canManageGroupTemplates: effectiveRole === 'admin' ? canManageGroupTemplates : true,
+          telegramId: effectiveRole === 'admin' && telegramId.trim() ? Number(telegramId.trim()) : null,
           telegramUsername: effectiveRole === 'admin' ? telegramUsername.trim() || null : null,
           groupIds: effectiveRole === 'admin' ? groupIds : [],
           templateIds: effectiveRole === 'admin' ? templateIds : [],
@@ -251,6 +273,7 @@ function CreateUserModal({
       setCanScheduleMessages(true);
       setCanBroadcastGroups(false);
       setCanManageGroupTemplates(false);
+      setTelegramId('');
       setTelegramUsername('');
       setGroupIds([]);
       setTemplateIds([]);
@@ -345,6 +368,8 @@ function CreateUserModal({
             onCanBroadcastGroupsChange={setCanBroadcastGroups}
             canManageGroupTemplates={canManageGroupTemplates}
             onCanManageGroupTemplatesChange={setCanManageGroupTemplates}
+            telegramId={telegramId}
+            onTelegramIdChange={setTelegramId}
             telegramUsername={telegramUsername}
             onTelegramUsernameChange={setTelegramUsername}
             groups={groups}
@@ -387,6 +412,7 @@ function AccessModal({
   const [canScheduleMessages, setCanScheduleMessages] = useState(true);
   const [canBroadcastGroups, setCanBroadcastGroups] = useState(false);
   const [canManageGroupTemplates, setCanManageGroupTemplates] = useState(false);
+  const [telegramId, setTelegramId] = useState('');
   const [telegramUsername, setTelegramUsername] = useState('');
   const [groupIds, setGroupIds] = useState<number[]>([]);
   const [templateIds, setTemplateIds] = useState<number[]>([]);
@@ -398,6 +424,7 @@ function AccessModal({
     setCanScheduleMessages(target.can_schedule_messages);
     setCanBroadcastGroups(Boolean(target.can_broadcast_groups));
     setCanManageGroupTemplates(Boolean(target.can_manage_group_templates));
+    setTelegramId(target.telegram_id ? String(target.telegram_id) : '');
     setTelegramUsername(target.telegram_username ? `@${target.telegram_username}` : '');
     setGroupIds(target.group_ids ?? []);
     setTemplateIds(target.template_ids ?? []);
@@ -415,6 +442,7 @@ function AccessModal({
           canScheduleMessages,
           canBroadcastGroups,
           canManageGroupTemplates,
+          telegramId: telegramId.trim() ? Number(telegramId.trim()) : null,
           telegramUsername: telegramUsername.trim() || null,
           groupIds,
           templateIds,
@@ -448,6 +476,8 @@ function AccessModal({
           onCanBroadcastGroupsChange={setCanBroadcastGroups}
           canManageGroupTemplates={canManageGroupTemplates}
           onCanManageGroupTemplatesChange={setCanManageGroupTemplates}
+          telegramId={telegramId}
+          onTelegramIdChange={setTelegramId}
           telegramUsername={telegramUsername}
           onTelegramUsernameChange={setTelegramUsername}
           groups={groups}
@@ -713,6 +743,9 @@ export default function Users() {
                           <Badge tone={account.can_manage_group_templates ? 'green' : 'gray'}>
                             {account.can_manage_group_templates ? 'Group templates on' : 'Group templates off'}
                           </Badge>
+                          {(account.telegram_id || account.telegram_username) && (
+                            <Badge tone="blue">Telegram menu on</Badge>
+                          )}
                         </>
                       )}
                     </div>
@@ -721,6 +754,7 @@ export default function Users() {
                       {account.role === 'admin' && (
                         <>
                           {' · '}
+                          {account.telegram_id && `TG ID ${account.telegram_id} · `}
                           {account.telegram_username && `Telegram @${account.telegram_username} · `}
                           {assignedBotNames && `Bots: ${assignedBotNames} · `}
                           {assignedGroupNames ? `Assigned: ${assignedGroupNames}` : 'No groups assigned yet'}

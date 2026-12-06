@@ -2231,6 +2231,63 @@ test('voice changer: auto-varies voice across groups in broadcasts, caches per-v
   assert.equal(deepCached?.variant_key, 'deep');
 });
 
+test('personal Telegram menu: unlocks for Admin when Telegram User ID is set, Super Admin configures API keys, and RBAC isolates access', async () => {
+  // 1. Initially MTProto API credentials are not configured; non-Super-Admin gets 403 trying to set them.
+  const beforeCfg = (await request('GET', '/telegram-client/app-config')).body;
+  assert.equal(beforeCfg.configured, false);
+  assert.equal(
+    (await request('PUT', '/telegram-client/app-config', { apiId: 123456, apiHash: 'a'.repeat(32) }, staff2Cookie)).status,
+    403,
+  );
+
+  // Super Admin sets API ID & API Hash -> stored encrypted, never returned in GET.
+  const saveCfg = await request('PUT', '/telegram-client/app-config', {
+    apiId: 24681012,
+    apiHash: '0123456789abcdef0123456789abcdef',
+  });
+  assert.equal(saveCfg.status, 200, JSON.stringify(saveCfg.body));
+  assert.equal(saveCfg.body.configured, true);
+  assert.equal(saveCfg.body.apiId, 24681012);
+
+  const afterCfg = (await request('GET', '/telegram-client/app-config')).body;
+  assert.equal(afterCfg.configured, true);
+  assert.equal(afterCfg.apiId, 24681012);
+  assert.equal('apiHash' in afterCfg, false, 'apiHash must never be exposed by GET /app-config');
+
+  // Verify apiHash is actually encrypted in app_settings (not plaintext).
+  const rawHash = await db.one<{ value: string }>(`SELECT value FROM app_settings WHERE key = 'tg_api_hash'`);
+  assert.ok(rawHash?.value.startsWith('v1:'), 'apiHash must be AES-256-GCM encrypted in DB');
+
+  // 2. Find staff2 and verify hasTelegramMenu is false when neither telegram_id nor telegram_username is set.
+  const usersList = (await request('GET', '/users')).body;
+  const staff2 = usersList.find((u: any) => u.username === 'staff2');
+  assert.equal((await request('PATCH', `/users/${staff2.id}`, { telegramId: null, telegramUsername: null })).status, 200);
+
+  const meBefore = (await request('GET', '/auth/me', undefined, staff2Cookie)).body;
+  assert.equal(meBefore.hasTelegramMenu, false);
+  assert.equal((await request('GET', '/telegram-client/accounts', undefined, staff2Cookie)).status, 403);
+
+  // 3. Super Admin sets staff2's Telegram User ID -> hasTelegramMenu flips to true immediately!
+  assert.equal((await request('PATCH', `/users/${staff2.id}`, { telegramId: 55112233 })).status, 200);
+  const meAfter = (await request('GET', '/auth/me', undefined, staff2Cookie)).body;
+  assert.equal(meAfter.hasTelegramMenu, true);
+  assert.equal(meAfter.telegramId, 55112233);
+
+  // 4. staff2 can list their own Telegram account status, but gets 403 trying to access Super Admin (#1)'s dialogs!
+  const ownAccts = await request('GET', '/telegram-client/accounts', undefined, staff2Cookie);
+  assert.equal(ownAccts.status, 200);
+  assert.equal(ownAccts.body.appConfigured, true);
+  assert.equal(ownAccts.body.accounts.length, 1);
+  assert.equal(ownAccts.body.accounts[0].adminId, staff2.id);
+  assert.equal(ownAccts.body.accounts[0].assignedTelegramId, 55112233);
+
+  assert.equal((await request('GET', '/telegram-client/dialogs?adminId=1', undefined, staff2Cookie)).status, 403);
+
+  // 5. Super Admin sees staff2 in /telegram-client/accounts for monitoring.
+  const superAccts = (await request('GET', '/telegram-client/accounts')).body;
+  assert.ok(superAccts.accounts.some((a: any) => a.adminId === staff2.id));
+});
+
 test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {
   const login1 = await request('POST', '/auth/login', { username: 'admin', password: 'password123' }, '');
   assert.equal(login1.status, 200);

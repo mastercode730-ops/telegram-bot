@@ -12,6 +12,7 @@ export const AUDIT_CATEGORIES = [
   'schedules',
   'broadcasts',
   'users',
+  'telegram',
 ] as const;
 
 export type AuditCategory = (typeof AUDIT_CATEGORIES)[number];

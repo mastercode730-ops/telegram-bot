@@ -4,12 +4,14 @@ import type { Broadcaster } from '../broadcaster.js';
 import type { Config } from '../config.js';
 import type { Db } from '../db.js';
 import type { BotInfo } from '../telegram.js';
+import type { TelegramUserManager } from '../telegramUserClient.js';
 
 export interface Deps {
   config: Config;
   db: Db;
   bots: BotManager;
   broadcaster?: Broadcaster;
+  tgUsers?: TelegramUserManager;
   /** Optional token verifier override for tests (defaults to live Telegram getMe). */
   verifyBotToken?: (token: string) => Promise<BotInfo>;
 }

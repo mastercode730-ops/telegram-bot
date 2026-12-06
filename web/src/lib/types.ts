@@ -34,6 +34,9 @@ export interface AuthUser {
   canScheduleMessages: boolean;
   canBroadcastGroups: boolean;
   canManageGroupTemplates: boolean;
+  telegramId?: number | null;
+  telegramUsername?: string | null;
+  hasTelegramMenu?: boolean;
   permissions: Permission[];
 }
 
@@ -327,7 +330,53 @@ export interface ScheduledMessage {
   created_at: string;
 }
 
-export type AuditCategory = 'auth' | 'bots' | 'groups' | 'templates' | 'members' | 'chats' | 'schedules' | 'broadcasts' | 'users';
+export type AuditCategory = 'auth' | 'bots' | 'groups' | 'templates' | 'members' | 'chats' | 'schedules' | 'broadcasts' | 'users' | 'telegram';
+
+export interface TelegramAccountStatus {
+  adminId: number;
+  username: string;
+  role: Role;
+  assignedTelegramId: number | null;
+  assignedTelegramUsername: string | null;
+  connected: boolean;
+  status: 'connected' | 'disconnected' | 'not_linked';
+  tgUserId: number | null;
+  tgUsername: string | null;
+  tgFirstName: string | null;
+  tgLastName: string | null;
+  tgPhone: string | null;
+  lastError: string | null;
+  connectedAt: string | null;
+}
+
+export interface TgDialogItem {
+  peerId: string;
+  type: 'user' | 'group' | 'channel';
+  title: string;
+  username: string | null;
+  unreadCount: number;
+  isPinned: boolean;
+  lastMessageText: string;
+  lastMessageOut: boolean;
+  lastMessageDate: string | null;
+}
+
+export interface TgMessageItem {
+  id: number;
+  out: boolean;
+  date: string;
+  senderName: string | null;
+  text: string;
+  kind: 'text' | 'photo' | 'video' | 'voice' | 'audio' | 'document' | 'sticker' | 'other';
+  hasMedia: boolean;
+  inlineType: string | null;
+  fileName: string | null;
+  mimeType: string | null;
+  fileSize: number | null;
+  duration: number | null;
+  replyToId: number | null;
+  edited: boolean;
+}
 
 export interface BroadcastDelivery {
   id: number;

@@ -15,6 +15,8 @@ const schema = z.object({
   PUBLIC_URL: z.string().default(''),
   WEBHOOK_SECRET: z.string().default(''),
   APP_SECRET: z.string().default(''),
+  TG_API_ID: z.coerce.number().int().nonnegative().default(0),
+  TG_API_HASH: z.string().trim().default(''),
   ADMIN_USERNAME: z.string().default('admin'),
   ADMIN_PASSWORD: z.string().default(''),
   COOKIE_SECURE: z.enum(['true', 'false', '']).default(''),

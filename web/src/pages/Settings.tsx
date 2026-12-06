@@ -1,11 +1,104 @@
-import { ArrowRight, Bot, KeyRound, Moon, ShieldCheck, Sun } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowRight, Bot, KeyRound, Moon, Send, ShieldCheck, Sun } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useStatus, useTheme } from '../components/Layout';
 import { useToast } from '../components/toast';
 import { Badge, Button, Field, PageHeader, Switch } from '../components/ui';
 import { api } from '../lib/api';
 import { ROLE_LABELS, useAuth } from '../lib/auth';
+
+function TelegramClientApiCard() {
+  const toast = useToast();
+  const client = useQueryClient();
+  const cfg = useQuery({
+    queryKey: ['tg-app-config'],
+    queryFn: () => api<{ configured: boolean; apiId: number | null; source: string | null }>('/telegram-client/app-config'),
+  });
+  const [apiId, setApiId] = useState('');
+  const [apiHash, setApiHash] = useState('');
+
+  useEffect(() => {
+    if (cfg.data?.apiId && !apiId) setApiId(String(cfg.data.apiId));
+  }, [cfg.data?.apiId]);
+
+  const save = useMutation({
+    mutationFn: () =>
+      api('/telegram-client/app-config', {
+        method: 'PUT',
+        body: { apiId: Number(apiId.trim()), apiHash: apiHash.trim() },
+      }),
+    onSuccess: () => {
+      toast.success('Telegram Client API credentials saved');
+      setApiHash('');
+      client.invalidateQueries({ queryKey: ['tg-app-config'] });
+      client.invalidateQueries({ queryKey: ['tg-accounts'] });
+    },
+    onError: toast.error,
+  });
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    save.mutate();
+  };
+
+  return (
+    <form onSubmit={submit} className="card space-y-4 p-5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Send className="size-4 text-accent" />
+          <h2 className="font-semibold">Personal Telegram API (MTProto)</h2>
+        </div>
+        {cfg.data && (
+          <Badge tone={cfg.data.configured ? 'green' : 'amber'} dot>
+            {cfg.data.configured ? `Configured (${cfg.data.apiId})` : 'Not set'}
+          </Badge>
+        )}
+      </div>
+      <p className="text-xs text-muted">
+        Required once so Admins can connect their personal Telegram accounts (via QR code or OTP) in the{' '}
+        <b className="text-ink">Telegram</b> menu. Get free keys at{' '}
+        <a
+          href="https://my.telegram.org"
+          target="_blank"
+          rel="noreferrer noopener"
+          className="font-medium text-accent underline"
+        >
+          my.telegram.org
+        </a>{' '}
+        → API development tools. Stored AES-256 encrypted.
+      </p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="API ID">
+          <input
+            className="field"
+            type="number"
+            min={1}
+            placeholder="e.g. 24681012"
+            value={apiId}
+            onChange={(e) => setApiId(e.target.value)}
+            required
+          />
+        </Field>
+        <Field label="API Hash" hint={cfg.data?.configured ? 'Enter a new hash only if replacing' : '32-char hex string'}>
+          <input
+            className="field"
+            type="password"
+            placeholder="e.g. 0123456789abcdef…"
+            minLength={16}
+            maxLength={64}
+            value={apiHash}
+            onChange={(e) => setApiHash(e.target.value)}
+            required
+          />
+        </Field>
+      </div>
+      <Button type="submit" icon={Send} loading={save.isPending} disabled={!apiId.trim() || !apiHash.trim()}>
+        Save Telegram API keys
+      </Button>
+    </form>
+  );
+}
 
 export default function Settings({ username }: { username: string }) {
   const { user, isSuperAdmin } = useAuth();
@@ -100,6 +193,8 @@ export default function Settings({ username }: { username: string }) {
             </div>
           </div>
         </section>
+
+        {isSuperAdmin && <TelegramClientApiCard />}
 
         {isSuperAdmin && (
           <section className="card p-5">

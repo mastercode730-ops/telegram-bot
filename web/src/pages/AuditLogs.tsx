@@ -11,6 +11,7 @@ import {
   MessagesSquare,
   MessageSquareText,
   Search,
+  Send,
   ShieldCheck,
   Users,
   UsersRound,
@@ -33,6 +34,7 @@ const CATEGORIES: { value: AuditCategory; label: string; icon: typeof History; t
   { value: 'schedules', label: 'Schedules', icon: CalendarClock, tint: 'bg-teal-500/12 text-teal-600 dark:text-teal-300' },
   { value: 'broadcasts', label: 'Broadcasts', icon: Megaphone, tint: 'bg-orange-500/12 text-orange-600 dark:text-orange-300' },
   { value: 'users', label: 'Users & Roles', icon: ShieldCheck, tint: 'bg-rose-500/12 text-rose-600 dark:text-rose-300' },
+  { value: 'telegram', label: 'Telegram', icon: Send, tint: 'bg-cyan-500/12 text-cyan-600 dark:text-cyan-300' },
 ];
 
 const CATEGORY_MAP = Object.fromEntries(CATEGORIES.map((c) => [c.value, c])) as Record<AuditCategory, (typeof CATEGORIES)[number]>;

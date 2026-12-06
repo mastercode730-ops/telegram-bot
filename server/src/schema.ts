@@ -515,4 +515,25 @@ CREATE TABLE IF NOT EXISTS broadcast_deliveries (
 );
 CREATE INDEX IF NOT EXISTS broadcasts_due_idx ON broadcasts (status, scheduled_at) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS broadcast_deliveries_bc_idx ON broadcast_deliveries (broadcast_id, id);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+  key text PRIMARY KEY,
+  value text NOT NULL,
+  updated_by_admin_id integer REFERENCES admins(id) ON DELETE SET NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS admin_telegram_sessions (
+  admin_id integer PRIMARY KEY REFERENCES admins(id) ON DELETE CASCADE,
+  session_enc text NOT NULL,
+  tg_user_id bigint,
+  tg_username text,
+  tg_first_name text,
+  tg_last_name text,
+  tg_phone text,
+  status text NOT NULL DEFAULT 'connected',
+  last_error text,
+  connected_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
 `;
