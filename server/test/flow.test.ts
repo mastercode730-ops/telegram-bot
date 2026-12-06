@@ -2288,26 +2288,29 @@ test('personal Telegram menu: unlocks for Admin when Telegram User ID is set, Su
   assert.ok(superAccts.accounts.some((a: any) => a.adminId === staff2.id));
 
   // 6. Portal-Only Mode validation, DB archive media streaming, and RBAC:
-  // Groups (-100...) and Telegram service account (777000) are rejected cleanly with 400.
+  // Groups/channels (-100...) are now supported (pass peer validation and hit 409 because staff2 has no connected session in tests),
+  // while official Telegram service notifications (777000) remain protected and rejected with 400.
   assert.equal(
     (await request('PUT', '/telegram-client/chats/-100999888/portal-only', { adminId: staff2.id, enabled: true })).status,
-    400,
+    409,
   );
   assert.equal(
     (await request('PUT', '/telegram-client/chats/777000/portal-only', { adminId: staff2.id, enabled: true })).status,
     400,
   );
 
-  // Seed an archived Portal-Only chat + message with media bytes for staff2 and verify direct DB media streaming & byte-range + RBAC!
+  // Seed archived Portal-Only private chat + group with media bytes for staff2 and verify direct DB media streaming + RBAC!
   await db.query(
     `INSERT INTO admin_telegram_portal_chats (admin_id, peer_id, access_hash, peer_type, title, username, portal_only, last_message_text, last_message_out, last_message_at, unread_count)
-     VALUES ($1, '888111222', '999888777666', 'user', 'J', 'Asmaaa8569', true, 'Secret portal-only note', false, now(), 1)`,
+     VALUES ($1, '888111222', '999888777666', 'user', 'J', 'Asmaaa8569', true, 'Secret portal-only note', false, now(), 1),
+            ($1, '-100777666', '111222333444', 'group', 'VIP Group', null, true, 'Group portal-only update', false, now(), 2)`,
     [staff2.id],
   );
   const sampleMedia = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
   await db.query(
     `INSERT INTO admin_telegram_messages (admin_id, peer_id, tg_message_id, is_out, sender_name, text, kind, has_media, inline_type, file_name, mime_type, file_size, media_data, sent_at)
-     VALUES ($1, '888111222', 42, false, 'J', 'Secret portal-only note', 'photo', true, 'image/jpeg', 'photo-42.jpg', 'image/jpeg', $2, $3, now())`,
+     VALUES ($1, '888111222', 42, false, 'J', 'Secret portal-only note', 'photo', true, 'image/jpeg', 'photo-42.jpg', 'image/jpeg', $2, $3, now()),
+            ($1, '-100777666', 77, false, 'Member A', 'Group portal-only update', 'photo', true, 'image/jpeg', 'group-77.jpg', 'image/jpeg', $2, $3, now())`,
     [staff2.id, sampleMedia.length, sampleMedia],
   );
 
@@ -2319,6 +2322,15 @@ test('personal Telegram menu: unlocks for Admin when Telegram User ID is set, Su
   assert.equal(archivedMediaRes.statusCode, 200);
   assert.equal(archivedMediaRes.headers['content-type'], 'image/jpeg');
   assert.equal(archivedMediaRes.rawPayload.length, sampleMedia.length);
+
+  const archivedGroupMediaRes = await app.inject({
+    method: 'GET',
+    url: `/api/telegram-client/chats/-100777666/media/77?adminId=${staff2.id}`,
+    headers: { cookie: staff2Cookie },
+  });
+  assert.equal(archivedGroupMediaRes.statusCode, 200);
+  assert.equal(archivedGroupMediaRes.headers['content-type'], 'image/jpeg');
+  assert.equal(archivedGroupMediaRes.rawPayload.length, sampleMedia.length);
 
   // Super Admin can also view staff2's archived Portal-Only media, while staff2 cannot view admin #1's.
   const superMediaRes = await app.inject({

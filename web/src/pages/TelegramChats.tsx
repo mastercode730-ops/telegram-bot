@@ -1146,7 +1146,7 @@ export default function TelegramChats() {
     onSuccess: (res) => {
       toast.success(
         res.autoPortalOnly
-          ? 'Auto Portal-Only ON — all new private chats stay on our portal only'
+          ? 'Auto Portal-Only ON — all new Telegram chats, groups & channels stay hidden on Telegram and managed here'
           : 'Auto Portal-Only turned off',
       );
       client.invalidateQueries({ queryKey: ['tg-accounts'] });
@@ -1156,7 +1156,7 @@ export default function TelegramChats() {
 
   const toggleChatPortalOnly = useMutation({
     mutationFn: ({ peerId, enabled }: { peerId: string; enabled: boolean }) =>
-      api<{ portalOnly: boolean; archivedCount: number; hiddenOnTelegram: number }>(
+      api<{ portalOnly: boolean; peerType?: TgDialogItem['type']; archivedCount: number; hiddenOnTelegram: number }>(
         `/telegram-client/chats/${encodeURIComponent(peerId)}/portal-only`,
         {
           method: 'PUT',
@@ -1165,9 +1165,14 @@ export default function TelegramChats() {
       ),
     onSuccess: (res) => {
       if (res.portalOnly) {
-        toast.success(`Portal-Only ON! Archived ${res.archivedCount} message${res.archivedCount === 1 ? '' : 's'} & hid on Telegram.`);
+        const msgCount = `${res.archivedCount} message${res.archivedCount === 1 ? '' : 's'}`;
+        toast.success(
+          res.peerType && res.peerType !== 'user'
+            ? `Portal-Only ON! Archived ${msgCount}, muted & moved to Telegram Archive (hidden from main chats).`
+            : `Portal-Only ON! Archived ${msgCount} & hid on your Telegram app.`,
+        );
       } else {
-        toast.success('Portal-Only turned off for this chat');
+        toast.success('Portal-Only turned off — restored to your main Telegram chats');
       }
       client.invalidateQueries({ queryKey: ['tg-dialogs'] });
       client.invalidateQueries({ queryKey: ['tg-messages'] });
@@ -1374,7 +1379,7 @@ export default function TelegramChats() {
                 >
                   <span className="flex items-center gap-2">
                     {activeAccount.autoPortalOnly ? <Lock className="size-4 text-emerald-500" /> : <EyeOff className="size-4 text-muted" />}
-                    Auto Portal-Only (All DMs)
+                    Auto Portal-Only (All Chats)
                   </span>
                   <Badge tone={activeAccount.autoPortalOnly ? 'green' : 'gray'}>
                     {activeAccount.autoPortalOnly ? 'ON' : 'OFF'}
@@ -1610,15 +1615,17 @@ export default function TelegramChats() {
               </div>
 
               <div className="flex items-center gap-1">
-                {activePeerType === 'user' && selectedPeerId !== '777000' && (
+                {selectedPeerId !== '777000' && (
                   <button
                     type="button"
                     disabled={toggleChatPortalOnly.isPending}
                     onClick={() => toggleChatPortalOnly.mutate({ peerId: selectedPeerId, enabled: !isPortalOnlyActive })}
                     title={
                       isPortalOnlyActive
-                        ? 'Turn off Portal-Only Mode'
-                        : 'Move chat to Portal-Only Mode (hide from your Telegram app; other person sees normally)'
+                        ? 'Turn off Portal-Only Mode and restore to main Telegram chats'
+                        : activePeerType === 'user'
+                          ? 'Move chat to Portal-Only Mode (hide messages on your Telegram app; other person sees normally)'
+                          : 'Move group/channel to Portal-Only Mode (mute forever, archive out of Telegram main list, and manage live here)'
                     }
                     className={cx(
                       'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50',
@@ -1692,7 +1699,9 @@ export default function TelegramChats() {
                   <div className="mb-3 flex justify-center">
                     <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-950/75 px-3.5 py-1 text-[11px] font-medium text-emerald-200 shadow-sm ring-1 ring-emerald-400/25 backdrop-blur-md">
                       <Lock className="size-3 shrink-0" />
-                      Portal-Only active — hidden on your Telegram app, saved permanently here
+                      {activePeerType === 'user'
+                        ? 'Portal-Only active — hidden on your Telegram app, saved permanently here'
+                        : 'Portal-Only active — muted & archived on Telegram, live messages managed here'}
                     </span>
                   </div>
                 )}

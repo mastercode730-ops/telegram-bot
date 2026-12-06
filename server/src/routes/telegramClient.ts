@@ -263,7 +263,7 @@ export function telegramClientRoutes(app: FastifyInstance, { db, config }: Deps,
     await recordAudit(db, req, {
       action: 'telegram.auto_portal_only',
       category: 'telegram',
-      summary: `${enabled ? 'Enabled' : 'Disabled'} Portal-Only Mode for all new private Telegram chats (${updated.username})`,
+      summary: `${enabled ? 'Enabled' : 'Disabled'} Portal-Only Mode for all new Telegram chats, groups & channels (${updated.username})`,
       targetType: 'admin',
       targetId,
       targetLabel: updated.username,

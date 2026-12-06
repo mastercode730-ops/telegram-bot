@@ -109,6 +109,11 @@ function isPrivateUserPeerId(peerId: string): boolean {
   return /^\d+$/.test(peerId.trim()) && peerId.trim() !== TELEGRAM_SERVICE_USER_ID;
 }
 
+function isHideablePeerId(peerId: string): boolean {
+  const clean = peerId.trim();
+  return /^-?\d+$/.test(clean) && clean !== '0' && clean !== TELEGRAM_SERVICE_USER_ID;
+}
+
 function describeGramJsMedia(msg: any): {
   kind: TgMessageItem['kind'];
   hasMedia: boolean;
@@ -308,7 +313,7 @@ export function createTelegramUserManager(db: Db, config: Config) {
   }
 
   async function isPeerPortalOnly(adminId: number, peerId: string): Promise<boolean> {
-    if (!isPrivateUserPeerId(peerId)) return false;
+    if (!isHideablePeerId(peerId)) return false;
     const chatRow = await db.one<{ portal_only: boolean }>(
       'SELECT portal_only FROM admin_telegram_portal_chats WHERE admin_id = $1 AND peer_id = $2',
       [adminId, peerId],
@@ -322,14 +327,16 @@ export function createTelegramUserManager(db: Db, config: Config) {
   }
 
   /**
-   * Mutes & archives a private chat on Telegram and deletes specified message IDs ONLY for our side (`revoke: false`).
-   * The other person still sees every message completely normally!
+   * Hides a chat/messages on the Admin's own Telegram app:
+   * - Always mutes forever & moves to Telegram's Archived folder (folderId: 1) so it stays out of main Chats & silent.
+   * - For Private 1-on-1 chats (`deleteForMe: true`): deletes messages ONLY for our side (`revoke: false`) so the other person still sees everything normally.
+   * - For Groups/Channels (`deleteForMe: false`): marks read on Telegram & keeps archived/muted without deleting messages for other members.
    */
   async function hideOnTelegramForMe(
     client: TelegramClient,
     inputPeer: any,
     messageIds: number[],
-    opts: { muteAndArchive?: boolean } = {},
+    opts: { muteAndArchive?: boolean; deleteForMe?: boolean; markRead?: boolean } = {},
   ) {
     if (opts.muteAndArchive) {
       await client
@@ -348,10 +355,15 @@ export function createTelegramUserManager(db: Db, config: Config) {
         )
         .catch(() => {});
     }
-    const cleanIds = [...new Set(messageIds.filter((id) => Number.isInteger(id) && id > 0))];
-    for (let i = 0; i < cleanIds.length; i += 100) {
-      const batch = cleanIds.slice(i, i + 100);
-      await client.deleteMessages(inputPeer, batch, { revoke: false }).catch(() => {});
+    if (opts.markRead) {
+      await client.markAsRead(inputPeer).catch(() => {});
+    }
+    if (opts.deleteForMe) {
+      const cleanIds = [...new Set(messageIds.filter((id) => Number.isInteger(id) && id > 0))];
+      for (let i = 0; i < cleanIds.length; i += 100) {
+        const batch = cleanIds.slice(i, i + 100);
+        await client.deleteMessages(inputPeer, batch, { revoke: false }).catch(() => {});
+      }
     }
   }
 
@@ -375,7 +387,14 @@ export function createTelegramUserManager(db: Db, config: Config) {
 
   async function archiveMessageRow(
     adminId: number,
-    peerInfo: { peerId: string; accessHash?: string | null; title: string; username?: string | null; portalOnly: boolean },
+    peerInfo: {
+      peerId: string;
+      peerType?: TgDialogItem['type'];
+      accessHash?: string | null;
+      title: string;
+      username?: string | null;
+      portalOnly: boolean;
+    },
     msgData: {
       tgMessageId: number;
       isOut: boolean;
@@ -396,13 +415,16 @@ export function createTelegramUserManager(db: Db, config: Config) {
       incrementUnread?: boolean;
     },
   ) {
+    const resolvedType: TgDialogItem['type'] =
+      peerInfo.peerType ?? (isPrivateUserPeerId(peerInfo.peerId) ? 'user' : 'group');
     await db.tx(async (q) => {
       await q.query(
         `INSERT INTO admin_telegram_portal_chats
            (admin_id, peer_id, access_hash, peer_type, title, username, portal_only, last_message_text, last_message_out, last_message_at, unread_count, updated_at)
-         VALUES ($1, $2, $3, 'user', $4, $5, $6, $7, $8, $9, $10, now())
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now())
          ON CONFLICT (admin_id, peer_id) DO UPDATE SET
            access_hash = COALESCE(EXCLUDED.access_hash, admin_telegram_portal_chats.access_hash),
+           peer_type = COALESCE(NULLIF(EXCLUDED.peer_type, ''), admin_telegram_portal_chats.peer_type),
            title = COALESCE(NULLIF(EXCLUDED.title, ''), admin_telegram_portal_chats.title),
            username = COALESCE(EXCLUDED.username, admin_telegram_portal_chats.username),
            portal_only = EXCLUDED.portal_only,
@@ -418,7 +440,7 @@ export function createTelegramUserManager(db: Db, config: Config) {
            END,
            last_message_at = GREATEST(COALESCE(admin_telegram_portal_chats.last_message_at, EXCLUDED.last_message_at), EXCLUDED.last_message_at),
            unread_count = CASE
-             WHEN $11::boolean THEN admin_telegram_portal_chats.unread_count + 1
+             WHEN $12::boolean THEN admin_telegram_portal_chats.unread_count + 1
              ELSE admin_telegram_portal_chats.unread_count
            END,
            updated_at = now()`,
@@ -426,6 +448,7 @@ export function createTelegramUserManager(db: Db, config: Config) {
           adminId,
           peerInfo.peerId,
           peerInfo.accessHash ?? null,
+          resolvedType,
           peerInfo.title,
           peerInfo.username ?? null,
           peerInfo.portalOnly,
@@ -471,23 +494,36 @@ export function createTelegramUserManager(db: Db, config: Config) {
 
     entry.client.addEventHandler(async (event: NewMessageEvent) => {
       try {
-        if (!event.isPrivate) return;
         const msg: any = event.message;
         if (!msg || !msg.id) return;
 
-        const chatIdRaw = event.chatId ?? msg.peerId?.userId;
+        const chatIdRaw = event.chatId ?? msg.peerId?.userId ?? msg.peerId?.chatId ?? msg.peerId?.channelId;
         if (chatIdRaw == null) return;
         const peerId = String(chatIdRaw);
-        if (!isPrivateUserPeerId(peerId)) return;
+        if (!isHideablePeerId(peerId)) return;
         if (entry.tgSelfId && peerId === entry.tgSelfId) return; // Never hide Saved Messages
         if (recentlySentKeys.has(`${adminId}:${peerId}:${msg.id}`)) return;
 
         if (!(await isPeerPortalOnly(adminId, peerId))) return;
 
+        const isPrivate = Boolean(event.isPrivate) && isPrivateUserPeerId(peerId);
         const chatEntity: any = await msg.getChat().catch(() => null);
+        const senderEntity: any = !isPrivate && !msg.out ? await msg.getSender().catch(() => null) : null;
+        const peerType: TgDialogItem['type'] = isPrivate
+          ? 'user'
+          : chatEntity?.className === 'Channel' && chatEntity?.broadcast
+            ? 'channel'
+            : 'group';
         const title =
           chatEntity?.title ??
           ([chatEntity?.firstName, chatEntity?.lastName].filter(Boolean).join(' ') || chatEntity?.username || 'Chat');
+        const senderName = !msg.out
+          ? isPrivate
+            ? String(title)
+            : senderEntity
+              ? String(senderEntity.title ?? ([senderEntity.firstName, senderEntity.lastName].filter(Boolean).join(' ') || senderEntity.username || ''))
+              : null
+          : null;
         const username = chatEntity?.username ? String(chatEntity.username) : null;
         const accessHash = chatEntity?.accessHash != null ? String(chatEntity.accessHash) : null;
 
@@ -504,11 +540,11 @@ export function createTelegramUserManager(db: Db, config: Config) {
 
         await archiveMessageRow(
           adminId,
-          { peerId, accessHash, title: String(title), username, portalOnly: true },
+          { peerId, peerType, accessHash, title: String(title), username, portalOnly: true },
           {
             tgMessageId: Number(msg.id),
             isOut: Boolean(msg.out),
-            senderName: !msg.out ? String(title) : null,
+            senderName,
             text,
             kind: mediaInfo.kind,
             hasMedia: mediaInfo.hasMedia,
@@ -528,9 +564,13 @@ export function createTelegramUserManager(db: Db, config: Config) {
 
         const inputPeer =
           (await entry.client.getInputEntity(msg.peerId).catch(() => null)) ??
-          (accessHash ? new TgApi.InputPeerUser({ userId: bigInt(peerId), accessHash: bigInt(accessHash) }) : null);
+          (await resolveEntity(adminId, entry, peerId).catch(() => null));
         if (inputPeer) {
-          await hideOnTelegramForMe(entry.client, inputPeer, [Number(msg.id)], { muteAndArchive: true });
+          await hideOnTelegramForMe(entry.client, inputPeer, isPrivate ? [Number(msg.id)] : [], {
+            muteAndArchive: true,
+            deleteForMe: isPrivate,
+            markRead: !isPrivate,
+          });
         }
       } catch (err) {
         console.error(`[TelegramClient #${adminId}] Portal-Only handler error:`, friendlyMtprotoError(err));
@@ -773,18 +813,26 @@ export function createTelegramUserManager(db: Db, config: Config) {
 
   async function resolveEntity(adminId: number, entry: ActiveClient, peerId: string) {
     const clean = peerId.trim();
-    // 1. Check saved access_hash in admin_telegram_portal_chats first (works even after the chat is cleared from Telegram's dialog list!).
-    if (/^\d+$/.test(clean)) {
-      const saved = await db.one<{ access_hash: string | null; username: string | null }>(
-        'SELECT access_hash, username FROM admin_telegram_portal_chats WHERE admin_id = $1 AND peer_id = $2',
+    // 1. Check saved access_hash in admin_telegram_portal_chats first (works even after chat is archived/cleared on Telegram!).
+    if (/^-?\d+$/.test(clean)) {
+      const saved = await db.one<{ access_hash: string | null; username: string | null; peer_type: string }>(
+        'SELECT access_hash, username, peer_type FROM admin_telegram_portal_chats WHERE admin_id = $1 AND peer_id = $2',
         [adminId, clean],
       );
-      if (saved?.access_hash && /^-?\d+$/.test(saved.access_hash)) {
-        return new TgApi.InputPeerUser({ userId: bigInt(clean), accessHash: bigInt(saved.access_hash) });
-      }
-      if (saved?.username) {
-        const byUser = await entry.client.getInputEntity(saved.username).catch(() => null);
-        if (byUser) return byUser;
+      if (saved) {
+        if (/^\d+$/.test(clean) && saved.access_hash && /^-?\d+$/.test(saved.access_hash)) {
+          return new TgApi.InputPeerUser({ userId: bigInt(clean), accessHash: bigInt(saved.access_hash) });
+        }
+        if (clean.startsWith('-100') && saved.access_hash && /^-?\d+$/.test(saved.access_hash)) {
+          return new TgApi.InputPeerChannel({ channelId: bigInt(clean.slice(4)), accessHash: bigInt(saved.access_hash) });
+        }
+        if (clean.startsWith('-') && !clean.startsWith('-100')) {
+          return new TgApi.InputPeerChat({ chatId: bigInt(clean.slice(1)) });
+        }
+        if (saved.username) {
+          const byUser = await entry.client.getInputEntity(saved.username).catch(() => null);
+          if (byUser) return byUser;
+        }
       }
     }
 
@@ -886,12 +934,12 @@ export function createTelegramUserManager(db: Db, config: Config) {
 
     async setChatPortalOnly(adminId: number, peerId: string, enabled: boolean) {
       const cleanPeer = peerId.trim();
-      if (!isPrivateUserPeerId(cleanPeer)) {
+      if (!isHideablePeerId(cleanPeer)) {
         throw new ApiError(
           400,
           cleanPeer === TELEGRAM_SERVICE_USER_ID
             ? 'Official Telegram service notifications cannot be hidden.'
-            : 'Portal-Only mode is only supported for private 1-on-1 chats (Telegram does not allow hiding group/channel messages for yourself only).',
+            : 'Invalid Telegram chat ID.',
         );
       }
 
@@ -899,6 +947,12 @@ export function createTelegramUserManager(db: Db, config: Config) {
       try {
         const inputPeer = await resolveEntity(adminId, entry, cleanPeer);
         const fullEntity: any = await entry.client.getEntity(inputPeer).catch(() => null);
+        const isPrivate = isPrivateUserPeerId(cleanPeer) || fullEntity?.className === 'User';
+        const peerType: TgDialogItem['type'] = isPrivate
+          ? 'user'
+          : fullEntity?.className === 'Channel' && fullEntity?.broadcast
+            ? 'channel'
+            : 'group';
         const title =
           fullEntity?.title ??
           ([fullEntity?.firstName, fullEntity?.lastName].filter(Boolean).join(' ') || fullEntity?.username || 'Chat');
@@ -916,25 +970,26 @@ export function createTelegramUserManager(db: Db, config: Config) {
             [adminId, cleanPeer],
           );
           await restoreOnTelegram(entry.client, inputPeer);
-          return { portalOnly: false, archivedCount: 0, hiddenOnTelegram: 0 };
+          return { portalOnly: false, peerType, archivedCount: 0, hiddenOnTelegram: 0 };
         }
 
-        // Archive existing recent messages (including media up to 15 MB) BEFORE hiding from Telegram!
-        const existingMsgs = await entry.client.getMessages(inputPeer, { limit: 100 });
+        // Archive existing recent messages (including media up to 15 MB) BEFORE muting/archiving/hiding on Telegram!
+        const existingMsgs = await entry.client.getMessages(inputPeer, { limit: isPrivate ? 100 : 60 });
         const ordered = [...existingMsgs].reverse();
         const idsToHide: number[] = [];
 
         if (ordered.length === 0) {
           await db.query(
             `INSERT INTO admin_telegram_portal_chats (admin_id, peer_id, access_hash, peer_type, title, username, portal_only, updated_at)
-             VALUES ($1, $2, $3, 'user', $4, $5, true, now())
+             VALUES ($1, $2, $3, $4, $5, $6, true, now())
              ON CONFLICT (admin_id, peer_id) DO UPDATE SET
                access_hash = COALESCE(EXCLUDED.access_hash, admin_telegram_portal_chats.access_hash),
+               peer_type = EXCLUDED.peer_type,
                title = COALESCE(NULLIF(EXCLUDED.title, ''), admin_telegram_portal_chats.title),
                username = COALESCE(EXCLUDED.username, admin_telegram_portal_chats.username),
                portal_only = true,
                updated_at = now()`,
-            [adminId, cleanPeer, accessHash, String(title), username],
+            [adminId, cleanPeer, accessHash, peerType, String(title), username],
           );
         }
 
@@ -952,17 +1007,25 @@ export function createTelegramUserManager(db: Db, config: Config) {
               if (dl && Buffer.isBuffer(dl)) mediaData = dl;
             }
           }
+          const sender = m.sender;
+          const senderName = !m.out
+            ? isPrivate
+              ? String(title)
+              : sender
+                ? String(sender.title ?? ([sender.firstName, sender.lastName].filter(Boolean).join(' ') || sender.username || ''))
+                : null
+            : null;
           const text = typeof m.message === 'string' ? m.message : '';
           const snippet = text.trim() || mediaInfo.label || 'Message';
           const sentAt = m.date ? new Date(Number(m.date) * 1000) : new Date();
 
           await archiveMessageRow(
             adminId,
-            { peerId: cleanPeer, accessHash, title: String(title), username, portalOnly: true },
+            { peerId: cleanPeer, peerType, accessHash, title: String(title), username, portalOnly: true },
             {
               tgMessageId: Number(m.id),
               isOut: Boolean(m.out),
-              senderName: !m.out ? String(title) : null,
+              senderName,
               text,
               kind: mediaInfo.kind,
               hasMedia: mediaInfo.hasMedia,
@@ -979,12 +1042,17 @@ export function createTelegramUserManager(db: Db, config: Config) {
               incrementUnread: false,
             },
           );
-          idsToHide.push(Number(m.id));
+          if (isPrivate) idsToHide.push(Number(m.id));
         }
 
-        // Mute, archive, and delete all existing messages on our Telegram side ONLY (revoke: false).
-        await hideOnTelegramForMe(entry.client, inputPeer, idsToHide, { muteAndArchive: true });
-        return { portalOnly: true, archivedCount: ordered.length, hiddenOnTelegram: idsToHide.length };
+        // Mute & archive on Telegram for ALL chat types; delete messages for-me-only (`revoke: false`) on Private chats,
+        // and mark read on Telegram for Groups/Channels so they stay silent & tucked in Telegram's Archived folder!
+        await hideOnTelegramForMe(entry.client, inputPeer, idsToHide, {
+          muteAndArchive: true,
+          deleteForMe: isPrivate,
+          markRead: !isPrivate,
+        });
+        return { portalOnly: true, peerType, archivedCount: ordered.length, hiddenOnTelegram: idsToHide.length };
       } catch (err) {
         return handleClientError(adminId, err);
       }
@@ -1539,7 +1607,13 @@ export function createTelegramUserManager(db: Db, config: Config) {
 
         if (await isPeerPortalOnly(adminId, cleanPeer)) {
           markRecentlySent(adminId, cleanPeer, sentId);
+          const isPrivate = isPrivateUserPeerId(cleanPeer);
           const fullEntity: any = await entry.client.getEntity(inputEntity).catch(() => null);
+          const peerType: TgDialogItem['type'] = isPrivate
+            ? 'user'
+            : fullEntity?.className === 'Channel' && fullEntity?.broadcast
+              ? 'channel'
+              : 'group';
           const title =
             fullEntity?.title ??
             ([fullEntity?.firstName, fullEntity?.lastName].filter(Boolean).join(' ') || fullEntity?.username || 'Chat');
@@ -1553,7 +1627,7 @@ export function createTelegramUserManager(db: Db, config: Config) {
 
           await archiveMessageRow(
             adminId,
-            { peerId: cleanPeer, accessHash, title: String(title), username, portalOnly: true },
+            { peerId: cleanPeer, peerType, accessHash, title: String(title), username, portalOnly: true },
             {
               tgMessageId: sentId,
               isOut: true,
@@ -1574,7 +1648,11 @@ export function createTelegramUserManager(db: Db, config: Config) {
               incrementUnread: false,
             },
           );
-          await hideOnTelegramForMe(entry.client, inputEntity, [sentId], { muteAndArchive: true });
+          await hideOnTelegramForMe(entry.client, inputEntity, isPrivate ? [sentId] : [], {
+            muteAndArchive: true,
+            deleteForMe: isPrivate,
+            markRead: !isPrivate,
+          });
         }
 
         return { id: sentId };
@@ -1618,7 +1696,13 @@ export function createTelegramUserManager(db: Db, config: Config) {
 
         if (sentId > 0 && (await isPeerPortalOnly(adminId, cleanPeer))) {
           markRecentlySent(adminId, cleanPeer, sentId);
+          const isPrivate = isPrivateUserPeerId(cleanPeer);
           const fullEntity: any = await entry.client.getEntity(inputEntity).catch(() => null);
+          const peerType: TgDialogItem['type'] = isPrivate
+            ? 'user'
+            : fullEntity?.className === 'Channel' && fullEntity?.broadcast
+              ? 'channel'
+              : 'group';
           const title =
             fullEntity?.title ??
             ([fullEntity?.firstName, fullEntity?.lastName].filter(Boolean).join(' ') || fullEntity?.username || 'Chat');
@@ -1650,7 +1734,7 @@ export function createTelegramUserManager(db: Db, config: Config) {
 
           await archiveMessageRow(
             adminId,
-            { peerId: cleanPeer, accessHash, title: String(title), username, portalOnly: true },
+            { peerId: cleanPeer, peerType, accessHash, title: String(title), username, portalOnly: true },
             {
               tgMessageId: sentId,
               isOut: true,
@@ -1671,7 +1755,11 @@ export function createTelegramUserManager(db: Db, config: Config) {
               incrementUnread: false,
             },
           );
-          await hideOnTelegramForMe(entry.client, inputEntity, [sentId], { muteAndArchive: true });
+          await hideOnTelegramForMe(entry.client, inputEntity, isPrivate ? [sentId] : [], {
+            muteAndArchive: true,
+            deleteForMe: isPrivate,
+            markRead: !isPrivate,
+          });
         }
 
         return { id: sentId };
