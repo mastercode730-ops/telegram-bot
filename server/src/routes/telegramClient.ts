@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
 import { CAPTION_LIMIT, TEXT_LIMIT } from '../format.js';
-import { hasGlobalScope, isSuperAdmin, type AuthAdmin } from '../rbac.js';
+import { isSuperAdmin, type AuthAdmin } from '../rbac.js';
 import {
   getTelegramAppCredentials,
   saveTelegramAppCredentials,
@@ -52,12 +52,16 @@ function inferKind(
 export function telegramClientRoutes(app: FastifyInstance, { db, config }: Deps, tgUsers: TelegramUserManager) {
   /**
    * Resolves & authorizes which portal account's personal Telegram session the caller can access:
+   * - Super Admin: any active account (can view all admins' Telegram accounts and log any of them out).
    * - Admin: ONLY their own account, and ONLY if a Manager or Super Admin configured their Telegram ID or @username.
-   * - Manager: any active Admin account (or own account if configured), NEVER Super Admin or another Manager.
-   * - Super Admin: any active account.
+   * - Manager: NEVER allowed (no access to any personal Telegram account).
    */
   async function resolveTargetAdmin(caller: AuthAdmin, requestedAdminId?: number | null): Promise<number> {
-    if (!hasGlobalScope(caller)) {
+    if (caller.role === 'manager') {
+      throw new ApiError(403, 'Managers do not have access to personal Telegram accounts');
+    }
+
+    if (!isSuperAdmin(caller)) {
       if (!caller.telegram_id && !caller.telegram_username) {
         throw new ApiError(403, 'Telegram menu is not enabled for your account yet. Ask a Manager or Super Admin to set your Telegram User ID or @username.');
       }
@@ -73,15 +77,18 @@ export function telegramClientRoutes(app: FastifyInstance, { db, config }: Deps,
       [targetId],
     );
     if (!row) throw new ApiError(404, 'Account not found');
-
-    if (!isSuperAdmin(caller) && row.id !== caller.id && row.role !== 'admin') {
-      throw new ApiError(403, 'Managers can only view Admin accounts');
+    if (row.role === 'manager') {
+      throw new ApiError(403, 'Personal Telegram accounts are not available for Manager accounts');
     }
     return row.id;
   }
 
   /** Returns whether Super Admin has configured Telegram MTProto API_ID & API_HASH (never exposes apiHash). */
-  app.get('/telegram-client/app-config', { config: { authenticated: true } }, async () => {
+  app.get('/telegram-client/app-config', { config: { authenticated: true } }, async (req) => {
+    const caller = req.admin!;
+    if (caller.role === 'manager') {
+      throw new ApiError(403, 'Managers do not have access to personal Telegram accounts');
+    }
     const creds = await getTelegramAppCredentials(db, config);
     return {
       configured: Boolean(creds),
@@ -119,12 +126,15 @@ export function telegramClientRoutes(app: FastifyInstance, { db, config }: Deps,
     return { configured: true, apiId, source: 'database' as const };
   });
 
-  /** Lists Telegram-enabled accounts visible to the signed-in user (Admin: self only; Manager: Admins; Super Admin: all). */
+  /** Lists Telegram-enabled accounts visible to the signed-in user (Admin: self only; Super Admin: all; Manager: forbidden). */
   app.get('/telegram-client/accounts', { config: { authenticated: true } }, async (req) => {
     const caller = req.admin!;
+    if (caller.role === 'manager') {
+      throw new ApiError(403, 'Managers do not have access to personal Telegram accounts');
+    }
     const creds = await getTelegramAppCredentials(db, config);
 
-    if (!hasGlobalScope(caller)) {
+    if (!isSuperAdmin(caller)) {
       if (!caller.telegram_id && !caller.telegram_username) {
         throw new ApiError(403, 'Telegram menu is not enabled for your account yet');
       }
@@ -132,20 +142,16 @@ export function telegramClientRoutes(app: FastifyInstance, { db, config }: Deps,
       return { appConfigured: Boolean(creds), accounts: own ? [own] : [] };
     }
 
-    const roleClause = isSuperAdmin(caller)
-      ? ''
-      : `AND (a.role = 'admin' OR a.id = ${Number(caller.id)})`;
-
     const rows = await db.query<{ id: number }>(
       `SELECT a.id
        FROM admins a
        LEFT JOIN admin_telegram_sessions s ON s.admin_id = a.id
        WHERE a.deleted_at IS NULL
-         ${roleClause}
+         AND a.role <> 'manager'
          AND (a.telegram_id IS NOT NULL OR a.telegram_username IS NOT NULL OR s.admin_id IS NOT NULL OR a.id = $1)
        ORDER BY
          CASE WHEN s.status = 'connected' THEN 0 ELSE 1 END,
-         CASE WHEN a.role = 'admin' THEN 0 WHEN a.role = 'manager' THEN 1 ELSE 2 END,
+         CASE WHEN a.role = 'admin' THEN 0 ELSE 1 END,
          a.username ASC`,
       [caller.id],
     );
@@ -242,16 +248,18 @@ export function telegramClientRoutes(app: FastifyInstance, { db, config }: Deps,
     const { adminId } = z.object({ adminId: z.coerce.number().int().optional() }).parse(req.body ?? {});
     const targetId = await resolveTargetAdmin(req.admin!, adminId);
     const before = await tgUsers.getAccountStatus(targetId);
-    await tgUsers.disconnect(targetId);
+    const result = await tgUsers.disconnect(targetId);
+    const tgLabel = before?.tgUsername ? ` (@${before.tgUsername})` : before?.tgUserId ? ` (${before.tgUserId})` : '';
     await recordAudit(db, req, {
       action: 'telegram.disconnected',
       category: 'telegram',
-      summary: `Disconnected personal Telegram account for "${before?.username ?? targetId}"`,
+      summary: `Logged out personal Telegram account${tgLabel} for "${before?.username ?? targetId}"`,
       targetType: 'admin',
       targetId,
       targetLabel: before?.username ?? String(targetId),
+      meta: { revokedOnTelegram: result.revokedOnTelegram, tgUserId: before?.tgUserId ?? null, tgUsername: before?.tgUsername ?? null },
     });
-    return { ok: true };
+    return { ok: true, revokedOnTelegram: result.revokedOnTelegram };
   });
 
   app.put('/telegram-client/portal-only', { config: { authenticated: true } }, async (req) => {

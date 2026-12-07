@@ -36,7 +36,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type C
 import { Link } from 'react-router-dom';
 import { VOICE_EFFECT_OPTIONS, formatDuration } from '../components/VoiceRecorder';
 import { useToast } from '../components/toast';
-import { Badge, Button, ConfirmButton, cx, ErrorBox, Field, Skeleton } from '../components/ui';
+import { Badge, Button, cx, ErrorBox, Field, Modal, Skeleton } from '../components/ui';
 import { api, apiUrl, query } from '../lib/api';
 import { ROLE_LABELS, useAuth } from '../lib/auth';
 import type { TelegramAccountStatus, TgDialogItem, TgMessageItem, VoiceEffect } from '../lib/types';
@@ -1028,6 +1028,7 @@ export default function TelegramChats() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
   const [chatSearchTerm, setChatSearchTerm] = useState('');
+  const [logoutTarget, setLogoutTarget] = useState<TelegramAccountStatus | null>(null);
   const drawerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -1182,11 +1183,24 @@ export default function TelegramChats() {
 
   const disconnect = useMutation({
     mutationFn: (adminId: number) =>
-      api('/telegram-client/disconnect', { method: 'POST', body: { adminId } }),
-    onSuccess: () => {
-      toast.success('Telegram account disconnected');
-      setSelectedPeerId(null);
+      api<{ ok: boolean; adminId: number; revokedOnTelegram: boolean }>('/telegram-client/disconnect', {
+        method: 'POST',
+        body: { adminId },
+      }),
+    onSuccess: (_res, adminId) => {
+      const who = accounts.find((a) => a.adminId === adminId);
+      toast.success(
+        who && who.adminId !== user.id
+          ? `Logged out Telegram for ${who.username}`
+          : 'Telegram account logged out',
+      );
+      setLogoutTarget(null);
       setDrawerOpen(false);
+      if (activeAccount?.adminId === adminId) {
+        setSelectedPeerId(null);
+      }
+      client.removeQueries({ queryKey: ['tg-dialogs', adminId] });
+      client.removeQueries({ queryKey: ['tg-messages', adminId] });
       client.invalidateQueries({ queryKey: ['tg-accounts'] });
     },
     onError: toast.error,
@@ -1276,12 +1290,59 @@ export default function TelegramChats() {
     );
   }
 
+  const logoutModal = (
+    <Modal
+      open={Boolean(logoutTarget)}
+      onClose={() => !disconnect.isPending && setLogoutTarget(null)}
+      title={
+        logoutTarget && logoutTarget.adminId !== user.id
+          ? `Log out Telegram for ${logoutTarget.username}?`
+          : 'Log out Telegram account?'
+      }
+    >
+      <div className="space-y-4">
+        <p className="text-sm text-muted">
+          {logoutTarget && logoutTarget.adminId !== user.id ? (
+            <>
+              This revokes <b className="text-ink">{logoutTarget.username}</b>&apos;s connected Telegram session (
+              <b className="text-ink">
+                {logoutTarget.tgUsername ? `@${logoutTarget.tgUsername}` : logoutTarget.tgFirstName ?? logoutTarget.tgUserId}
+              </b>
+              ) on Telegram and disconnects it from the portal. They will need to scan the QR code or enter OTP again to reconnect.
+            </>
+          ) : (
+            <>
+              This revokes the portal&apos;s Telegram session for{' '}
+              <b className="text-ink">
+                {logoutTarget?.tgUsername ? `@${logoutTarget.tgUsername}` : logoutTarget?.tgFirstName ?? 'your account'}
+              </b>{' '}
+              on Telegram and signs you out of this menu. You can reconnect anytime via QR code or OTP.
+            </>
+          )}
+        </p>
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="secondary" disabled={disconnect.isPending} onClick={() => setLogoutTarget(null)}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            icon={LogOut}
+            loading={disconnect.isPending}
+            onClick={() => logoutTarget && disconnect.mutate(logoutTarget.adminId)}
+          >
+            Log out Telegram
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+
   if (!activeAccount.connected) {
     return (
       <div className="flex h-full min-h-0 flex-col">
         {accounts.length > 1 && (
-          <div className="flex items-center gap-2 border-b border-line bg-surface px-4 py-2.5">
-            <span className="text-xs font-medium text-muted">Account:</span>
+          <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface px-4 py-2.5">
+            <span className="text-xs font-medium text-muted">Admin Telegram account:</span>
             <select
               className="field w-auto py-1 text-xs"
               value={activeAccount.adminId}
@@ -1289,7 +1350,7 @@ export default function TelegramChats() {
             >
               {accounts.map((a) => (
                 <option key={a.adminId} value={a.adminId}>
-                  {a.username} ({ROLE_LABELS[a.role]}) · {a.connected ? 'Connected' : 'Not linked'}
+                  {a.username} ({ROLE_LABELS[a.role]}) · {a.connected ? `@${a.tgUsername ?? a.tgUserId} (Connected)` : 'Not linked'}
                 </option>
               ))}
             </select>
@@ -1303,6 +1364,7 @@ export default function TelegramChats() {
             onConnected={() => client.invalidateQueries({ queryKey: ['tg-accounts'] })}
           />
         </div>
+        {logoutModal}
       </div>
     );
   }
@@ -1325,6 +1387,33 @@ export default function TelegramChats() {
           selectedPeerId && 'hidden md:flex',
         )}
       >
+        {/* Super Admin Account Switcher + Direct Logout Bar */}
+        {isSuperAdmin && accounts.length > 0 && (
+          <div className="flex items-center gap-1.5 border-b border-black/6 px-3 py-2 dark:border-white/8">
+            <select
+              aria-label="Select Admin Telegram account"
+              className="h-8 min-w-0 flex-1 rounded-xl bg-[#F1F1F1] px-2.5 text-xs font-medium text-slate-900 focus:ring-2 focus:ring-[#3390EC]/40 focus:outline-none dark:bg-[#2C2C2C] dark:text-white dark:focus:ring-[#8774E1]/50"
+              value={activeAccount.adminId}
+              onChange={(e) => setSelectedAdminId(Number(e.target.value))}
+            >
+              {accounts.map((a) => (
+                <option key={a.adminId} value={a.adminId}>
+                  {a.username} ({ROLE_LABELS[a.role]}) · {a.connected ? `@${a.tgUsername ?? a.tgUserId}` : 'Not linked'}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setLogoutTarget(activeAccount)}
+              title={`Log out Telegram for ${activeAccount.username}`}
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-rose-500/12 px-2.5 text-[11.5px] font-semibold text-rose-600 transition-colors hover:bg-rose-500/20 dark:text-rose-400"
+            >
+              <LogOut className="size-3.5" />
+              <span>Log out</span>
+            </button>
+          </div>
+        )}
+
         {/* Top Row: Hamburger Menu + Rounded Pill Search Bar */}
         <div className="flex items-center gap-2 px-3 pt-3 pb-2">
           <div ref={drawerRef} className="relative shrink-0">
@@ -1399,16 +1488,19 @@ export default function TelegramChats() {
                 </button>
 
                 <div className="border-t border-black/8 pt-2 dark:border-white/8">
-                  <ConfirmButton
-                    size="sm"
-                    icon={LogOut}
-                    title="Disconnect this Telegram account?"
-                    message="Logs out the portal's Telegram session for this account. You can reconnect anytime via QR code or OTP."
-                    confirmLabel="Disconnect"
-                    onConfirm={async () => {
-                      await disconnect.mutateAsync(activeAccount.adminId);
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawerOpen(false);
+                      setLogoutTarget(activeAccount);
                     }}
-                  />
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-500/12 dark:text-rose-400"
+                  >
+                    <LogOut className="size-4" />
+                    {activeAccount.adminId !== user.id
+                      ? `Log out ${activeAccount.username}'s Telegram`
+                      : 'Log out Telegram'}
+                  </button>
                 </div>
               </div>
             )}
@@ -1429,6 +1521,18 @@ export default function TelegramChats() {
               </button>
             )}
           </div>
+
+          {!isSuperAdmin && (
+            <button
+              type="button"
+              onClick={() => setLogoutTarget(activeAccount)}
+              aria-label="Log out Telegram"
+              title="Log out Telegram"
+              className="grid size-10 shrink-0 place-items-center rounded-full text-rose-500 transition-colors hover:bg-rose-500/12 dark:text-rose-400"
+            >
+              <LogOut className="size-4.5" />
+            </button>
+          )}
         </div>
 
         {/* Folder Tabs (Official Telegram Pill Tabs with Count Badges, NO scrollbar) */}
@@ -1811,6 +1915,7 @@ export default function TelegramChats() {
           </>
         )}
       </section>
+      {logoutModal}
     </div>
   );
 }

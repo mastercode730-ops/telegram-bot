@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import type { Update } from 'grammy/types';
 import { buildApp } from '../src/app.js';
-import { ensureAdmin, hashPassword } from '../src/auth.js';
+import { createSession, ensureAdmin, hashPassword } from '../src/auth.js';
 import { createBotManager, type BotManager } from '../src/botManager.js';
 import { loadConfig } from '../src/config.js';
 import { openDb, type Db } from '../src/db.js';
@@ -2345,6 +2345,81 @@ test('personal Telegram menu: unlocks for Admin when Telegram User ID is set, Su
     headers: { cookie: staff2Cookie },
   });
   assert.equal(crossForbidden.statusCode, 403);
+
+  // 7. Manager isolation: ONLY Super Admin (all admins) & the Admin themselves can see Telegram — NEVER a Manager!
+  const mgrCreate = await request('POST', '/users', {
+    username: 'tg_blocked_mgr',
+    password: 'password123',
+    role: 'manager',
+    telegramId: 77665544,
+  });
+  assert.equal(mgrCreate.status, 200, JSON.stringify(mgrCreate.body));
+  const mgrToken = await createSession(db, mgrCreate.body.id, 1);
+  const mgrCookie = `session=${mgrToken}`;
+
+  const mgrMe = (await request('GET', '/auth/me', undefined, mgrCookie)).body;
+  assert.equal(mgrMe.hasTelegramMenu, false, 'Manager must never see the Telegram menu even with telegram_id set');
+  assert.equal((await request('GET', '/telegram-client/app-config', undefined, mgrCookie)).status, 403);
+  assert.equal((await request('GET', '/telegram-client/accounts', undefined, mgrCookie)).status, 403);
+  assert.equal((await request('GET', `/telegram-client/dialogs?adminId=${staff2.id}`, undefined, mgrCookie)).status, 403);
+  assert.equal((await request('POST', '/telegram-client/disconnect', { adminId: staff2.id }, mgrCookie)).status, 403);
+  const mgrMediaRes = await app.inject({
+    method: 'GET',
+    url: `/api/telegram-client/chats/888111222/media/42?adminId=${staff2.id}`,
+    headers: { cookie: mgrCookie },
+  });
+  assert.equal(mgrMediaRes.statusCode, 403);
+
+  // Manager is never listed in Super Admin's /telegram-client/accounts either.
+  const superAcctsWithMgr = (await request('GET', '/telegram-client/accounts')).body;
+  assert.equal(
+    superAcctsWithMgr.accounts.some((a: any) => a.username === 'tg_blocked_mgr'),
+    false,
+    'Manager accounts should not appear in Telegram account switcher',
+  );
+
+  // 8. Telegram Logout: Admin can log out their own Telegram (never someone else's), and Super Admin can log out ANY Admin's Telegram!
+  await db.query(
+    `INSERT INTO admin_telegram_sessions (admin_id, session_enc, tg_user_id, tg_username, tg_first_name, status)
+     VALUES ($1, '', 55112233, 'staff2_tg', 'Staff2', 'connected')
+     ON CONFLICT (admin_id) DO UPDATE SET status = 'connected', tg_username = 'staff2_tg'`,
+    [staff2.id],
+  );
+  assert.equal((await request('GET', '/telegram-client/accounts', undefined, staff2Cookie)).body.accounts[0].connected, true);
+
+  // staff2 cannot log out Super Admin (#1).
+  assert.equal((await request('POST', '/telegram-client/disconnect', { adminId: 1 }, staff2Cookie)).status, 403);
+
+  // staff2 logs out their own Telegram cleanly.
+  const selfLogout = await request('POST', '/telegram-client/disconnect', { adminId: staff2.id }, staff2Cookie);
+  assert.equal(selfLogout.status, 200);
+  assert.equal(selfLogout.body.ok, true);
+  assert.equal((await request('GET', '/telegram-client/accounts', undefined, staff2Cookie)).body.accounts[0].connected, false);
+
+  // Re-seed staff2's connected session and verify Super Admin can log out staff2's Telegram!
+  await db.query(
+    `INSERT INTO admin_telegram_sessions (admin_id, session_enc, tg_user_id, tg_username, tg_first_name, status)
+     VALUES ($1, '', 55112233, 'staff2_tg', 'Staff2', 'connected')
+     ON CONFLICT (admin_id) DO UPDATE SET status = 'connected', tg_username = 'staff2_tg'`,
+    [staff2.id],
+  );
+  assert.equal(
+    (await request('GET', '/telegram-client/accounts')).body.accounts.find((a: any) => a.adminId === staff2.id)?.connected,
+    true,
+  );
+  const superLogout = await request('POST', '/telegram-client/disconnect', { adminId: staff2.id });
+  assert.equal(superLogout.status, 200);
+  assert.equal(superLogout.body.ok, true);
+  assert.equal(
+    (await request('GET', '/telegram-client/accounts')).body.accounts.find((a: any) => a.adminId === staff2.id)?.connected,
+    false,
+  );
+
+  // Audit logs: Super Admin sees telegram.disconnected, Manager sees ZERO telegram-category audit logs!
+  const superAudit = (await request('GET', '/audit-logs?category=telegram')).body;
+  assert.ok(superAudit.items.some((it: any) => it.action === 'telegram.disconnected'));
+  const mgrAudit = (await request('GET', '/audit-logs?category=telegram', undefined, mgrCookie)).body;
+  assert.equal(mgrAudit.items.length, 0, 'Manager must not see telegram audit logs');
 });
 
 test('sessions expire after absolute lifetime or idle timeout, and background polls do not extend idle time', async () => {

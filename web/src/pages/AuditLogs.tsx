@@ -21,6 +21,7 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Badge, Button, cx, EmptyState, ErrorBox, PageHeader, Pagination, Skeleton } from '../components/ui';
 import { api, apiUrl, query } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { dateTime, timeAgo } from '../lib/format';
 import type { AuditCategory, AuditLog, AuditLogPage } from '../lib/types';
 
@@ -131,6 +132,7 @@ function AuditRow({ item }: { item: AuditLog }) {
 }
 
 export default function AuditLogs() {
+  const { isSuperAdmin } = useAuth();
   const [params, setParams] = useSearchParams();
   const get = (k: string) => params.get(k) ?? '';
   const set = (changes: Record<string, string>) =>
@@ -215,7 +217,7 @@ export default function AuditLogs() {
 
         <select className="field sm:w-auto" aria-label="Category" value={get('category')} onChange={(e) => set({ category: e.target.value })}>
           <option value="">All categories</option>
-          {CATEGORIES.map((c) => (
+          {CATEGORIES.filter((c) => isSuperAdmin || c.value !== 'telegram').map((c) => (
             <option key={c.value} value={c.value}>
               {c.label}
             </option>

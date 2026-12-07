@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { AUDIT_CATEGORIES } from '../audit.js';
+import { isSuperAdmin } from '../rbac.js';
 import { filters, pageQuery, type Deps } from './common.js';
 import { csvCell } from './members.js';
 
@@ -20,9 +21,10 @@ const auditQuery = z.object({
   to: dateString,
 });
 
-function buildAuditFilters(q: z.infer<typeof auditQuery>) {
+function buildAuditFilters(q: z.infer<typeof auditQuery>, includeTelegram: boolean) {
   const f = filters();
   f.add(`actor_role IN ('super_admin', 'manager', 'admin') AND actor_id IS NOT NULL AND action <> 'auth.login_failed' AND ?::boolean`, true);
+  if (!includeTelegram) f.add(`category <> ?`, 'telegram');
   if (q.category) f.add('category = ?', q.category);
   if (q.role) f.add('actor_role = ?', q.role);
   if (q.actor) f.add('actor_username = ?', q.actor);
@@ -41,7 +43,7 @@ function buildAuditFilters(q: z.infer<typeof auditQuery>) {
 export function auditRoutes(app: FastifyInstance, { db }: Deps) {
   app.get('/audit-logs', { config: { permission: 'audit:read' } }, async (req) => {
     const q = auditQuery.parse(req.query);
-    const f = buildAuditFilters(q);
+    const f = buildAuditFilters(q, isSuperAdmin(req.admin!));
     const total = await db.one<{ n: number }>(`SELECT count(*) AS n FROM audit_logs ${f.where()}`, f.params);
     const items = await db.query(
       `SELECT id, actor_id, actor_username, actor_role, action, category, target_type, target_id, target_label,
@@ -63,7 +65,7 @@ export function auditRoutes(app: FastifyInstance, { db }: Deps) {
 
   app.get('/audit-logs/export.csv', { config: { permission: 'audit:read' } }, async (req, reply) => {
     const q = auditQuery.parse(req.query);
-    const f = buildAuditFilters(q);
+    const f = buildAuditFilters(q, isSuperAdmin(req.admin!));
     const rows = await db.query(
       `SELECT id, created_at, actor_username, actor_role, category, action, target_type, target_id, target_label,
          summary, ip_address, meta

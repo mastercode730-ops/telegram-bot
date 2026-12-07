@@ -1252,17 +1252,75 @@ export function createTelegramUserManager(db: Db, config: Config) {
       }
     },
 
-    async disconnect(adminId: number) {
+    async disconnect(adminId: number): Promise<{ revokedOnTelegram: boolean }> {
       for (const [lid, p] of pendingLogins.entries()) {
         if (p.adminId === adminId) await cleanupPending(lid, true);
       }
+
+      // Clear cached profile thumbnails for this admin so a future login starts fresh.
+      const avatarPrefix = `${adminId}:`;
+      for (const k of avatarCache.keys()) {
+        if (k.startsWith(avatarPrefix)) avatarCache.delete(k);
+      }
+
+      const withTimeout = <T>(p: Promise<T>, ms = 6000): Promise<T | null> =>
+        Promise.race([p, new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))]);
+
+      let revokedOnTelegram = false;
       const entry = active.get(adminId);
       active.delete(adminId);
+
       if (entry) {
-        await entry.client.invoke(new TgApi.auth.LogOut()).catch(() => {});
-        await entry.client.disconnect().catch(() => {});
+        try {
+          if (!entry.client.connected) {
+            await withTimeout(entry.client.connect(), 5000);
+          }
+          const res = await withTimeout(entry.client.invoke(new TgApi.auth.LogOut()), 6000);
+          if (res !== null) revokedOnTelegram = true;
+        } catch {
+          // Session may already be terminated remotely; continue cleaning up locally.
+        }
+        await withTimeout(entry.client.destroy(), 3000).catch(() => {});
+        await withTimeout(entry.client.disconnect(), 3000).catch(() => {});
+      } else {
+        // Even if the client was idle-disconnected or the server restarted, reconnect briefly to revoke the session on Telegram's servers!
+        const saved = await db.one<{ session_enc: string; status: string }>(
+          'SELECT session_enc, status FROM admin_telegram_sessions WHERE admin_id = $1',
+          [adminId],
+        );
+        if (saved && saved.status === 'connected' && saved.session_enc) {
+          const creds = await getTelegramAppCredentials(db, config).catch(() => null);
+          if (creds) {
+            let sessionStr = '';
+            try {
+              sessionStr = decryptToken(saved.session_enc, config.encryptionSecret);
+            } catch {
+              sessionStr = '';
+            }
+            if (sessionStr) {
+              const tempClient = new TelegramClient(new StringSession(sessionStr), creds.apiId, creds.apiHash, {
+                connectionRetries: 1,
+                baseLogger: makeSilentLogger(),
+              });
+              try {
+                await withTimeout(tempClient.connect(), 6000);
+                if (tempClient.connected) {
+                  const res = await withTimeout(tempClient.invoke(new TgApi.auth.LogOut()), 6000);
+                  if (res !== null) revokedOnTelegram = true;
+                }
+              } catch {
+                // Non-fatal — still remove local DB session below.
+              } finally {
+                await withTimeout(tempClient.destroy(), 3000).catch(() => {});
+                await withTimeout(tempClient.disconnect(), 3000).catch(() => {});
+              }
+            }
+          }
+        }
       }
+
       await db.query('DELETE FROM admin_telegram_sessions WHERE admin_id = $1', [adminId]);
+      return { revokedOnTelegram };
     },
 
     async listDialogs(

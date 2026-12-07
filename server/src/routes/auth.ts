@@ -8,7 +8,7 @@ import {
   hashPassword,
   verifyPassword,
 } from '../auth.js';
-import { canViewMemberDetails, hasGlobalScope, permissionsForAdmin, type AuthAdmin } from '../rbac.js';
+import { canViewMemberDetails, hasGlobalScope, isSuperAdmin, permissionsForAdmin, type AuthAdmin } from '../rbac.js';
 import { ApiError, type Deps } from './common.js';
 
 export const SESSION_COOKIE = 'session';
@@ -24,7 +24,7 @@ const authResponse = (user: AuthAdmin) => ({
   canManageGroupTemplates: hasGlobalScope(user) || user.can_manage_group_templates,
   telegramId: user.telegram_id ?? null,
   telegramUsername: user.telegram_username ?? null,
-  hasTelegramMenu: hasGlobalScope(user) || Boolean(user.telegram_id || user.telegram_username),
+  hasTelegramMenu: isSuperAdmin(user) || (user.role === 'admin' && Boolean(user.telegram_id || user.telegram_username)),
   permissions: permissionsForAdmin(user),
 });
 
