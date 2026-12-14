@@ -12,21 +12,31 @@ import {
   Underline,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type KeyboardEvent,
+} from 'react';
 import { cx } from './ui';
 
 const PLACEHOLDERS = ['first_name', 'last_name', 'full_name', 'username', 'group_name'];
 
-const INLINE_FORMATS = [
-  { key: 'b', icon: Bold, label: 'Bold (Ctrl+B)', open: '<b>', close: '</b>' },
-  { key: 'i', icon: Italic, label: 'Italic (Ctrl+I)', open: '<i>', close: '</i>' },
-  { key: 'u', icon: Underline, label: 'Underline (Ctrl+U)', open: '<u>', close: '</u>' },
-  { key: 's', icon: Strikethrough, label: 'Strikethrough (Ctrl+Shift+X)', open: '<s>', close: '</s>' },
-  { key: 'tg-spoiler', icon: EyeOff, label: 'Spoiler', open: '<tg-spoiler>', close: '</tg-spoiler>' },
-  { key: 'blockquote', icon: Quote, label: 'Blockquote', open: '<blockquote>', close: '</blockquote>' },
-  { key: 'code', icon: Code, label: 'Inline code', open: '<code>', close: '</code>' },
-  { key: 'pre', icon: FileCode2, label: 'Code block', open: '<pre>', close: '</pre>' },
-] as const;
+type FormatKey = 'b' | 'i' | 'u' | 's' | 'tg-spoiler' | 'blockquote' | 'code' | 'pre';
+
+const INLINE_FORMATS: readonly { key: FormatKey; icon: typeof Bold; label: string }[] = [
+  { key: 'b', icon: Bold, label: 'Bold (Ctrl+B)' },
+  { key: 'i', icon: Italic, label: 'Italic (Ctrl+I)' },
+  { key: 'u', icon: Underline, label: 'Underline (Ctrl+U)' },
+  { key: 's', icon: Strikethrough, label: 'Strikethrough (Ctrl+Shift+X)' },
+  { key: 'tg-spoiler', icon: EyeOff, label: 'Spoiler' },
+  { key: 'blockquote', icon: Quote, label: 'Blockquote' },
+  { key: 'code', icon: Code, label: 'Inline code' },
+  { key: 'pre', icon: FileCode2, label: 'Code block' },
+];
 
 const EMOJI_GROUPS: { label: string; items: string[] }[] = [
   { label: 'Popular', items: ['👋', '🔥', '⚡', '💎', '🎉', '✨', '❤️', '🙏', '✅', '🚀', '🎁', '💯'] },
@@ -34,7 +44,203 @@ const EMOJI_GROUPS: { label: string; items: string[] }[] = [
   { label: 'Contact & Links', items: ['📲', '☎️', '💬', '📩', '🔗', '👉', '👇', '☑️', '🔒', '🛡️', '💰', '🎯'] },
 ];
 
-const SUPPORTED_TAG = /<\/?(?:b|i|u|s|code|pre|blockquote|tg-spoiler)>|<a href="(?:https?:\/\/|tg:\/\/)[^"<>\s]+">|<\/a>/g;
+const TAG_RE =
+  /<(\/?)(b|i|u|s|code|pre|blockquote|tg-spoiler)>|<a href="((?:https?:\/\/|tg:\/\/)[^"<>\s]+|\{bot_link\})">|<\/a>/g;
+
+const SAFE_HREF_RE = /^(?:(?:https?:\/\/|tg:\/\/)[^"<>\s]+|\{bot_link\})$/;
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function escapeAttr(s: string): string {
+  return escapeHtml(s).replace(/'/g, '&#39;');
+}
+
+function textToHtml(s: string): string {
+  return escapeHtml(s).replace(/\r?\n/g, '<br>');
+}
+
+/** Converts Telegram-safe HTML (e.g. `<b>Hi</b>`) into safe, styled DOM HTML for the WYSIWYG editor. */
+function telegramHtmlToEditorHtml(tgHtml: string): string {
+  if (!tgHtml) return '';
+  const stack: string[] = [];
+  let out = '';
+  let last = 0;
+
+  const closeTag = (tag: string) => {
+    if (tag === 'tg-spoiler') return '</span>';
+    return `</${tag}>`;
+  };
+
+  for (const m of tgHtml.matchAll(TAG_RE)) {
+    const idx = m.index ?? 0;
+    if (idx > last) out += textToHtml(tgHtml.slice(last, idx));
+    last = idx + m[0].length;
+
+    if (m[1] === '/' || m[0] === '</a>') {
+      const target = m[0] === '</a>' ? 'a' : m[2];
+      const pos = stack.lastIndexOf(target);
+      if (pos !== -1) {
+        while (stack.length > pos) {
+          out += closeTag(stack.pop()!);
+        }
+      }
+    } else if (m[3] !== undefined) {
+      const href = m[3];
+      stack.push('a');
+      out += `<a href="${escapeAttr(href)}" data-tg-href="${escapeAttr(href)}" title="${escapeAttr(href)}">`;
+    } else {
+      const tag = m[2];
+      stack.push(tag);
+      if (tag === 'tg-spoiler') {
+        out += '<span data-tg-spoiler="1">';
+      } else {
+        out += `<${tag}>`;
+      }
+    }
+  }
+
+  if (last < tgHtml.length) out += textToHtml(tgHtml.slice(last));
+  while (stack.length > 0) {
+    out += closeTag(stack.pop()!);
+  }
+  return out;
+}
+
+const BLOCK_TAGS = new Set(['DIV', 'P', 'BLOCKQUOTE', 'PRE', 'LI']);
+
+function serializeChildren(parent: Node, insidePre: boolean): string {
+  let out = '';
+  const children = Array.from(parent.childNodes);
+
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
+    if (child.nodeType === Node.TEXT_NODE) {
+      const raw = (child.nodeValue ?? '').replace(/\u200B/g, '').replace(/\u00A0/g, ' ');
+      out += raw;
+      continue;
+    }
+    if (child.nodeType !== Node.ELEMENT_NODE) continue;
+    const el = child as HTMLElement;
+    const tag = el.tagName.toUpperCase();
+
+    if (tag === 'BR') {
+      // Skip a single browser sentinel <br> when it's the only/trailing filler inside an empty block
+      const isOnlyChildInBlock =
+        children.length === 1 && parent.nodeType === Node.ELEMENT_NODE && BLOCK_TAGS.has((parent as HTMLElement).tagName.toUpperCase());
+      if (!isOnlyChildInBlock) {
+        out += '\n';
+      }
+      continue;
+    }
+
+    const inner = serializeChildren(el, insidePre || tag === 'PRE');
+
+    if (tag === 'B' || tag === 'STRONG') {
+      out += inner ? `<b>${inner}</b>` : '';
+    } else if (tag === 'I' || tag === 'EM') {
+      out += inner ? `<i>${inner}</i>` : '';
+    } else if (tag === 'U' || tag === 'INS') {
+      out += inner ? `<u>${inner}</u>` : '';
+    } else if (tag === 'S' || tag === 'STRIKE' || tag === 'DEL') {
+      out += inner ? `<s>${inner}</s>` : '';
+    } else if (tag === 'CODE') {
+      out += inner ? (insidePre ? inner : `<code>${inner}</code>`) : '';
+    } else if (tag === 'PRE') {
+      const prefix = out.length > 0 && !out.endsWith('\n') ? '\n' : '';
+      const cleaned = inner.replace(/^\n+|\n+$/g, '');
+      out += cleaned ? `${prefix}<pre>${cleaned}</pre>` : '';
+      if (i < children.length - 1 && cleaned) out += '\n';
+    } else if (tag === 'BLOCKQUOTE') {
+      const prefix = out.length > 0 && !out.endsWith('\n') ? '\n' : '';
+      const cleaned = inner.replace(/^\n+|\n+$/g, '');
+      out += cleaned ? `${prefix}<blockquote>${cleaned}</blockquote>` : '';
+      if (i < children.length - 1 && cleaned) out += '\n';
+    } else if (tag === 'A') {
+      const href = (el.getAttribute('data-tg-href') || el.getAttribute('href') || '').trim();
+      if (inner && SAFE_HREF_RE.test(href)) {
+        out += `<a href="${href}">${inner}</a>`;
+      } else {
+        out += inner;
+      }
+    } else if (el.getAttribute('data-tg-spoiler') === '1' || tag === 'TG-SPOILER') {
+      out += inner ? `<tg-spoiler>${inner}</tg-spoiler>` : '';
+    } else if (tag === 'SPAN') {
+      let wrapped = inner;
+      if (wrapped) {
+        const fw = el.style.fontWeight;
+        const fs = el.style.fontStyle;
+        const td = `${el.style.textDecoration || ''} ${el.style.textDecorationLine || ''}`;
+        if (fw === 'bold' || fw === 'bolder' || Number(fw) >= 600) wrapped = `<b>${wrapped}</b>`;
+        if (fs === 'italic' || fs === 'oblique') wrapped = `<i>${wrapped}</i>`;
+        if (td.includes('underline')) wrapped = `<u>${wrapped}</u>`;
+        if (td.includes('line-through')) wrapped = `<s>${wrapped}</s>`;
+      }
+      out += wrapped;
+    } else if (tag === 'DIV' || tag === 'P' || tag === 'LI') {
+      if (i > 0 && out.length > 0 && !out.endsWith('\n')) {
+        out += '\n';
+      }
+      out += inner;
+      if (i < children.length - 1 && !out.endsWith('\n')) {
+        out += '\n';
+      }
+    } else {
+      out += inner;
+    }
+  }
+
+  return out;
+}
+
+/** Converts the contentEditable DOM back into clean Telegram HTML. */
+function editorDomToTelegramHtml(root: HTMLElement): string {
+  let out = serializeChildren(root, false);
+  // Collapse redundant adjacent identical inline tags like `</b><b>`
+  let prev = '';
+  while (prev !== out) {
+    prev = out;
+    out = out
+      .replace(/<\/(b|i|u|s|code|tg-spoiler)><\1>/g, '')
+      .replace(/<(b|i|u|s|code|pre|blockquote|tg-spoiler)><\/\1>/g, '');
+  }
+  // If the editor only contains a single browser-generated trailing newline with nothing else, treat as empty
+  if (out === '\n' && root.textContent === '') return '';
+  return out;
+}
+
+function findAncestor(node: Node | null, root: HTMLElement, predicate: (el: HTMLElement) => boolean): HTMLElement | null {
+  let cur: Node | null = node;
+  while (cur && cur !== root) {
+    if (cur.nodeType === Node.ELEMENT_NODE && predicate(cur as HTMLElement)) {
+      return cur as HTMLElement;
+    }
+    cur = cur.parentNode;
+  }
+  return null;
+}
+
+function unwrapElement(el: HTMLElement) {
+  const parent = el.parentNode;
+  if (!parent) return;
+  const first = el.firstChild;
+  const last = el.lastChild;
+  while (el.firstChild) {
+    parent.insertBefore(el.firstChild, el);
+  }
+  parent.removeChild(el);
+  if (first && last) {
+    const sel = window.getSelection();
+    if (sel) {
+      const range = document.createRange();
+      range.setStartBefore(first);
+      range.setEndAfter(last);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  }
+}
 
 export function MessageInput({
   value,
@@ -51,14 +257,80 @@ export function MessageInput({
   placeholder?: string;
   required?: boolean;
 }) {
-  const ref = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const lastEmittedRef = useRef<string | null>(null);
+  const savedRangeRef = useRef<Range | null>(null);
+
+  const [activeFormats, setActiveFormats] = useState<Set<string>>(() => new Set());
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkText, setLinkText] = useState('');
   const [linkUrl, setLinkUrl] = useState('https://');
   const [linkErr, setLinkErr] = useState('');
-  const [linkRange, setLinkRange] = useState<[number, number]>([0, 0]);
   const [emojiOpen, setEmojiOpen] = useState(false);
+
+  const syncDomFromValue = useCallback((nextVal: string) => {
+    const el = editorRef.current;
+    if (!el) return;
+    el.innerHTML = telegramHtmlToEditorHtml(nextVal);
+    lastEmittedRef.current = nextVal;
+  }, []);
+
+  // Sync external `value` changes (initial mount, template load, reset, "+ Insert masked group link") without disturbing typing cursor.
+  useLayoutEffect(() => {
+    if (value !== lastEmittedRef.current) {
+      syncDomFromValue(value);
+    }
+  }, [value, syncDomFromValue]);
+
+  const emitChange = useCallback(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    const next = editorDomToTelegramHtml(el);
+    lastEmittedRef.current = next;
+    onChange(next);
+  }, [onChange]);
+
+  const refreshActiveFormats = useCallback(() => {
+    const el = editorRef.current;
+    const sel = window.getSelection();
+    if (!el || !sel || sel.rangeCount === 0) {
+      setActiveFormats(new Set());
+      return;
+    }
+    const anchor = sel.anchorNode;
+    if (!anchor || !el.contains(anchor)) {
+      return;
+    }
+    const next = new Set<string>();
+    try {
+      if (document.queryCommandState('bold')) next.add('b');
+      if (document.queryCommandState('italic')) next.add('i');
+      if (document.queryCommandState('underline')) next.add('u');
+      if (document.queryCommandState('strikeThrough')) next.add('s');
+    } catch {
+      // Ignore queryCommandState errors in detached frames
+    }
+    if (findAncestor(anchor, el, (n) => n.getAttribute('data-tg-spoiler') === '1')) next.add('tg-spoiler');
+    if (findAncestor(anchor, el, (n) => n.tagName === 'BLOCKQUOTE')) next.add('blockquote');
+    if (findAncestor(anchor, el, (n) => n.tagName === 'CODE')) next.add('code');
+    if (findAncestor(anchor, el, (n) => n.tagName === 'PRE')) next.add('pre');
+    if (findAncestor(anchor, el, (n) => n.tagName === 'A')) next.add('a');
+    setActiveFormats(next);
+  }, []);
+
+  useEffect(() => {
+    const onSel = () => {
+      const el = editorRef.current;
+      const sel = window.getSelection();
+      if (el && sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+        savedRangeRef.current = sel.getRangeAt(0).cloneRange();
+        refreshActiveFormats();
+      }
+    };
+    document.addEventListener('selectionchange', onSel);
+    return () => document.removeEventListener('selectionchange', onSel);
+  }, [refreshActiveFormats]);
 
   useEffect(() => {
     if (!emojiOpen && !linkOpen) return;
@@ -72,57 +344,162 @@ export function MessageInput({
     return () => document.removeEventListener('mousedown', onDown);
   }, [emojiOpen, linkOpen]);
 
-  function focusRange(start: number, end: number) {
-    requestAnimationFrame(() => {
-      const el = ref.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(start, end);
+  function ensureSelectionInsideEditor(): Range | null {
+    const el = editorRef.current;
+    if (!el) return null;
+    el.focus();
+    const sel = window.getSelection();
+    if (!sel) return null;
+    if (sel.rangeCount > 0 && el.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      return sel.getRangeAt(0);
+    }
+    if (savedRangeRef.current && el.contains(savedRangeRef.current.commonAncestorContainer)) {
+      sel.removeAllRanges();
+      sel.addRange(savedRangeRef.current);
+      return sel.getRangeAt(0);
+    }
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    return range;
+  }
+
+  function toggleCustomElement(tag: 'tg-spoiler' | 'blockquote' | 'code' | 'pre') {
+    const el = editorRef.current;
+    if (!el) return;
+    const range = ensureSelectionInsideEditor();
+    if (!range) return;
+
+    const matcher =
+      tag === 'tg-spoiler'
+        ? (n: HTMLElement) => n.getAttribute('data-tg-spoiler') === '1'
+        : (n: HTMLElement) => n.tagName.toLowerCase() === tag;
+
+    const existing = findAncestor(range.commonAncestorContainer, el, matcher);
+    if (existing) {
+      unwrapElement(existing);
+      emitChange();
+      refreshActiveFormats();
+      return;
+    }
+
+    const wrapper =
+      tag === 'tg-spoiler'
+        ? (() => {
+            const s = document.createElement('span');
+            s.setAttribute('data-tg-spoiler', '1');
+            return s;
+          })()
+        : document.createElement(tag);
+
+    if (range.collapsed) {
+      const zwsp = document.createTextNode('\u200B');
+      wrapper.appendChild(zwsp);
+      range.insertNode(wrapper);
+      const sel = window.getSelection();
+      if (sel) {
+        const nextRange = document.createRange();
+        nextRange.setStart(zwsp, 1);
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+      }
+    } else {
+      const frag = range.extractContents();
+      wrapper.appendChild(frag);
+      range.insertNode(wrapper);
+      const sel = window.getSelection();
+      if (sel) {
+        const nextRange = document.createRange();
+        nextRange.selectNodeContents(wrapper);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+      }
+    }
+
+    emitChange();
+    refreshActiveFormats();
+  }
+
+  function applyFormat(key: FormatKey) {
+    const range = ensureSelectionInsideEditor();
+    if (!range) return;
+
+    if (key === 'b') {
+      document.execCommand('bold');
+      emitChange();
+      refreshActiveFormats();
+    } else if (key === 'i') {
+      document.execCommand('italic');
+      emitChange();
+      refreshActiveFormats();
+    } else if (key === 'u') {
+      document.execCommand('underline');
+      emitChange();
+      refreshActiveFormats();
+    } else if (key === 's') {
+      document.execCommand('strikeThrough');
+      emitChange();
+      refreshActiveFormats();
+    } else {
+      toggleCustomElement(key);
+    }
+  }
+
+  function insertPlainText(snippet: string) {
+    const range = ensureSelectionInsideEditor();
+    if (!range) return;
+    range.deleteContents();
+    const lines = snippet.split(/\r?\n/);
+    const frag = document.createDocumentFragment();
+    let lastNode: Node | null = null;
+    lines.forEach((line, idx) => {
+      if (idx > 0) {
+        lastNode = document.createElement('br');
+        frag.appendChild(lastNode);
+      }
+      if (line.length > 0) {
+        lastNode = document.createTextNode(line);
+        frag.appendChild(lastNode);
+      }
     });
-  }
-
-  function applyWrap(open: string, close: string) {
-    const el = ref.current;
-    if (!el) return;
-    const { selectionStart: a, selectionEnd: b } = el;
-    const selected = value.slice(a, b);
-
-    // Smart toggle: if selection itself starts with open and ends with close, unwrap it.
-    if (selected.startsWith(open) && selected.endsWith(close) && selected.length >= open.length + close.length) {
-      const inner = selected.slice(open.length, selected.length - close.length);
-      onChange(value.slice(0, a) + inner + value.slice(b));
-      focusRange(a, a + inner.length);
-      return;
+    if (lastNode) {
+      range.insertNode(frag);
+      const sel = window.getSelection();
+      if (sel) {
+        const nextRange = document.createRange();
+        nextRange.setStartAfter(lastNode);
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+        savedRangeRef.current = nextRange.cloneRange();
+      }
     }
-
-    // Smart toggle: if selection is immediately surrounded by open...close, unwrap it.
-    const before = value.slice(0, a);
-    const after = value.slice(b);
-    if (before.endsWith(open) && after.startsWith(close)) {
-      onChange(before.slice(0, -open.length) + selected + after.slice(close.length));
-      focusRange(a - open.length, b - open.length);
-      return;
-    }
-
-    onChange(before + open + selected + close + after);
-    focusRange(a + open.length, b + open.length);
-  }
-
-  function insertText(snippet: string) {
-    const el = ref.current;
-    if (!el) return;
-    const { selectionStart: a, selectionEnd: b } = el;
-    onChange(value.slice(0, a) + snippet + value.slice(b));
-    focusRange(a + snippet.length, a + snippet.length);
+    emitChange();
+    refreshActiveFormats();
   }
 
   function openLinkEditor() {
-    const el = ref.current;
-    const a = el?.selectionStart ?? value.length;
-    const b = el?.selectionEnd ?? value.length;
-    setLinkRange([a, b]);
-    setLinkText(value.slice(a, b));
-    setLinkUrl('https://');
+    const el = editorRef.current;
+    const sel = window.getSelection();
+    let selectedText = '';
+    let existingUrl = 'https://';
+
+    if (el && sel && sel.rangeCount > 0 && el.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      const range = sel.getRangeAt(0);
+      savedRangeRef.current = range.cloneRange();
+      selectedText = range.toString();
+      const existingA = findAncestor(range.commonAncestorContainer, el, (n) => n.tagName === 'A');
+      if (existingA) {
+        existingUrl = existingA.getAttribute('data-tg-href') || existingA.getAttribute('href') || 'https://';
+        if (!selectedText) selectedText = existingA.textContent ?? '';
+      }
+    }
+
+    setLinkText(selectedText);
+    setLinkUrl(existingUrl);
     setLinkErr('');
     setEmojiOpen(false);
     setLinkOpen((o) => !o);
@@ -130,70 +507,145 @@ export function MessageInput({
 
   function commitLink() {
     const url = linkUrl.trim();
-    if (!/^(https?:\/\/|tg:\/\/)\S+$/.test(url) || /["<>]/.test(url)) {
+    if (!SAFE_HREF_RE.test(url)) {
       setLinkErr('Enter a valid https://, http://, or tg:// link');
       return;
     }
     const text = linkText.trim() || url;
-    const [a, b] = linkRange;
-    const tag = `<a href="${url}">${text}</a>`;
-    onChange(value.slice(0, a) + tag + value.slice(b));
+    const el = editorRef.current;
+    if (!el) return;
+
+    const range = ensureSelectionInsideEditor();
+    if (!range) return;
+
+    // If editing inside an existing <a>, replace it cleanly
+    const existingA = findAncestor(range.commonAncestorContainer, el, (n) => n.tagName === 'A');
+    const a = document.createElement('a');
+    a.setAttribute('href', url);
+    a.setAttribute('data-tg-href', url);
+    a.setAttribute('title', url);
+    a.textContent = text;
+
+    if (existingA) {
+      existingA.replaceWith(a);
+    } else {
+      range.deleteContents();
+      range.insertNode(a);
+    }
+
+    // Place caret right after the link (with a normal space if at end so user isn't trapped inside the link)
+    const sel = window.getSelection();
+    if (sel) {
+      const space = document.createTextNode(' ');
+      a.after(space);
+      const nextRange = document.createRange();
+      nextRange.setStartAfter(space);
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+      savedRangeRef.current = nextRange.cloneRange();
+    }
+
     setLinkOpen(false);
     setLinkErr('');
-    focusRange(a + tag.length, a + tag.length);
+    emitChange();
+    refreshActiveFormats();
   }
 
   function clearFormatting() {
-    const el = ref.current;
+    const el = editorRef.current;
     if (!el) return;
-    const { selectionStart: a, selectionEnd: b } = el;
-    if (a !== b) {
-      const cleaned = value.slice(a, b).replace(SUPPORTED_TAG, '');
-      onChange(value.slice(0, a) + cleaned + value.slice(b));
-      focusRange(a, a + cleaned.length);
-    } else {
-      const cleaned = value.replace(SUPPORTED_TAG, '');
-      onChange(cleaned);
-      focusRange(Math.min(a, cleaned.length), Math.min(a, cleaned.length));
+    const range = ensureSelectionInsideEditor();
+    if (range && !range.collapsed) {
+      const plain = range.toString();
+      insertPlainText(plain);
+      return;
+    }
+    // Clear all formatting across the entire message while preserving text and line breaks
+    const plain = editorDomToTelegramHtml(el).replace(TAG_RE, '');
+    syncDomFromValue(plain);
+    onChange(plain);
+    refreshActiveFormats();
+  }
+
+  function onPaste(e: ClipboardEvent<HTMLDivElement>) {
+    e.preventDefault();
+    const plain = e.clipboardData.getData('text/plain');
+    if (plain) insertPlainText(plain);
+  }
+
+  function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    if (e.ctrlKey || e.metaKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'b') {
+        e.preventDefault();
+        applyFormat('b');
+      } else if (k === 'i') {
+        e.preventDefault();
+        applyFormat('i');
+      } else if (k === 'u') {
+        e.preventDefault();
+        applyFormat('u');
+      } else if (k === 'x' && e.shiftKey) {
+        e.preventDefault();
+        applyFormat('s');
+      } else if (k === 'k') {
+        e.preventDefault();
+        openLinkEditor();
+      }
+      return;
+    }
+
+    // Pressing Enter inside a blockquote or code block with Shift+Enter inserts a newline;
+    // pressing Enter at the end of a blockquote/pre when on a trailing empty line exits the block cleanly.
+    if (e.key === 'Enter' && !e.shiftKey) {
+      const el = editorRef.current;
+      const sel = window.getSelection();
+      if (el && sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        const block = findAncestor(range.startContainer, el, (n) => n.tagName === 'BLOCKQUOTE' || n.tagName === 'PRE');
+        if (block) {
+          e.preventDefault();
+          const br = document.createElement('br');
+          range.deleteContents();
+          range.insertNode(br);
+          const nextRange = document.createRange();
+          nextRange.setStartAfter(br);
+          nextRange.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(nextRange);
+          emitChange();
+        }
+      }
     }
   }
 
-  function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (!(e.ctrlKey || e.metaKey)) return;
-    const k = e.key.toLowerCase();
-    if (k === 'b') {
-      e.preventDefault();
-      applyWrap('<b>', '</b>');
-    } else if (k === 'i') {
-      e.preventDefault();
-      applyWrap('<i>', '</i>');
-    } else if (k === 'u') {
-      e.preventDefault();
-      applyWrap('<u>', '</u>');
-    } else if (k === 'x' && e.shiftKey) {
-      e.preventDefault();
-      applyWrap('<s>', '</s>');
-    } else if (k === 'k') {
-      e.preventDefault();
-      openLinkEditor();
-    }
-  }
+  const isEmpty = !value || value.replace(TAG_RE, '').trim().length === 0;
+  const minHeightPx = Math.max(88, rows * 22);
 
   return (
     <div ref={popoverRef} className="relative overflow-visible rounded-xl border border-line bg-surface focus-within:border-accent">
       <div className="flex flex-wrap items-center gap-0.5 rounded-t-xl border-b border-line bg-subtle/70 p-1">
-        {INLINE_FORMATS.map(({ key, icon: Icon, label: name, open, close }) => (
-          <button
-            key={key}
-            type="button"
-            title={name}
-            aria-label={name}
-            onClick={() => applyWrap(open, close)}
-            className="rounded-lg p-1.5 text-muted transition-colors hover:bg-surface hover:text-ink"
-          >
-            <Icon className="size-4" />
-          </button>
-        ))}
+        {INLINE_FORMATS.map(({ key, icon: Icon, label: name }) => {
+          const active = activeFormats.has(key);
+          return (
+            <button
+              key={key}
+              type="button"
+              title={name}
+              aria-label={name}
+              aria-pressed={active}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => applyFormat(key)}
+              className={cx(
+                'rounded-lg p-1.5 transition-colors',
+                active ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-surface hover:text-ink',
+              )}
+            >
+              <Icon className="size-4" />
+            </button>
+          );
+        })}
 
         <span className="mx-1 h-4 w-px bg-line" aria-hidden />
 
@@ -201,10 +653,12 @@ export function MessageInput({
           type="button"
           title="Insert link (Ctrl+K)"
           aria-label="Insert link"
+          aria-pressed={linkOpen || activeFormats.has('a')}
+          onMouseDown={(e) => e.preventDefault()}
           onClick={openLinkEditor}
           className={cx(
             'rounded-lg p-1.5 transition-colors',
-            linkOpen ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-surface hover:text-ink',
+            linkOpen || activeFormats.has('a') ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-surface hover:text-ink',
           )}
         >
           <Link2 className="size-4" />
@@ -214,6 +668,7 @@ export function MessageInput({
           type="button"
           title="Insert emoji"
           aria-label="Insert emoji"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
             setLinkOpen(false);
             setEmojiOpen((o) => !o);
@@ -230,6 +685,7 @@ export function MessageInput({
           type="button"
           title="Clear formatting (selection or all)"
           aria-label="Clear formatting"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={clearFormatting}
           className="rounded-lg p-1.5 text-muted transition-colors hover:bg-surface hover:text-ink"
         >
@@ -299,7 +755,8 @@ export function MessageInput({
                     <button
                       key={emoji}
                       type="button"
-                      onClick={() => insertText(emoji)}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => insertPlainText(emoji)}
                       className="grid size-7 place-items-center rounded-lg text-base hover:bg-surface"
                     >
                       {emoji}
@@ -312,17 +769,35 @@ export function MessageInput({
         </div>
       )}
 
-      <textarea
-        ref={ref}
-        rows={rows}
-        value={value}
-        required={required}
-        placeholder={placeholder}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={onKeyDown}
+      <div
+        ref={editorRef}
+        role="textbox"
+        aria-multiline="true"
         aria-label={label}
-        className="block w-full resize-y bg-surface px-3.5 py-3 text-sm leading-relaxed outline-none"
+        contentEditable
+        suppressContentEditableWarning
+        data-placeholder={placeholder ?? 'Write your message…'}
+        data-empty={isEmpty ? 'true' : 'false'}
+        onInput={emitChange}
+        onPaste={onPaste}
+        onKeyDown={onKeyDown}
+        onKeyUp={refreshActiveFormats}
+        onMouseUp={refreshActiveFormats}
+        style={{ minHeight: `${minHeightPx}px` }}
+        className="tg-rich-editor block max-h-96 w-full resize-y overflow-y-auto bg-surface px-3.5 py-3 text-sm leading-relaxed outline-none"
       />
+
+      {required && (
+        <input
+          type="text"
+          tabIndex={-1}
+          aria-hidden="true"
+          required
+          value={isEmpty ? '' : 'ok'}
+          onChange={() => {}}
+          className="pointer-events-none absolute bottom-0 left-1/2 h-px w-px opacity-0"
+        />
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-b-xl border-t border-line bg-subtle/60 px-2.5 py-2">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -331,7 +806,8 @@ export function MessageInput({
             <button
               key={p}
               type="button"
-              onClick={() => insertText(`{${p}}`)}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => insertPlainText(`{${p}}`)}
               className="rounded-md border border-line bg-surface px-2 py-0.5 font-mono text-[11px] hover:border-accent hover:text-accent"
             >
               {`{${p}}`}

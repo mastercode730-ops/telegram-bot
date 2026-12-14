@@ -4,7 +4,7 @@ import { useState, type ReactNode } from 'react';
 import { formatDuration } from './VoiceRecorder';
 
 // Same tag rules as the server (server/src/format.ts).
-const TAG = /<(\/?)(b|i|u|s|code|pre|blockquote|tg-spoiler)>|<a href="((?:https?:\/\/|tg:\/\/)[^"<>\s]+)">|<\/a>/g;
+const TAG = /<(\/?)(b|i|u|s|code|pre|blockquote|tg-spoiler)>|<a href="((?:https?:\/\/|tg:\/\/)[^"<>\s]+|\{bot_link\})">|<\/a>/g;
 
 export const SAMPLE: Record<string, string> = {
   first_name: 'Rahul',
@@ -44,7 +44,8 @@ function Spoiler({ children }: { children: ReactNode }) {
 }
 
 /** Turns the supported tags into React elements. User text is never inserted as raw HTML. */
-export function formatMessage(body: string): ReactNode[] {
+export function formatMessage(body: string, fillPlaceholders = true): ReactNode[] {
+  const renderText = (s: string) => (fillPlaceholders ? fill(s) : s);
   type Node = { tag: string; children: ReactNode[] };
   const stack: Node[] = [{ tag: '', children: [] }];
   let key = 0;
@@ -82,13 +83,13 @@ export function formatMessage(body: string): ReactNode[] {
     stack.at(-1)!.children.push(styles[tag]);
   };
   for (const m of body.matchAll(TAG)) {
-    stack.at(-1)!.children.push(fill(body.slice(last, m.index)));
+    stack.at(-1)!.children.push(renderText(body.slice(last, m.index)));
     last = m.index + m[0].length;
     if (m[1] === '/' || m[0] === '</a>') {
       if (stack.length > 1) close();
     } else stack.push({ tag: m[2] ?? 'a', children: [] });
   }
-  stack.at(-1)!.children.push(fill(body.slice(last)));
+  stack.at(-1)!.children.push(renderText(body.slice(last)));
   while (stack.length > 1) close();
   return stack[0].children;
 }

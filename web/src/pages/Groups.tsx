@@ -150,7 +150,7 @@ function GroupBrandingModal({
             <div className="rounded-xl border border-blue-500/25 bg-blue-500/8 p-3 text-xs text-muted">
               <p className="font-medium text-ink">Masked link inside Telegram</p>
               <p className="mt-0.5">
-                Use <code className="rounded bg-subtle px-1 py-0.5">{'<a href="{bot_link}">{group_name}</a>'}</code> so members only see{' '}
+                Click <b className="text-ink">+ Insert masked group link</b> below so members only see{' '}
                 <b className="text-ink">{group.title}</b> as clickable text — tapping it opens your bot privately without showing{' '}
                 {botUsername ? `@${botUsername}` : 'the bot username'}.
               </p>
@@ -189,7 +189,7 @@ function GroupBrandingModal({
               value={pinnedText}
               onChange={setPinnedText}
               rows={5}
-              placeholder={`Message <a href="{bot_link}">${group.title}</a> for support`}
+              placeholder={`Write your pinned message for ${group.title}…`}
               required
             />
 

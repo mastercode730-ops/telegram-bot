@@ -3,6 +3,7 @@ import { Bot, CalendarClock, Clock, Mic, Plus, Repeat, Sparkles, Trash2, Users, 
 import { useEffect, useState, type FormEvent } from 'react';
 import { useBots } from '../components/Layout';
 import { MessageInput } from '../components/MessageInput';
+import { formatMessage } from '../components/MessagePreview';
 import { VoiceRecorder, formatDuration, voiceEffectLabel } from '../components/VoiceRecorder';
 import { useToast } from '../components/toast';
 import { Badge, Button, ConfirmButton, EmptyState, ErrorBox, Field, Modal, PageHeader, Skeleton, StatusBadge } from '../components/ui';
@@ -446,7 +447,7 @@ export default function Schedules() {
                   </div>
                   {(s.template_name || s.custom_text) && (
                     <p className="mt-0.5 truncate text-sm text-muted">
-                      {s.template_name ? `Template: ${s.template_name}` : s.custom_text}
+                      {s.template_name ? `Template: ${s.template_name}` : formatMessage(s.custom_text, false)}
                     </p>
                   )}
                   {s.voice_id && (

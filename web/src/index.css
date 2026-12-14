@@ -126,3 +126,68 @@ select,
 *::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--muted) 55%, transparent);
 }
+
+/* WYSIWYG Telegram rich-text editor styles (no raw HTML tags shown to users) */
+.tg-rich-editor {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.tg-rich-editor:empty::before,
+.tg-rich-editor[data-empty='true']::before {
+  content: attr(data-placeholder);
+  color: color-mix(in srgb, var(--muted) 75%, transparent);
+  pointer-events: none;
+}
+.tg-rich-editor b,
+.tg-rich-editor strong {
+  font-weight: 700;
+}
+.tg-rich-editor i,
+.tg-rich-editor em {
+  font-style: italic;
+}
+.tg-rich-editor u {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.tg-rich-editor s,
+.tg-rich-editor strike,
+.tg-rich-editor del {
+  text-decoration: line-through;
+}
+.tg-rich-editor code {
+  border-radius: 0.3rem;
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  padding: 0.08rem 0.35rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88em;
+}
+.tg-rich-editor pre {
+  margin: 0.35rem 0;
+  border-radius: 0.55rem;
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  padding: 0.5rem 0.7rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  overflow-x: auto;
+}
+.tg-rich-editor blockquote {
+  margin: 0.35rem 0;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 0.45rem 0.45rem 0;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  padding: 0.3rem 0.65rem;
+}
+.tg-rich-editor [data-tg-spoiler='1'] {
+  border-radius: 0.3rem;
+  background: color-mix(in srgb, var(--muted) 26%, transparent);
+  border-bottom: 1.5px dashed color-mix(in srgb, var(--muted) 75%, transparent);
+  padding: 0.05rem 0.3rem;
+}
+.tg-rich-editor a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: text;
+}
