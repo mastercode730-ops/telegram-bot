@@ -20,6 +20,7 @@ interface AdminUserRow {
   created_at: Date;
   group_ids: number[];
   template_ids: number[];
+  telegram_admin_ids: number[];
   bots: { id: number; name: string; username: string | null }[];
 }
 
@@ -51,6 +52,11 @@ const SELECT_USERS = `
       FROM admin_templates at JOIN templates t ON t.id = at.template_id
       WHERE at.admin_id = a.id AND t.deleted_at IS NULL
     ), '[]') AS template_ids,
+    COALESCE((
+      SELECT json_agg(mta.admin_id ORDER BY mta.assigned_at ASC)
+      FROM manager_telegram_admins mta JOIN admins ta ON ta.id = mta.admin_id
+      WHERE mta.manager_id = a.id AND ta.deleted_at IS NULL AND ta.role = 'admin'
+    ), '[]') AS telegram_admin_ids,
     COALESCE((
       SELECT json_agg(json_build_object('id', b.id, 'name', b.name, 'username', b.username) ORDER BY b.id ASC)
       FROM bots b
@@ -93,14 +99,19 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
           .optional(),
         groupIds: idListSchema.default([]),
         templateIds: idListSchema.default([]),
+        telegramAdminIds: idListSchema.default([]),
       })
       .parse(req.body);
 
     const groupIds = uniq(body.groupIds);
     const templateIds = uniq(body.templateIds);
+    const telegramAdminIds = uniq(body.telegramAdminIds);
 
     if (!isSuperAdmin(req.admin!) && body.role !== 'admin') {
       throw new ApiError(403, 'Managers can only create Admin accounts');
+    }
+    if (!isSuperAdmin(req.admin!) && telegramAdminIds.length > 0) {
+      throw new ApiError(403, 'Only Super Admin can assign Admin Telegram visibility to Managers');
     }
 
     if (body.role === 'admin' && groupIds.length > body.maxGroups) {
@@ -123,6 +134,14 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         for (const tplId of templateIds) {
           const [t] = await q.query('SELECT 1 FROM templates WHERE id = $1 AND deleted_at IS NULL', [tplId]);
           if (!t) throw new ApiError(400, `Template ${tplId} was not found`);
+        }
+        if (body.role === 'manager' && telegramAdminIds.length > 0) {
+          for (const targetAdminId of telegramAdminIds) {
+            const [ta] = await q.query(`SELECT 1 FROM admins WHERE id = $1 AND role = 'admin' AND deleted_at IS NULL`, [
+              targetAdminId,
+            ]);
+            if (!ta) throw new ApiError(400, `Admin account ${targetAdminId} was not found`);
+          }
         }
 
         const isElevated = body.role === 'super_admin' || body.role === 'manager';
@@ -155,6 +174,14 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
             tplId,
           ]);
         }
+        if (body.role === 'manager' && telegramAdminIds.length > 0) {
+          for (const targetAdminId of telegramAdminIds) {
+            await q.query(
+              'INSERT INTO manager_telegram_admins (manager_id, admin_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+              [created.id, targetAdminId],
+            );
+          }
+        }
         return created.id;
       });
       const createdUser = await getUser(createdId);
@@ -175,6 +202,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
           canManageGroupTemplates: isElevated ? true : body.canManageGroupTemplates,
           groupIds,
           templateIds,
+          ...(body.role === 'manager' ? { telegramAdminIds } : {}),
         },
       });
       return createdUser;
@@ -205,6 +233,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
           .optional(),
         groupIds: idListSchema.optional(),
         templateIds: idListSchema.optional(),
+        telegramAdminIds: idListSchema.optional(),
       })
       .refine(
         (v) =>
@@ -218,7 +247,8 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
           v.telegramId !== undefined ||
           v.telegramUsername !== undefined ||
           v.groupIds !== undefined ||
-          v.templateIds !== undefined,
+          v.templateIds !== undefined ||
+          v.telegramAdminIds !== undefined,
         { message: 'Provide at least one field to update' },
       )
       .parse(req.body);
@@ -226,6 +256,11 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
     const passwordHash = body.password ? await hashPassword(body.password) : null;
     const groupIds = body.groupIds !== undefined ? uniq(body.groupIds) : undefined;
     const templateIds = body.templateIds !== undefined ? uniq(body.templateIds) : undefined;
+    const telegramAdminIds = body.telegramAdminIds !== undefined ? uniq(body.telegramAdminIds) : undefined;
+
+    if (!isSuperAdmin(req.admin!) && telegramAdminIds !== undefined) {
+      throw new ApiError(403, 'Only Super Admin can assign Admin Telegram visibility to Managers');
+    }
 
     await db.tx(async (q) => {
       const [target] = await q.query<{ id: number; role: Role; max_groups: number; telegram_username: string | null }>(
@@ -294,6 +329,18 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         }
       }
 
+      if (telegramAdminIds !== undefined) {
+        if (nextRole !== 'manager') {
+          throw new ApiError(400, 'Admin Telegram visibility can only be assigned to Manager accounts');
+        }
+        for (const targetAdminId of telegramAdminIds) {
+          const [ta] = await q.query(`SELECT 1 FROM admins WHERE id = $1 AND role = 'admin' AND deleted_at IS NULL`, [
+            targetAdminId,
+          ]);
+          if (!ta) throw new ApiError(400, `Admin account ${targetAdminId} was not found`);
+        }
+      }
+
       const telegramUsernameChanged =
         body.telegramUsername !== undefined &&
         (body.telegramUsername ?? '').toLowerCase() !== (target.telegram_username ?? '').toLowerCase();
@@ -342,6 +389,21 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
           ]);
         }
       }
+
+      if (nextRole !== 'manager') {
+        await q.query('DELETE FROM manager_telegram_admins WHERE manager_id = $1', [id]);
+      } else if (telegramAdminIds !== undefined) {
+        await q.query('DELETE FROM manager_telegram_admins WHERE manager_id = $1', [id]);
+        for (const targetAdminId of telegramAdminIds) {
+          await q.query(
+            'INSERT INTO manager_telegram_admins (manager_id, admin_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+            [id, targetAdminId],
+          );
+        }
+      }
+      if (nextRole !== 'admin') {
+        await q.query('DELETE FROM manager_telegram_admins WHERE admin_id = $1', [id]);
+      }
     });
 
     if (passwordHash) {
@@ -368,6 +430,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
     }
     if (groupIds !== undefined) changes.push(`${groupIds.length} group(s)`);
     if (templateIds !== undefined) changes.push(`${templateIds.length} template(s)`);
+    if (telegramAdminIds !== undefined) changes.push(`telegramAdmins=${telegramAdminIds.length}`);
     await recordAudit(db, req, {
       action: 'user.updated',
       category: 'users',
@@ -385,6 +448,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         canManageGroupTemplates: body.canManageGroupTemplates,
         groupIds,
         templateIds,
+        telegramAdminIds,
       },
     });
     return updatedUser;
@@ -415,6 +479,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         }
       }
       await q.query('UPDATE admins SET deleted_at = now(), deleted_by_admin_id = $2 WHERE id = $1', [id, req.admin!.id]);
+      await q.query('DELETE FROM manager_telegram_admins WHERE manager_id = $1 OR admin_id = $1', [id]);
       return target;
     });
 

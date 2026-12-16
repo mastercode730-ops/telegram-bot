@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Eye, EyeOff, KeyRound, Shield, ShieldCheck, SlidersHorizontal, Trash2, UserPlus, X } from 'lucide-react';
+import { Check, Eye, EyeOff, KeyRound, Send, Shield, ShieldCheck, SlidersHorizontal, Trash2, UserPlus, X } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useToast } from '../components/toast';
 import { Avatar, Badge, Button, ConfirmButton, cx, ErrorBox, Field, Modal, PageHeader, Skeleton, Switch } from '../components/ui';
@@ -211,17 +211,160 @@ function AssignmentPickers({
   );
 }
 
+function ManagerTelegramPicker({
+  admins,
+  selectedAdminIds,
+  onToggle,
+  onSetAll,
+}: {
+  admins: AdminAccount[];
+  selectedAdminIds: number[];
+  onToggle: (id: number) => void;
+  onSetAll: (ids: number[]) => void;
+}) {
+  return (
+    <Field
+      label="Connected Telegram visibility (Admins)"
+      counter={
+        <div className="flex items-center gap-2 text-xs">
+          <span className="text-muted">{selectedAdminIds.length} selected</span>
+          {admins.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => onSetAll(admins.map((a) => a.id))}
+                className="font-medium text-accent hover:underline"
+              >
+                All
+              </button>
+              <button
+                type="button"
+                onClick={() => onSetAll([])}
+                className="font-medium text-muted hover:text-ink hover:underline"
+              >
+                None
+              </button>
+            </>
+          )}
+        </div>
+      }
+      hint="Choose which Admins’ connected personal Telegram accounts this Manager can view. Leave empty to keep the Telegram menu hidden for this Manager."
+    >
+      {admins.length === 0 ? (
+        <p className="rounded-xl border border-line bg-subtle/50 px-3 py-2.5 text-xs text-muted">
+          No Admin accounts created yet. Create an Admin account first, then grant this Manager access here.
+        </p>
+      ) : (
+        <div className="max-h-44 space-y-1 overflow-y-auto rounded-xl border border-line p-2">
+          {admins.map((a) => {
+            const checked = selectedAdminIds.includes(a.id);
+            const tgHint = a.telegram_username
+              ? `@${a.telegram_username}`
+              : a.telegram_id
+                ? `ID ${a.telegram_id}`
+                : 'No Telegram set';
+            return (
+              <label key={a.id} className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm hover:bg-subtle">
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => onToggle(a.id)}
+                  className="size-4 accent-blue-600"
+                />
+                <span className="min-w-0 flex-1 truncate font-medium">{a.username}</span>
+                <Badge tone={a.telegram_id || a.telegram_username ? 'blue' : 'gray'}>{tgHint}</Badge>
+              </label>
+            );
+          })}
+        </div>
+      )}
+    </Field>
+  );
+}
+
+function ManagerTelegramModal({
+  target,
+  onClose,
+  admins,
+}: {
+  target: AdminAccount | null;
+  onClose: () => void;
+  admins: AdminAccount[];
+}) {
+  const toast = useToast();
+  const client = useQueryClient();
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+
+  useEffect(() => {
+    if (!target) return;
+    setSelectedIds(target.telegram_admin_ids ?? []);
+  }, [target]);
+
+  const toggle = (id: number) =>
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+
+  const save = useMutation({
+    mutationFn: () =>
+      api<AdminAccount>(`/users/${target!.id}`, {
+        method: 'PATCH',
+        body: { telegramAdminIds: selectedIds },
+      }),
+    onSuccess: (updated) => {
+      toast.success(
+        selectedIds.length > 0
+          ? `Updated Telegram visibility for Manager “${updated.username}” (${selectedIds.length} Admin${selectedIds.length === 1 ? '' : 's'})`
+          : `Removed Telegram access for Manager “${updated.username}”`,
+      );
+      client.invalidateQueries({ queryKey: ['users'] });
+      onClose();
+    },
+    onError: toast.error,
+  });
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    save.mutate();
+  };
+
+  return (
+    <Modal
+      open={target !== null}
+      onClose={onClose}
+      title={target ? `Telegram access · ${target.username}` : 'Telegram access'}
+    >
+      <form onSubmit={submit} className="space-y-4">
+        <ManagerTelegramPicker
+          admins={admins}
+          selectedAdminIds={selectedIds}
+          onToggle={toggle}
+          onSetAll={setSelectedIds}
+        />
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" icon={Send} loading={save.isPending}>
+            Save Telegram access
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 function CreateUserModal({
   open,
   onClose,
   groups,
   templates,
+  admins,
   canAssignElevatedRoles,
 }: {
   open: boolean;
   onClose: () => void;
   groups: Group[];
   templates: Template[];
+  admins: AdminAccount[];
   canAssignElevatedRoles: boolean;
 }) {
   const toast = useToast();
@@ -238,6 +381,7 @@ function CreateUserModal({
   const [telegramUsername, setTelegramUsername] = useState('');
   const [groupIds, setGroupIds] = useState<number[]>([]);
   const [templateIds, setTemplateIds] = useState<number[]>([]);
+  const [telegramAdminIds, setTelegramAdminIds] = useState<number[]>([]);
   const [show, setShow] = useState(false);
 
   const toggle = (list: number[], id: number) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
@@ -261,6 +405,7 @@ function CreateUserModal({
           telegramUsername: effectiveRole === 'admin' ? telegramUsername.trim() || null : null,
           groupIds: effectiveRole === 'admin' ? groupIds : [],
           templateIds: effectiveRole === 'admin' ? templateIds : [],
+          telegramAdminIds: effectiveRole === 'manager' ? telegramAdminIds : [],
         },
       }),
     onSuccess: (created) => {
@@ -277,6 +422,7 @@ function CreateUserModal({
       setTelegramUsername('');
       setGroupIds([]);
       setTemplateIds([]);
+      setTelegramAdminIds([]);
       setShow(false);
       client.invalidateQueries({ queryKey: ['users'] });
       client.invalidateQueries({ queryKey: ['groups'] });
@@ -354,6 +500,15 @@ function CreateUserModal({
             <span className="text-muted">Role</span>
             <Badge tone="gray">Admin (under Manager)</Badge>
           </div>
+        )}
+
+        {effectiveRole === 'manager' && canAssignElevatedRoles && (
+          <ManagerTelegramPicker
+            admins={admins}
+            selectedAdminIds={telegramAdminIds}
+            onToggle={(id) => setTelegramAdminIds((prev) => toggle(prev, id))}
+            onSetAll={setTelegramAdminIds}
+          />
         )}
 
         {effectiveRole === 'admin' && (
@@ -571,6 +726,7 @@ export default function Users() {
   const [creating, setCreating] = useState(false);
   const [groupFilter, setGroupFilter] = useState('');
   const [accessTarget, setAccessTarget] = useState<AdminAccount | null>(null);
+  const [managerTgTarget, setManagerTgTarget] = useState<AdminAccount | null>(null);
   const [resetTarget, setResetTarget] = useState<AdminAccount | null>(null);
 
   const users = useQuery({ queryKey: ['users'], queryFn: () => api<AdminAccount[]>('/users') });
@@ -578,6 +734,8 @@ export default function Users() {
   const templates = useQuery({ queryKey: ['templates'], queryFn: () => api<Template[]>('/templates') });
 
   const groupMap = new Map((groups.data ?? []).map((g) => [g.chat_id, g.title]));
+  const adminAccounts = (users.data ?? []).filter((u) => u.role === 'admin');
+  const adminNameMap = new Map(adminAccounts.map((a) => [a.id, a.username]));
 
   const changeRole = useMutation({
     mutationFn: ({ id, role }: { id: number; role: Role }) => api<AdminAccount>(`/users/${id}`, { method: 'PATCH', body: { role } }),
@@ -720,6 +878,14 @@ export default function Users() {
                         {ROLE_LABELS[account.role]}
                       </Badge>
                       {isSelf && <Badge tone="green">You</Badge>}
+                      {account.role === 'manager' && isSuperAdmin && (
+                        <Badge tone={(account.telegram_admin_ids?.length ?? 0) > 0 ? 'blue' : 'gray'}>
+                          Telegram access:{' '}
+                          {(account.telegram_admin_ids?.length ?? 0) > 0
+                            ? `${account.telegram_admin_ids!.length} admin${account.telegram_admin_ids!.length === 1 ? '' : 's'}`
+                            : 'None'}
+                        </Badge>
+                      )}
                       {account.role === 'admin' && (
                         <>
                           <Badge tone={(account.bots?.length ?? 0) > 0 ? 'blue' : 'gray'}>
@@ -751,6 +917,12 @@ export default function Users() {
                     </div>
                     <p className="mt-0.5 text-xs text-muted">
                       Created {dateTime(account.created_at)}
+                      {account.role === 'manager' && isSuperAdmin && (account.telegram_admin_ids?.length ?? 0) > 0 && (
+                        <>
+                          {' · '}Telegram access:{' '}
+                          {account.telegram_admin_ids!.map((aid) => adminNameMap.get(aid) ?? `#${aid}`).join(', ')}
+                        </>
+                      )}
                       {account.role === 'admin' && (
                         <>
                           {' · '}
@@ -769,6 +941,12 @@ export default function Users() {
                     {account.role === 'admin' && (
                       <Button variant="secondary" size="sm" icon={SlidersHorizontal} onClick={() => setAccessTarget(account)}>
                         Permissions & access
+                      </Button>
+                    )}
+
+                    {account.role === 'manager' && isSuperAdmin && (
+                      <Button variant="secondary" size="sm" icon={Send} onClick={() => setManagerTgTarget(account)}>
+                        Telegram access
                       </Button>
                     )}
 
@@ -825,6 +1003,7 @@ export default function Users() {
         onClose={() => setCreating(false)}
         groups={groups.data ?? []}
         templates={templates.data ?? []}
+        admins={adminAccounts}
         canAssignElevatedRoles={isSuperAdmin}
       />
       <AccessModal
@@ -833,6 +1012,13 @@ export default function Users() {
         groups={groups.data ?? []}
         templates={templates.data ?? []}
       />
+      {isSuperAdmin && (
+        <ManagerTelegramModal
+          target={managerTgTarget}
+          onClose={() => setManagerTgTarget(null)}
+          admins={adminAccounts}
+        />
+      )}
       <ResetPasswordModal target={resetTarget} onClose={() => setResetTarget(null)} />
     </>
   );

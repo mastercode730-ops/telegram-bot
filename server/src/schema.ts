@@ -579,4 +579,12 @@ CREATE TABLE IF NOT EXISTS admin_telegram_messages (
   UNIQUE (admin_id, peer_id, tg_message_id)
 );
 CREATE INDEX IF NOT EXISTS admin_tg_msgs_lookup_idx ON admin_telegram_messages (admin_id, peer_id, tg_message_id DESC);
+
+CREATE TABLE IF NOT EXISTS manager_telegram_admins (
+  manager_id integer NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+  admin_id integer NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+  assigned_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (manager_id, admin_id)
+);
+CREATE INDEX IF NOT EXISTS manager_telegram_admins_admin_idx ON manager_telegram_admins (admin_id);
 `;

@@ -8,12 +8,31 @@ import {
   hashPassword,
   verifyPassword,
 } from '../auth.js';
+import type { Db } from '../db.js';
 import { canViewMemberDetails, hasGlobalScope, isSuperAdmin, permissionsForAdmin, type AuthAdmin } from '../rbac.js';
 import { ApiError, type Deps } from './common.js';
 
 export const SESSION_COOKIE = 'session';
 
-const authResponse = (user: AuthAdmin) => ({
+async function computeHasTelegramMenu(db: Db, user: AuthAdmin): Promise<boolean> {
+  if (isSuperAdmin(user)) return true;
+  if (user.role === 'admin') return Boolean(user.telegram_id || user.telegram_username);
+  if (user.role === 'manager') {
+    return Boolean(
+      await db.one(
+        `SELECT 1
+         FROM manager_telegram_admins m
+         JOIN admins a ON a.id = m.admin_id
+         WHERE m.manager_id = $1 AND a.deleted_at IS NULL AND a.role = 'admin'
+         LIMIT 1`,
+        [user.id],
+      ),
+    );
+  }
+  return false;
+}
+
+const authResponse = async (db: Db, user: AuthAdmin) => ({
   id: user.id,
   username: user.username,
   role: user.role,
@@ -24,7 +43,7 @@ const authResponse = (user: AuthAdmin) => ({
   canManageGroupTemplates: hasGlobalScope(user) || user.can_manage_group_templates,
   telegramId: user.telegram_id ?? null,
   telegramUsername: user.telegram_username ?? null,
-  hasTelegramMenu: isSuperAdmin(user) || (user.role === 'admin' && Boolean(user.telegram_id || user.telegram_username)),
+  hasTelegramMenu: await computeHasTelegramMenu(db, user),
   permissions: permissionsForAdmin(user),
 });
 
@@ -82,7 +101,7 @@ export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
         targetLabel: admin.username,
         actor: { id: admin.id, username: admin.username, role: admin.role },
       });
-      return authResponse(admin);
+      return authResponse(db, admin);
     },
   );
 
@@ -101,7 +120,7 @@ export function authRoutes(app: FastifyInstance, { db, config }: Deps) {
     return { ok: true };
   });
 
-  app.get('/auth/me', { config: { authenticated: true } }, async (req) => authResponse(req.admin!));
+  app.get('/auth/me', { config: { authenticated: true } }, async (req) => authResponse(db, req.admin!));
 
   app.post(
     '/auth/password',

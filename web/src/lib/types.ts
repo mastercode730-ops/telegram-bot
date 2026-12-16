@@ -53,6 +53,7 @@ export interface AdminAccount {
   telegram_username?: string | null;
   group_ids: number[];
   template_ids: number[];
+  telegram_admin_ids?: number[];
   bots?: { id: number; name: string; username: string | null }[];
   created_at: string;
 }

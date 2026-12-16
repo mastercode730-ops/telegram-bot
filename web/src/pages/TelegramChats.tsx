@@ -1017,6 +1017,7 @@ function TgComposer({
 
 export default function TelegramChats() {
   const { user, isSuperAdmin } = useAuth();
+  const isManager = user.role === 'manager';
   const toast = useToast();
   const client = useQueryClient();
 
@@ -1357,12 +1358,26 @@ export default function TelegramChats() {
           </div>
         )}
         <div className="min-h-0 flex-1">
-          <ConnectTelegramPanel
-            key={activeAccount.adminId}
-            account={activeAccount}
-            isSelf={activeAccount.adminId === user.id}
-            onConnected={() => client.invalidateQueries({ queryKey: ['tg-accounts'] })}
-          />
+          {isManager ? (
+            <div className="grid h-full place-items-center bg-[#F4F4F5] p-6 dark:bg-[#0F0F0F]">
+              <div className="w-full max-w-md space-y-3 rounded-2xl border border-black/8 bg-white p-6 text-center shadow-xl dark:border-white/10 dark:bg-[#212121]">
+                <span className="mx-auto grid size-14 place-items-center rounded-full bg-linear-to-b from-[#37AEE2] to-[#1E96C8] text-white shadow-lg">
+                  <Send className="size-7 -translate-x-0.5 translate-y-0.5 fill-current" />
+                </span>
+                <h2 className="text-base font-semibold">Waiting for {activeAccount.username} to connect</h2>
+                <p className="text-xs text-muted">
+                  <b>{activeAccount.username}</b> has not linked their personal Telegram account yet. Once they connect via QR code or OTP from their portal, their chats will appear here automatically.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <ConnectTelegramPanel
+              key={activeAccount.adminId}
+              account={activeAccount}
+              isSelf={activeAccount.adminId === user.id}
+              onConnected={() => client.invalidateQueries({ queryKey: ['tg-accounts'] })}
+            />
+          )}
         </div>
         {logoutModal}
       </div>
@@ -1387,8 +1402,8 @@ export default function TelegramChats() {
           selectedPeerId && 'hidden md:flex',
         )}
       >
-        {/* Super Admin Account Switcher + Direct Logout Bar */}
-        {isSuperAdmin && accounts.length > 0 && (
+        {/* Super Admin / Manager Account Switcher (+ Direct Logout Bar for Super Admin only) */}
+        {(isSuperAdmin || isManager) && accounts.length > 0 && (
           <div className="flex items-center gap-1.5 border-b border-black/6 px-3 py-2 dark:border-white/8">
             <select
               aria-label="Select Admin Telegram account"
@@ -1402,15 +1417,17 @@ export default function TelegramChats() {
                 </option>
               ))}
             </select>
-            <button
-              type="button"
-              onClick={() => setLogoutTarget(activeAccount)}
-              title={`Log out Telegram for ${activeAccount.username}`}
-              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-rose-500/12 px-2.5 text-[11.5px] font-semibold text-rose-600 transition-colors hover:bg-rose-500/20 dark:text-rose-400"
-            >
-              <LogOut className="size-3.5" />
-              <span>Log out</span>
-            </button>
+            {isSuperAdmin && (
+              <button
+                type="button"
+                onClick={() => setLogoutTarget(activeAccount)}
+                title={`Log out Telegram for ${activeAccount.username}`}
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-rose-500/12 px-2.5 text-[11.5px] font-semibold text-rose-600 transition-colors hover:bg-rose-500/20 dark:text-rose-400"
+              >
+                <LogOut className="size-3.5" />
+                <span>Log out</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -1460,20 +1477,22 @@ export default function TelegramChats() {
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  disabled={toggleAutoPortalOnly.isPending}
-                  onClick={() => toggleAutoPortalOnly.mutate(!activeAccount.autoPortalOnly)}
-                  className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs font-medium hover:bg-black/5 dark:hover:bg-white/8"
-                >
-                  <span className="flex items-center gap-2">
-                    {activeAccount.autoPortalOnly ? <Lock className="size-4 text-emerald-500" /> : <EyeOff className="size-4 text-muted" />}
-                    Auto Portal-Only (All Chats)
-                  </span>
-                  <Badge tone={activeAccount.autoPortalOnly ? 'green' : 'gray'}>
-                    {activeAccount.autoPortalOnly ? 'ON' : 'OFF'}
-                  </Badge>
-                </button>
+                {!isManager && (
+                  <button
+                    type="button"
+                    disabled={toggleAutoPortalOnly.isPending}
+                    onClick={() => toggleAutoPortalOnly.mutate(!activeAccount.autoPortalOnly)}
+                    className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs font-medium hover:bg-black/5 dark:hover:bg-white/8"
+                  >
+                    <span className="flex items-center gap-2">
+                      {activeAccount.autoPortalOnly ? <Lock className="size-4 text-emerald-500" /> : <EyeOff className="size-4 text-muted" />}
+                      Auto Portal-Only (All Chats)
+                    </span>
+                    <Badge tone={activeAccount.autoPortalOnly ? 'green' : 'gray'}>
+                      {activeAccount.autoPortalOnly ? 'ON' : 'OFF'}
+                    </Badge>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -1487,21 +1506,23 @@ export default function TelegramChats() {
                   <RefreshCw className="size-4 text-muted" /> Refresh chats
                 </button>
 
-                <div className="border-t border-black/8 pt-2 dark:border-white/8">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDrawerOpen(false);
-                      setLogoutTarget(activeAccount);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-500/12 dark:text-rose-400"
-                  >
-                    <LogOut className="size-4" />
-                    {activeAccount.adminId !== user.id
-                      ? `Log out ${activeAccount.username}'s Telegram`
-                      : 'Log out Telegram'}
-                  </button>
-                </div>
+                {!isManager && (
+                  <div className="border-t border-black/8 pt-2 dark:border-white/8">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDrawerOpen(false);
+                        setLogoutTarget(activeAccount);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-500/12 dark:text-rose-400"
+                    >
+                      <LogOut className="size-4" />
+                      {activeAccount.adminId !== user.id
+                        ? `Log out ${activeAccount.username}'s Telegram`
+                        : 'Log out Telegram'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1522,7 +1543,7 @@ export default function TelegramChats() {
             )}
           </div>
 
-          {!isSuperAdmin && (
+          {!isSuperAdmin && !isManager && (
             <button
               type="button"
               onClick={() => setLogoutTarget(activeAccount)}
@@ -1719,7 +1740,7 @@ export default function TelegramChats() {
               </div>
 
               <div className="flex items-center gap-1">
-                {selectedPeerId !== '777000' && (
+                {!isManager && selectedPeerId !== '777000' && (
                   <button
                     type="button"
                     disabled={toggleChatPortalOnly.isPending}

@@ -2378,6 +2378,45 @@ test('personal Telegram menu: unlocks for Admin when Telegram User ID is set, Su
     'Manager accounts should not appear in Telegram account switcher',
   );
 
+  // 7b. Super Admin-controlled Manager Telegram visibility:
+  // Manager cannot self-assign telegramAdminIds.
+  assert.equal(
+    (await request('PATCH', `/users/${mgrCreate.body.id}`, { telegramAdminIds: [staff2.id] }, mgrCookie)).status,
+    403,
+  );
+  // Super Admin grants tg_blocked_mgr view access ONLY to staff2's Telegram account.
+  const grantMgr = await request('PATCH', `/users/${mgrCreate.body.id}`, { telegramAdminIds: [staff2.id] });
+  assert.equal(grantMgr.status, 200, JSON.stringify(grantMgr.body));
+  assert.deepEqual(grantMgr.body.telegram_admin_ids, [staff2.id]);
+
+  // Manager now sees Telegram menu & ONLY staff2 in /telegram-client/accounts.
+  const mgrMeGranted = (await request('GET', '/auth/me', undefined, mgrCookie)).body;
+  assert.equal(mgrMeGranted.hasTelegramMenu, true);
+  assert.equal((await request('GET', '/telegram-client/app-config', undefined, mgrCookie)).status, 200);
+  const mgrAccts = await request('GET', '/telegram-client/accounts', undefined, mgrCookie);
+  assert.equal(mgrAccts.status, 200);
+  assert.equal(mgrAccts.body.accounts.length, 1);
+  assert.equal(mgrAccts.body.accounts[0].adminId, staff2.id);
+
+  // Manager can view assigned staff2's archived Portal-Only media, but gets 403 for unassigned accounts (#1) and cannot disconnect/toggle stealth.
+  const mgrAllowedMedia = await app.inject({
+    method: 'GET',
+    url: `/api/telegram-client/chats/888111222/media/42?adminId=${staff2.id}`,
+    headers: { cookie: mgrCookie },
+  });
+  assert.equal(mgrAllowedMedia.statusCode, 200);
+  assert.equal((await request('GET', '/telegram-client/dialogs?adminId=1', undefined, mgrCookie)).status, 403);
+  assert.equal((await request('POST', '/telegram-client/disconnect', { adminId: staff2.id }, mgrCookie)).status, 403);
+  assert.equal(
+    (await request('PUT', '/telegram-client/portal-only', { adminId: staff2.id, enabled: true }, mgrCookie)).status,
+    403,
+  );
+
+  // Super Admin revokes access -> Manager immediately loses Telegram menu & access again.
+  assert.equal((await request('PATCH', `/users/${mgrCreate.body.id}`, { telegramAdminIds: [] })).status, 200);
+  assert.equal((await request('GET', '/auth/me', undefined, mgrCookie)).body.hasTelegramMenu, false);
+  assert.equal((await request('GET', '/telegram-client/accounts', undefined, mgrCookie)).status, 403);
+
   // 8. Telegram Logout: Admin can log out their own Telegram (never someone else's), and Super Admin can log out ANY Admin's Telegram!
   await db.query(
     `INSERT INTO admin_telegram_sessions (admin_id, session_enc, tg_user_id, tg_username, tg_first_name, status)
