@@ -1,5 +1,6 @@
 import {
   Bold,
+  ChevronDown,
   Code,
   EyeOff,
   FileCode2,
@@ -23,19 +24,27 @@ import {
 } from 'react';
 import { cx } from './ui';
 
-const PLACEHOLDERS = ['first_name', 'last_name', 'full_name', 'username', 'group_name'];
+const PLACEHOLDERS: readonly { token: string; label: string; emoji: string }[] = [
+  { token: 'first_name', label: 'Member Name', emoji: '👤' },
+  { token: 'group_name', label: 'Group Name', emoji: '👥' },
+  { token: 'username', label: '@Username', emoji: '🆔' },
+  { token: 'full_name', label: 'Full Name', emoji: '📛' },
+];
 
 type FormatKey = 'b' | 'i' | 'u' | 's' | 'tg-spoiler' | 'blockquote' | 'code' | 'pre';
 
-const INLINE_FORMATS: readonly { key: FormatKey; icon: typeof Bold; label: string }[] = [
-  { key: 'b', icon: Bold, label: 'Bold (Ctrl+B)' },
-  { key: 'i', icon: Italic, label: 'Italic (Ctrl+I)' },
-  { key: 'u', icon: Underline, label: 'Underline (Ctrl+U)' },
-  { key: 's', icon: Strikethrough, label: 'Strikethrough (Ctrl+Shift+X)' },
-  { key: 'tg-spoiler', icon: EyeOff, label: 'Spoiler' },
-  { key: 'blockquote', icon: Quote, label: 'Blockquote' },
-  { key: 'code', icon: Code, label: 'Inline code' },
-  { key: 'pre', icon: FileCode2, label: 'Code block' },
+const PRIMARY_FORMATS: readonly { key: FormatKey; icon: typeof Bold; label: string; short: string }[] = [
+  { key: 'b', icon: Bold, label: 'Bold (Ctrl+B)', short: 'Bold' },
+  { key: 'i', icon: Italic, label: 'Italic (Ctrl+I)', short: 'Italic' },
+  { key: 'u', icon: Underline, label: 'Underline (Ctrl+U)', short: 'Underline' },
+];
+
+const EXTRA_FORMATS: readonly { key: FormatKey; icon: typeof Bold; label: string; short: string }[] = [
+  { key: 's', icon: Strikethrough, label: 'Strikethrough (Ctrl+Shift+X)', short: 'Strike' },
+  { key: 'tg-spoiler', icon: EyeOff, label: 'Hidden Spoiler', short: 'Spoiler' },
+  { key: 'blockquote', icon: Quote, label: 'Quote box', short: 'Quote' },
+  { key: 'code', icon: Code, label: 'Inline code', short: 'Code' },
+  { key: 'pre', icon: FileCode2, label: 'Code block', short: 'Block' },
 ];
 
 const EMOJI_GROUPS: { label: string; items: string[] }[] = [
@@ -268,6 +277,7 @@ export function MessageInput({
   const [linkUrl, setLinkUrl] = useState('https://');
   const [linkErr, setLinkErr] = useState('');
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
 
   const syncDomFromValue = useCallback((nextVal: string) => {
     const el = editorRef.current;
@@ -625,8 +635,8 @@ export function MessageInput({
 
   return (
     <div ref={popoverRef} className="relative overflow-visible rounded-xl border border-line bg-surface focus-within:border-accent">
-      <div className="flex flex-wrap items-center gap-0.5 rounded-t-xl border-b border-line bg-subtle/70 p-1">
-        {INLINE_FORMATS.map(({ key, icon: Icon, label: name }) => {
+      <div className="flex flex-wrap items-center gap-1 rounded-t-xl border-b border-line bg-subtle/70 p-1.5">
+        {PRIMARY_FORMATS.map(({ key, icon: Icon, label: name, short }) => {
           const active = activeFormats.has(key);
           return (
             <button
@@ -638,16 +648,17 @@ export function MessageInput({
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => applyFormat(key)}
               className={cx(
-                'rounded-lg p-1.5 transition-colors',
-                active ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-surface hover:text-ink',
+                'inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors',
+                active ? 'bg-accent text-white shadow-xs' : 'text-muted hover:bg-surface hover:text-ink',
               )}
             >
-              <Icon className="size-4" />
+              <Icon className="size-3.5" />
+              <span className="hidden sm:inline">{short}</span>
             </button>
           );
         })}
 
-        <span className="mx-1 h-4 w-px bg-line" aria-hidden />
+        <span className="mx-0.5 h-4 w-px bg-line" aria-hidden />
 
         <button
           type="button"
@@ -657,11 +668,12 @@ export function MessageInput({
           onMouseDown={(e) => e.preventDefault()}
           onClick={openLinkEditor}
           className={cx(
-            'rounded-lg p-1.5 transition-colors',
-            linkOpen || activeFormats.has('a') ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-surface hover:text-ink',
+            'inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors',
+            linkOpen || activeFormats.has('a') ? 'bg-accent text-white shadow-xs' : 'text-muted hover:bg-surface hover:text-ink',
           )}
         >
-          <Link2 className="size-4" />
+          <Link2 className="size-3.5" />
+          <span className="hidden sm:inline">Link</span>
         </button>
 
         <button
@@ -674,24 +686,68 @@ export function MessageInput({
             setEmojiOpen((o) => !o);
           }}
           className={cx(
-            'rounded-lg p-1.5 transition-colors',
-            emojiOpen ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-surface hover:text-ink',
+            'inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors',
+            emojiOpen ? 'bg-accent text-white shadow-xs' : 'text-muted hover:bg-surface hover:text-ink',
           )}
         >
-          <Smile className="size-4" />
+          <Smile className="size-3.5" />
+          <span className="hidden sm:inline">Emoji</span>
         </button>
 
         <button
           type="button"
-          title="Clear formatting (selection or all)"
+          title="More styles (Strike, Spoiler, Quote, Code)"
+          aria-label="More styles"
+          aria-expanded={moreOpen}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setMoreOpen((v) => !v)}
+          className={cx(
+            'inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors',
+            moreOpen ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-surface hover:text-ink',
+          )}
+        >
+          <span>More</span>
+          <ChevronDown className={cx('size-3.5 transition-transform', moreOpen && 'rotate-180')} />
+        </button>
+
+        <button
+          type="button"
+          title="Remove all text styling"
           aria-label="Clear formatting"
           onMouseDown={(e) => e.preventDefault()}
           onClick={clearFormatting}
-          className="rounded-lg p-1.5 text-muted transition-colors hover:bg-surface hover:text-ink"
+          className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-muted transition-colors hover:bg-surface hover:text-ink"
         >
-          <RemoveFormatting className="size-4" />
+          <RemoveFormatting className="size-3.5" />
+          <span className="hidden md:inline">Clear</span>
         </button>
       </div>
+
+      {moreOpen && (
+        <div className="flex flex-wrap items-center gap-1 border-b border-line bg-subtle/40 px-2 py-1.5">
+          {EXTRA_FORMATS.map(({ key, icon: Icon, label: name, short }) => {
+            const active = activeFormats.has(key);
+            return (
+              <button
+                key={key}
+                type="button"
+                title={name}
+                aria-label={name}
+                aria-pressed={active}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => applyFormat(key)}
+                className={cx(
+                  'inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors',
+                  active ? 'bg-accent text-white' : 'text-muted hover:bg-surface hover:text-ink',
+                )}
+              >
+                <Icon className="size-3.5" />
+                <span>{short}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {linkOpen && (
         <div className="border-b border-line bg-subtle/90 p-3">
@@ -799,22 +855,23 @@ export function MessageInput({
         />
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-b-xl border-t border-line bg-subtle/60 px-2.5 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-b-xl border-t border-line bg-subtle/60 px-3 py-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-xs text-muted">Insert:</span>
-          {PLACEHOLDERS.map((p) => (
+          <span className="text-xs font-medium text-muted">Auto-fill:</span>
+          {PLACEHOLDERS.map(({ token, label: pLabel, emoji }) => (
             <button
-              key={p}
+              key={token}
               type="button"
+              title={`Automatically inserts ${pLabel} ({${token}})`}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => insertPlainText(`{${p}}`)}
-              className="rounded-md border border-line bg-surface px-2 py-0.5 font-mono text-[11px] hover:border-accent hover:text-accent"
+              onClick={() => insertPlainText(`{${token}}`)}
+              className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink transition-colors hover:border-accent hover:text-accent"
             >
-              {`{${p}}`}
+              <span aria-hidden>{emoji}</span>
+              <span>{pLabel}</span>
             </button>
           ))}
         </div>
-        <span className="hidden text-[11px] text-muted sm:inline">Ctrl+B / I / U / K</span>
       </div>
     </div>
   );
