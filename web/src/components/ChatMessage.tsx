@@ -1,4 +1,4 @@
-import { ArrowUpRight, Download, FileText, MapPin, Paperclip, Reply } from 'lucide-react';
+import { ArrowUpRight, Download, FileText, Forward, MapPin, Paperclip, Pencil, Reply, Trash2 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { memo, useState, type ReactNode } from 'react';
 import { apiUrl } from '../lib/api';
@@ -170,15 +170,73 @@ function Extra({ m }: { m: Message }) {
   return null;
 }
 
-export const ChatBubble = memo(function ChatBubble({ m, quoted, animate }: { m: Message; quoted?: Message; animate: boolean }) {
+export const ChatBubble = memo(function ChatBubble({
+  m,
+  quoted,
+  animate,
+  onEdit,
+  onDelete,
+  onForward,
+}: {
+  m: Message;
+  quoted?: Message;
+  animate: boolean;
+  onEdit?: (m: Message) => void;
+  onDelete?: (m: Message) => void;
+  onForward?: (m: Message) => void;
+}) {
   const out = m.direction === 'out';
   const sender = m.source === 'reply' && m.admin_name ? `Reply by ${m.admin_name}` : SOURCES[m.source];
+  const hasTgId = m.tg_message_id !== null;
+  const canEdit = out && hasTgId && Boolean(onEdit) && ['text', 'photo', 'video', 'audio', 'voice', 'document', 'animation'].includes(m.kind);
+  const canDelete = out && hasTgId && Boolean(onDelete);
+  const canForward = hasTgId && Boolean(onForward);
+
+  const actions = (canEdit || canDelete || canForward) && (
+    <div className="flex shrink-0 items-center gap-0.5 self-end pb-1 opacity-85 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
+      {canEdit && (
+        <button
+          type="button"
+          title="Edit message"
+          aria-label="Edit message"
+          onClick={() => onEdit!(m)}
+          className="grid size-7 place-items-center rounded-full border border-line bg-surface text-muted shadow-xs hover:border-accent hover:text-accent"
+        >
+          <Pencil className="size-3.5" />
+        </button>
+      )}
+      {canForward && (
+        <button
+          type="button"
+          title="Forward message"
+          aria-label="Forward message"
+          onClick={() => onForward!(m)}
+          className="grid size-7 place-items-center rounded-full border border-line bg-surface text-muted shadow-xs hover:border-accent hover:text-accent"
+        >
+          <Forward className="size-3.5" />
+        </button>
+      )}
+      {canDelete && (
+        <button
+          type="button"
+          title="Unsend / Delete message"
+          aria-label="Unsend / Delete message"
+          onClick={() => onDelete!(m)}
+          className="grid size-7 place-items-center rounded-full border border-line bg-surface text-muted shadow-xs hover:border-rose-500 hover:text-rose-500"
+        >
+          <Trash2 className="size-3.5" />
+        </button>
+      )}
+    </div>
+  );
+
   return (
     <motion.li
       initial={animate ? { opacity: 0, y: 12, scale: 0.97 } : false}
       animate={{ opacity: 1, y: 0, scale: 1 }}
-      className={cx('flex', out ? 'justify-end' : 'justify-start')}
+      className={cx('group flex items-end gap-1.5', out ? 'justify-end' : 'justify-start')}
     >
+      {out && actions}
       <div className="flex max-w-[86%] flex-col gap-1.5 sm:max-w-[74%] xl:max-w-[64%]">
         <div
           className={cx(
@@ -223,6 +281,7 @@ export const ChatBubble = memo(function ChatBubble({ m, quoted, animate }: { m: 
           );
         })}
       </div>
+      {!out && actions}
     </motion.li>
   );
 });

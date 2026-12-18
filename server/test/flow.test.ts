@@ -2527,3 +2527,107 @@ test('multi-bot migration: ensureDefaultBot migrates legacy single-bot rows to B
     await legacyDb.close();
   }
 });
+
+test('inbox message actions: edit, unsend/delete, and forward to groups & users (plus personal Telegram RBAC)', async () => {
+  // Test #44 expires existing sessions, so issue fresh cookies for this test.
+  const freshSuperCookie = `session=${await createSession(db, 1, 1)}`;
+  const staff2Row = await db.one<{ id: number }>(`SELECT id FROM admins WHERE username = 'staff2' AND deleted_at IS NULL`);
+  const freshStaff2Cookie = `session=${await createSession(db, staff2Row!.id, 1)}`;
+
+  // Ensure test member 50001 and an approved group exist on Bot #1
+  await db.query(
+    `INSERT INTO groups (chat_id, bot_id, title, type, bot_status, is_approved)
+     VALUES (-100999111, 1, 'Forward Target Group', 'supergroup', 'administrator', true)
+     ON CONFLICT (chat_id) DO UPDATE SET is_approved = true, deleted_at = NULL`,
+  );
+  await db.query(
+    `INSERT INTO members (telegram_id, first_name, reachability)
+     VALUES (50001, 'CustomerOne', 'reachable'), (50002, 'CustomerTwo', 'reachable')
+     ON CONFLICT (telegram_id) DO UPDATE SET reachability = 'reachable', deleted_at = NULL`,
+  );
+  await db.query(
+    `INSERT INTO member_bots (bot_id, telegram_id, reachability)
+     VALUES (1, 50001, 'reachable'), (1, 50002, 'reachable')
+     ON CONFLICT (bot_id, telegram_id) DO UPDATE SET reachability = 'reachable'`,
+  );
+
+  // Send a reply to 50001 so we have an outgoing message with a tg_message_id
+  const replyRes = await request('POST', '/chats/50001/messages', { text: 'Original hello', botId: 1 }, freshSuperCookie);
+  assert.equal(replyRes.status, 200, JSON.stringify(replyRes.body));
+  const outRow = await db.one<{ id: number; tg_message_id: number; text: string }>(
+    `SELECT id, tg_message_id, text FROM chat_messages WHERE telegram_id = 50001 AND direction = 'out' ORDER BY id DESC LIMIT 1`,
+  );
+  assert.ok(outRow && outRow.tg_message_id);
+
+  // 1. Edit the outgoing message -> updates Telegram + DB
+  calls.length = 0;
+  const editRes = await request(
+    'PATCH',
+    `/chats/50001/messages/${outRow.id}`,
+    { text: 'Edited hello!', botId: 1 },
+    freshSuperCookie,
+  );
+  assert.equal(editRes.status, 200, JSON.stringify(editRes.body));
+  assert.ok(calls.some((c) => c.method === 'editMessageText' && c.payload.text === 'Edited hello!'));
+  const editedRow = await db.one<{ text: string; original_text: string | null; edited_at: Date | null }>(
+    'SELECT text, original_text, edited_at FROM chat_messages WHERE id = $1',
+    [outRow.id],
+  );
+  assert.equal(editedRow?.text, 'Edited hello!');
+  assert.equal(editedRow?.original_text, 'Original hello');
+  assert.ok(editedRow?.edited_at);
+
+  // 2. Forward the message to both a group (-100999111) and another user (50002)
+  calls.length = 0;
+  const fwdRes = await request(
+    'POST',
+    `/chats/50001/messages/${outRow.id}/forward`,
+    { botId: 1, targetGroupIds: [-100999111], targetMemberIds: [50002] },
+    freshSuperCookie,
+  );
+  assert.equal(fwdRes.status, 200, JSON.stringify(fwdRes.body));
+  assert.equal(fwdRes.body.forwardedCount, 2);
+  assert.equal(calls.filter((c) => c.method === 'forwardMessage').length, 2);
+
+  // Forward with dropAuthor uses copyMessage
+  calls.length = 0;
+  const copyRes = await request(
+    'POST',
+    `/chats/50001/messages/${outRow.id}/forward`,
+    { botId: 1, targetGroupIds: [-100999111], dropAuthor: true },
+    freshSuperCookie,
+  );
+  assert.equal(copyRes.status, 200, JSON.stringify(copyRes.body));
+  assert.equal(calls.filter((c) => c.method === 'copyMessage').length, 1);
+
+  // 3. Unsend / Delete the outgoing message -> calls deleteMessage + soft-deletes in DB
+  calls.length = 0;
+  const delRes = await request('DELETE', `/chats/50001/messages/${outRow.id}?botId=1`, undefined, freshSuperCookie);
+  assert.equal(delRes.status, 200, JSON.stringify(delRes.body));
+  assert.ok(calls.some((c) => c.method === 'deleteMessage'));
+  const deletedRow = await db.one<{ deleted_at: Date | null }>('SELECT deleted_at FROM chat_messages WHERE id = $1', [
+    outRow.id,
+  ]);
+  assert.ok(deletedRow?.deleted_at);
+
+  // 4. Personal Telegram edit/delete/forward enforce RBAC (staff2 cannot act on admin #1)
+  assert.equal(
+    (await request('PATCH', '/telegram-client/chats/888111222/messages/42', { adminId: 1, text: 'hi' }, freshStaff2Cookie)).status,
+    403,
+  );
+  assert.equal(
+    (await request('DELETE', '/telegram-client/chats/888111222/messages/42?adminId=1', undefined, freshStaff2Cookie)).status,
+    403,
+  );
+  assert.equal(
+    (
+      await request(
+        'POST',
+        '/telegram-client/chats/888111222/messages/42/forward',
+        { adminId: 1, targetPeerIds: ['888111222'] },
+        freshStaff2Cookie,
+      )
+    ).status,
+    403,
+  );
+});

@@ -11,6 +11,7 @@ import {
   resolveMemberTelegramId,
   type AuthAdmin,
 } from '../rbac.js';
+import { recordOutgoing } from '../chat.js';
 import { setMemberBotReachability } from '../store.js';
 import { ensurePrivateGroupTopic, sendReply, sendReplyMedia, type ReplyMediaKind } from '../telegram.js';
 import { applyVoiceEffect, resolveVoiceVariant, VOICE_EFFECTS } from '../voiceChanger.js';
@@ -634,6 +635,226 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
       },
     });
     return { ok: true, kind: mediaKind };
+  });
+
+  /** Edits an outgoing bot message live on Telegram (text or media caption) and updates the Portal Inbox. */
+  app.patch('/chats/:id/messages/:msgId', { config: { permission: 'chat:access' } }, async (req) => {
+    const { id, msgId } = z
+      .object({ id: z.coerce.number().int(), msgId: z.coerce.number().int().positive() })
+      .parse(req.params);
+    const { text, botId: requestedBotId, groupId } = z
+      .object({
+        text: z.string().trim().min(1, 'Write a message').max(TEXT_LIMIT, `Telegram allows up to ${TEXT_LIMIT} characters`),
+        botId: z.coerce.number().int().optional(),
+        groupId: z.coerce.number().int().optional(),
+      })
+      .parse(req.body);
+
+    const { telegramId, botId } = await resolveChatContext(req.admin!, id, requestedBotId, groupId);
+    const msg = await db.one<{
+      id: number;
+      direction: string;
+      kind: string;
+      tg_message_id: number | null;
+      text: string;
+      original_text: string | null;
+    }>(
+      `SELECT id, direction, kind, tg_message_id, text, original_text
+       FROM chat_messages
+       WHERE id = $1 AND telegram_id = $2 AND bot_id = $3 AND deleted_at IS NULL`,
+      [msgId, telegramId, botId],
+    );
+    if (!msg) throw new ApiError(404, 'Message not found');
+    if (msg.direction !== 'out') throw new ApiError(400, 'You can only edit messages you sent');
+    if (!msg.tg_message_id) throw new ApiError(400, 'This message does not have a Telegram ID to edit');
+
+    const { api, info } = connectedBot(bots, botId);
+    try {
+      if (msg.kind === 'text') {
+        await api.editMessageText(telegramId, Number(msg.tg_message_id), text);
+      } else {
+        if (text.length > CAPTION_LIMIT) {
+          throw new ApiError(400, `Caption can be at most ${CAPTION_LIMIT} characters`);
+        }
+        await api.editMessageCaption(telegramId, Number(msg.tg_message_id), { caption: text });
+      }
+    } catch (err) {
+      if (err instanceof ApiError) throw err;
+      if (err instanceof GrammyError) {
+        if (/message is not modified/i.test(err.description)) {
+          return { ok: true, id: msg.id, text };
+        }
+        if (/message can't be edited|message to edit not found/i.test(err.description)) {
+          throw new ApiError(400, 'Telegram cannot edit this message (it may be too old or already deleted)');
+        }
+        throw new ApiError(400, err.description);
+      }
+      throw err;
+    }
+
+    await db.query(
+      `UPDATE chat_messages
+       SET original_text = COALESCE(original_text, text), text = $2, edited_at = now()
+       WHERE id = $1`,
+      [msg.id, text],
+    );
+
+    const preview = text.length > 80 ? `${text.slice(0, 80)}…` : text;
+    await recordAudit(db, req, {
+      action: 'chat.message_edited',
+      category: 'chats',
+      summary: `Edited Inbox message #${msg.id} via @${info.username}: "${preview}"`,
+      targetType: 'member',
+      targetId: telegramId,
+      targetLabel: String(telegramId),
+      meta: { botId, messageId: msg.id, tgMessageId: Number(msg.tg_message_id) },
+    });
+    return { ok: true, id: msg.id, text };
+  });
+
+  /** Unsends (deletes) an outgoing bot message on Telegram and hides it in the Portal Inbox. */
+  app.delete('/chats/:id/messages/:msgId', { config: { permission: 'chat:access' } }, async (req) => {
+    const { id, msgId } = z
+      .object({ id: z.coerce.number().int(), msgId: z.coerce.number().int().positive() })
+      .parse(req.params);
+    const { botId: requestedBotId, groupId } = z
+      .object({ botId: z.coerce.number().int().optional(), groupId: z.coerce.number().int().optional() })
+      .parse(req.query);
+
+    const { telegramId, botId } = await resolveChatContext(req.admin!, id, requestedBotId, groupId);
+    const msg = await db.one<{
+      id: number;
+      direction: string;
+      tg_message_id: number | null;
+    }>(
+      `SELECT id, direction, tg_message_id
+       FROM chat_messages
+       WHERE id = $1 AND telegram_id = $2 AND bot_id = $3 AND deleted_at IS NULL`,
+      [msgId, telegramId, botId],
+    );
+    if (!msg) throw new ApiError(404, 'Message not found');
+    if (msg.direction !== 'out') throw new ApiError(400, 'You can only unsend messages you sent');
+    if (!msg.tg_message_id) throw new ApiError(400, 'This message does not have a Telegram ID to unsend');
+
+    const { api, info } = connectedBot(bots, botId);
+    try {
+      await api.deleteMessage(telegramId, Number(msg.tg_message_id));
+    } catch (err) {
+      if (err instanceof GrammyError) {
+        if (!/message to delete not found/i.test(err.description)) {
+          if (/message can't be deleted/i.test(err.description)) {
+            throw new ApiError(400, 'Telegram only allows bots to unsend messages within 48 hours of sending');
+          }
+          throw new ApiError(400, err.description);
+        }
+      } else {
+        throw err;
+      }
+    }
+
+    await db.query('UPDATE chat_messages SET deleted_at = now() WHERE id = $1', [msg.id]);
+    await recordAudit(db, req, {
+      action: 'chat.message_deleted',
+      category: 'chats',
+      summary: `Unsent Inbox message #${msg.id} via @${info.username}`,
+      targetType: 'member',
+      targetId: telegramId,
+      targetLabel: String(telegramId),
+      meta: { botId, messageId: msg.id, tgMessageId: Number(msg.tg_message_id) },
+    });
+    return { ok: true, id: msg.id };
+  });
+
+  /** Forwards any Inbox message (incoming or outgoing) to selected accessible Groups and/or Reachable Members. */
+  app.post('/chats/:id/messages/:msgId/forward', { config: { permission: 'chat:access' } }, async (req) => {
+    const { id, msgId } = z
+      .object({ id: z.coerce.number().int(), msgId: z.coerce.number().int().positive() })
+      .parse(req.params);
+    const body = z
+      .object({
+        botId: z.coerce.number().int().optional(),
+        groupId: z.coerce.number().int().optional(),
+        targetGroupIds: z.array(z.coerce.number().int()).max(15).default([]),
+        targetMemberIds: z.array(z.coerce.number().int()).max(15).default([]),
+        dropAuthor: z.boolean().optional(),
+      })
+      .parse(req.body);
+
+    const uniqueGroups = [...new Set(body.targetGroupIds)];
+    const uniqueMembers = [...new Set(body.targetMemberIds)];
+    if (uniqueGroups.length + uniqueMembers.length === 0) {
+      throw new ApiError(400, 'Select at least one group or user to forward to');
+    }
+
+    const { telegramId, botId } = await resolveChatContext(req.admin!, id, body.botId, body.groupId);
+    const msg = await db.one<{ id: number; tg_message_id: number | null; text: string; kind: string }>(
+      `SELECT id, tg_message_id, text, kind
+       FROM chat_messages
+       WHERE id = $1 AND telegram_id = $2 AND bot_id = $3 AND deleted_at IS NULL`,
+      [msgId, telegramId, botId],
+    );
+    if (!msg) throw new ApiError(404, 'Message not found');
+    if (!msg.tg_message_id) throw new ApiError(400, 'This message cannot be forwarded');
+
+    const { api, info } = connectedBot(bots, botId);
+    let forwardedCount = 0;
+    const errors: string[] = [];
+
+    for (const targetChatId of uniqueGroups) {
+      try {
+        if (!(await canAccessGroup(db, req.admin!, targetChatId))) {
+          throw new Error('No access to target group');
+        }
+        if (body.dropAuthor) {
+          await api.copyMessage(targetChatId, telegramId, Number(msg.tg_message_id));
+        } else {
+          await api.forwardMessage(targetChatId, telegramId, Number(msg.tg_message_id));
+        }
+        forwardedCount++;
+      } catch (err) {
+        errors.push(err instanceof GrammyError ? err.description : err instanceof Error ? err.message : String(err));
+      }
+    }
+
+    for (const targetIdOrRef of uniqueMembers) {
+      try {
+        const targetTgId = await resolveMemberTelegramId(db, req.admin!, targetIdOrRef);
+        if (!targetTgId || !(await canAccessMember(db, req.admin!, targetTgId))) {
+          throw new Error('No access to target user');
+        }
+        if (body.dropAuthor) {
+          const copied = await api.copyMessage(targetTgId, telegramId, Number(msg.tg_message_id));
+          await recordOutgoing(db, botId, targetTgId, 'reply', { message_id: copied.message_id } as any, {
+            text: msg.text || `[Forwarded ${msg.kind}]`,
+            adminName: req.admin!.username,
+          });
+        } else {
+          const fwd = await api.forwardMessage(targetTgId, telegramId, Number(msg.tg_message_id));
+          await recordOutgoing(db, botId, targetTgId, 'reply', fwd, {
+            text: msg.text,
+            adminName: req.admin!.username,
+          });
+        }
+        forwardedCount++;
+      } catch (err) {
+        errors.push(err instanceof GrammyError ? err.description : err instanceof Error ? err.message : String(err));
+      }
+    }
+
+    if (forwardedCount === 0 && errors.length > 0) {
+      throw new ApiError(400, `Could not forward message: ${errors[0]}`);
+    }
+
+    await recordAudit(db, req, {
+      action: 'chat.message_forwarded',
+      category: 'chats',
+      summary: `Forwarded Inbox message #${msg.id} via @${info.username} to ${forwardedCount} destination(s)`,
+      targetType: 'member',
+      targetId: telegramId,
+      targetLabel: String(telegramId),
+      meta: { botId, messageId: msg.id, targetGroupIds: uniqueGroups, targetMemberIds: uniqueMembers, forwardedCount },
+    });
+    return { ok: true, forwardedCount, failedCount: errors.length };
   });
 
   app.get('/chats/files/:id', { config: { permission: 'chat:access' } }, async (req, reply) => {

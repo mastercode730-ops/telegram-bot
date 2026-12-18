@@ -5,18 +5,23 @@ import {
   Bot,
   FileText,
   Film,
+  Forward,
   Image as ImageIcon,
   MessagesSquare,
   Mic,
   Music,
   Paperclip,
+  Pencil,
+  Phone,
   RotateCcw,
   Search,
   SendHorizontal,
   Sparkles,
   Square,
+  Trash2,
   UserRound,
   UsersRound,
+  Video,
   X,
 } from 'lucide-react';
 import { motion } from 'motion/react';
@@ -24,13 +29,14 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ClipboardE
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ChatBubble, KIND_LABELS } from '../components/ChatMessage';
 import { useBots, useUnread } from '../components/Layout';
+import { buildLiveCallSession, LiveCallModal, type ActiveCallSession } from '../components/LiveCallModal';
 import { VOICE_EFFECT_OPTIONS, formatDuration } from '../components/VoiceRecorder';
 import { useToast } from '../components/toast';
-import { Avatar, Badge, Button, cx, ErrorBox, Skeleton, StatusBadge } from '../components/ui';
+import { Avatar, Badge, Button, cx, ErrorBox, Field, Modal, Skeleton, StatusBadge, Switch } from '../components/ui';
 import { api, query } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fullName } from '../lib/format';
-import type { ChatList, ChatThread, Group, VoiceEffect } from '../lib/types';
+import type { ChatList, ChatMessage, ChatThread, Group, Member, Page, VoiceEffect } from '../lib/types';
 
 const FILTERS = [
   ['all', 'All'],
@@ -890,8 +896,18 @@ function Thread({ id, botId, groupId }: { id: number; botId: number | null; grou
 
   const scroller = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
+  const toast = useToast();
   const [showJump, setShowJump] = useState(false);
   const [visible, setVisible] = useState(document.visibilityState === 'visible');
+  const [editTarget, setEditTarget] = useState<ChatMessage | null>(null);
+  const [editText, setEditText] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<ChatMessage | null>(null);
+  const [forwardTarget, setForwardTarget] = useState<ChatMessage | null>(null);
+  const [forwardGroups, setForwardGroups] = useState<number[]>([]);
+  const [forwardMembers, setForwardMembers] = useState<number[]>([]);
+  const [forwardSearch, setForwardSearch] = useState('');
+  const [forwardDropAuthor, setForwardDropAuthor] = useState(false);
+  const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
   // Messages present on first load appear instantly; only later arrivals animate.
   const initialLast = useRef<number | null>(null);
   const previousHeight = useRef<number | null>(null);
@@ -937,6 +953,115 @@ function Thread({ id, botId, groupId }: { id: number; botId: number | null; grou
   }, []);
 
   const resolvedBotId = chat.data?.bot?.id ?? botId;
+
+  const forwardGroupsQuery = useQuery({
+    queryKey: ['groups'],
+    queryFn: () => api<Group[]>('/groups'),
+    enabled: Boolean(forwardTarget),
+  });
+
+  const forwardMembersQuery = useQuery({
+    queryKey: ['members', 'forward', resolvedBotId, forwardSearch],
+    queryFn: () =>
+      api<Page<Member>>(
+        `/members${query({
+          reachability: 'reachable',
+          botId: resolvedBotId ?? undefined,
+          search: forwardSearch.trim() || undefined,
+          pageSize: 30,
+        })}`,
+      ),
+    enabled: Boolean(forwardTarget),
+  });
+
+  const editMsg = useMutation({
+    mutationFn: ({ msgId, text }: { msgId: number; text: string }) =>
+      api(`/chats/${id}/messages/${msgId}`, {
+        method: 'PATCH',
+        body: {
+          text,
+          ...(resolvedBotId ? { botId: resolvedBotId } : {}),
+          ...(groupId !== null ? { groupId } : {}),
+        },
+      }),
+    onSuccess: () => {
+      toast.success('Message edited');
+      setEditTarget(null);
+      setEditText('');
+      client.invalidateQueries({ queryKey: ['chat', id] });
+      client.invalidateQueries({ queryKey: ['chats'] });
+    },
+    onError: toast.error,
+  });
+
+  const deleteMsg = useMutation({
+    mutationFn: (msgId: number) =>
+      api(
+        `/chats/${id}/messages/${msgId}${query({
+          botId: resolvedBotId ?? undefined,
+          groupId: groupId !== null ? groupId : undefined,
+        })}`,
+        { method: 'DELETE' },
+      ),
+    onSuccess: () => {
+      toast.success('Message unsent');
+      setDeleteTarget(null);
+      client.invalidateQueries({ queryKey: ['chat', id] });
+      client.invalidateQueries({ queryKey: ['chats'] });
+    },
+    onError: toast.error,
+  });
+
+  const forwardMsg = useMutation({
+    mutationFn: (msgId: number) =>
+      api<{ ok: boolean; forwardedCount: number; failedCount: number }>(`/chats/${id}/messages/${msgId}/forward`, {
+        method: 'POST',
+        body: {
+          ...(resolvedBotId ? { botId: resolvedBotId } : {}),
+          ...(groupId !== null ? { groupId } : {}),
+          targetGroupIds: forwardGroups,
+          targetMemberIds: forwardMembers,
+          dropAuthor: forwardDropAuthor,
+        },
+      }),
+    onSuccess: (res) => {
+      toast.success(
+        res.failedCount > 0
+          ? `Forwarded to ${res.forwardedCount} destination(s) (${res.failedCount} failed)`
+          : `Forwarded to ${res.forwardedCount} destination${res.forwardedCount === 1 ? '' : 's'}`,
+      );
+      setForwardTarget(null);
+      setForwardGroups([]);
+      setForwardMembers([]);
+      setForwardSearch('');
+      setForwardDropAuthor(false);
+      client.invalidateQueries({ queryKey: ['chats'] });
+    },
+    onError: toast.error,
+  });
+
+  const startCall = useMutation({
+    mutationFn: async (mode: 'audio' | 'video') => {
+      const targetName = chat.data ? fullName(chat.data.member) : 'User';
+      const targetUsername = chat.data?.member.username ?? null;
+      const { session, inviteText } = buildLiveCallSession(mode, targetName, targetUsername);
+      await api(`/chats/${id}/messages`, {
+        method: 'POST',
+        body: {
+          text: inviteText,
+          ...(resolvedBotId ? { botId: resolvedBotId } : {}),
+          ...(groupId !== null ? { groupId } : {}),
+        },
+      });
+      return session;
+    },
+    onSuccess: (session) => {
+      setActiveCall(session);
+      client.invalidateQueries({ queryKey: ['chat', id] });
+      client.invalidateQueries({ queryKey: ['chats'] });
+    },
+    onError: toast.error,
+  });
 
   // Marks messages as read only while the chat is actually on screen.
   const newestUnread = messages.filter((m) => m.direction === 'in' && !m.read_at).at(-1)?.id;
@@ -1004,6 +1129,30 @@ function Thread({ id, botId, groupId }: { id: number; botId: number | null; grou
           )}
         </div>
         <StatusBadge value={member.reachability} />
+        {member.reachability === 'reachable' && (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={startCall.isPending}
+              onClick={() => startCall.mutate('audio')}
+              aria-label="Voice call"
+              title="Start live voice call (sends call link & opens call)"
+              className="rounded-lg p-2 text-accent transition-colors hover:bg-accent-soft disabled:opacity-50"
+            >
+              <Phone className="size-4.5" />
+            </button>
+            <button
+              type="button"
+              disabled={startCall.isPending}
+              onClick={() => startCall.mutate('video')}
+              aria-label="Live video call"
+              title="Start live video call (sends video link & opens live call)"
+              className="rounded-lg p-2 text-emerald-600 transition-colors hover:bg-emerald-500/12 disabled:opacity-50 dark:text-emerald-400"
+            >
+              <Video className="size-4.5" />
+            </button>
+          </div>
+        )}
         {canViewMemberDetails && (
           <Link to={`/members?open=${member.telegram_id}`} aria-label="View profile" title="View profile" className="rounded-lg p-2 text-muted hover:bg-subtle hover:text-ink">
             <UserRound className="size-5" />
@@ -1051,7 +1200,23 @@ function Thread({ id, botId, groupId }: { id: number; botId: number | null; grou
                       </span>
                     </li>
                   )}
-                  <ChatBubble m={m} animate={m.id > (initialLast.current ?? 0)} quoted={m.reply_to_tg_id ? byTelegramId.get(Number(m.reply_to_tg_id)) : undefined} />
+                  <ChatBubble
+                    m={m}
+                    animate={m.id > (initialLast.current ?? 0)}
+                    quoted={m.reply_to_tg_id ? byTelegramId.get(Number(m.reply_to_tg_id)) : undefined}
+                    onEdit={(msg) => {
+                      setEditTarget(msg);
+                      setEditText(msg.text);
+                    }}
+                    onDelete={(msg) => setDeleteTarget(msg)}
+                    onForward={(msg) => {
+                      setForwardTarget(msg);
+                      setForwardGroups([]);
+                      setForwardMembers([]);
+                      setForwardSearch('');
+                      setForwardDropAuthor(false);
+                    }}
+                  />
                 </Fragment>
               ))}
             </ul>
@@ -1072,6 +1237,166 @@ function Thread({ id, botId, groupId }: { id: number; botId: number | null; grou
         botUsername={bot?.username}
         reachability={member.reachability}
       />
+
+      {/* Edit Message Modal */}
+      <Modal open={Boolean(editTarget)} onClose={() => !editMsg.isPending && setEditTarget(null)} title="Edit message">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (editTarget && editText.trim()) editMsg.mutate({ msgId: editTarget.id, text: editText.trim() });
+          }}
+          className="space-y-4"
+        >
+          <Field label={editTarget?.kind === 'text' ? 'Message text' : 'Caption'}>
+            <textarea
+              className="field min-h-28 resize-y"
+              autoFocus
+              maxLength={editTarget?.kind === 'text' ? 4096 : 1024}
+              value={editText}
+              onChange={(e) => setEditText(e.target.value)}
+              required
+            />
+          </Field>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" disabled={editMsg.isPending} onClick={() => setEditTarget(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" icon={Pencil} loading={editMsg.isPending} disabled={!editText.trim()}>
+              Save edit
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Delete / Unsend Modal */}
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => !deleteMsg.isPending && setDeleteTarget(null)}
+        title="Unsend / Delete message?"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-muted">
+            This will remove the message from the user&apos;s Telegram chat as well as the Portal Inbox.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" disabled={deleteMsg.isPending} onClick={() => setDeleteTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              icon={Trash2}
+              loading={deleteMsg.isPending}
+              onClick={() => deleteTarget && deleteMsg.mutate(deleteTarget.id)}
+            >
+              Unsend message
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Forward Message Modal (Groups & Reachable Users) */}
+      <Modal
+        open={Boolean(forwardTarget)}
+        onClose={() => !forwardMsg.isPending && setForwardTarget(null)}
+        title="Forward message"
+      >
+        <div className="space-y-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" />
+            <input
+              className="field pl-9 text-sm"
+              placeholder="Search groups or users…"
+              value={forwardSearch}
+              onChange={(e) => setForwardSearch(e.target.value)}
+            />
+          </div>
+
+          <div className="max-h-64 space-y-3 overflow-y-auto rounded-xl border border-line p-2.5">
+            <div>
+              <p className="mb-1 px-1 text-[11px] font-semibold tracking-wide text-muted uppercase">Groups / Channels</p>
+              {(forwardGroupsQuery.data ?? [])
+                .filter(
+                  (g) =>
+                    g.is_approved &&
+                    (!resolvedBotId || !g.bot_id || g.bot_id === resolvedBotId) &&
+                    (!forwardSearch.trim() || g.title.toLowerCase().includes(forwardSearch.trim().toLowerCase())),
+                )
+                .map((g) => {
+                  const checked = forwardGroups.includes(g.chat_id);
+                  return (
+                    <label key={g.chat_id} className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm hover:bg-subtle">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setForwardGroups((prev) =>
+                            prev.includes(g.chat_id) ? prev.filter((x) => x !== g.chat_id) : [...prev, g.chat_id],
+                          )
+                        }
+                        className="size-4 accent-blue-600"
+                      />
+                      <span className="min-w-0 flex-1 truncate font-medium">{g.title}</span>
+                      <Badge tone="green">Group</Badge>
+                    </label>
+                  );
+                })}
+            </div>
+
+            <div className="border-t border-line pt-2">
+              <p className="mb-1 px-1 text-[11px] font-semibold tracking-wide text-muted uppercase">Reachable Users</p>
+              {(forwardMembersQuery.data?.items ?? []).map((u) => {
+                const checked = forwardMembers.includes(u.telegram_id);
+                return (
+                  <label key={u.telegram_id} className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm hover:bg-subtle">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setForwardMembers((prev) =>
+                          prev.includes(u.telegram_id) ? prev.filter((x) => x !== u.telegram_id) : [...prev, u.telegram_id],
+                        )
+                      }
+                      className="size-4 accent-blue-600"
+                    />
+                    <span className="min-w-0 flex-1 truncate font-medium">
+                      {fullName(u)} {u.username && <span className="text-xs text-muted">@{u.username}</span>}
+                    </span>
+                    <Badge tone="gray">User</Badge>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-line bg-subtle/40 px-3 py-2">
+            <Switch
+              label="Hide sender name"
+              hint="Send as a clean copy without the 'Forwarded from' label"
+              checked={forwardDropAuthor}
+              onChange={setForwardDropAuthor}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <span className="text-xs text-muted">{forwardGroups.length + forwardMembers.length} selected</span>
+            <div className="flex gap-2">
+              <Button variant="secondary" disabled={forwardMsg.isPending} onClick={() => setForwardTarget(null)}>
+                Cancel
+              </Button>
+              <Button
+                icon={Forward}
+                loading={forwardMsg.isPending}
+                disabled={forwardGroups.length + forwardMembers.length === 0}
+                onClick={() => forwardTarget && forwardMsg.mutate(forwardTarget.id)}
+              >
+                Forward{forwardGroups.length + forwardMembers.length > 0 ? ` (${forwardGroups.length + forwardMembers.length})` : ''}
+              </Button>
+            </div>
+          </div>
+        </div>
+      </Modal>
+
+      <LiveCallModal call={activeCall} onEnd={() => setActiveCall(null)} />
     </div>
   );
 }

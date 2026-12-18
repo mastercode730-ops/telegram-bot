@@ -7,6 +7,7 @@ import {
   EyeOff,
   FileText,
   Film,
+  Forward,
   Image as ImageIcon,
   KeyRound,
   LoaderCircle,
@@ -17,6 +18,8 @@ import {
   Mic,
   Music,
   Paperclip,
+  Pencil,
+  Phone,
   Pin,
   QrCode,
   RefreshCw,
@@ -29,14 +32,17 @@ import {
   Smile,
   Sparkles,
   Square,
+  Trash2,
   UsersRound,
+  Video,
   X,
 } from 'lucide-react';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
+import { buildLiveCallSession, LiveCallModal, type ActiveCallSession } from '../components/LiveCallModal';
 import { VOICE_EFFECT_OPTIONS, formatDuration } from '../components/VoiceRecorder';
 import { useToast } from '../components/toast';
-import { Badge, Button, cx, ErrorBox, Field, Modal, Skeleton } from '../components/ui';
+import { Badge, Button, cx, ErrorBox, Field, Modal, Skeleton, Switch } from '../components/ui';
 import { api, apiUrl, query } from '../lib/api';
 import { ROLE_LABELS, useAuth } from '../lib/auth';
 import type { TelegramAccountStatus, TgDialogItem, TgMessageItem, VoiceEffect } from '../lib/types';
@@ -1030,6 +1036,16 @@ export default function TelegramChats() {
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
   const [chatSearchTerm, setChatSearchTerm] = useState('');
   const [logoutTarget, setLogoutTarget] = useState<TelegramAccountStatus | null>(null);
+  const [editTarget, setEditTarget] = useState<TgMessageItem | null>(null);
+  const [editText, setEditText] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<TgMessageItem | null>(null);
+  const [deleteForEveryone, setDeleteForEveryone] = useState(true);
+  const [forwardTarget, setForwardTarget] = useState<TgMessageItem | null>(null);
+  const [forwardPeers, setForwardPeers] = useState<string[]>([]);
+  const [forwardSearch, setForwardSearch] = useState('');
+  const [forwardTypeFilter, setForwardTypeFilter] = useState<'all' | 'user' | 'group' | 'channel'>('all');
+  const [forwardDropAuthor, setForwardDropAuthor] = useState(false);
+  const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
   const drawerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -1206,6 +1222,91 @@ export default function TelegramChats() {
     },
     onError: toast.error,
   });
+
+  const editMsg = useMutation({
+    mutationFn: ({ msgId, text }: { msgId: number; text: string }) =>
+      api(`/telegram-client/chats/${encodeURIComponent(selectedPeerId!)}/messages/${msgId}`, {
+        method: 'PATCH',
+        body: { adminId: activeAccount!.adminId, text },
+      }),
+    onSuccess: () => {
+      toast.success('Message edited');
+      setEditTarget(null);
+      setEditText('');
+      void messagesQuery.refetch();
+      void dialogsQuery.refetch();
+    },
+    onError: toast.error,
+  });
+
+  const deleteMsg = useMutation({
+    mutationFn: ({ msgId, forEveryone }: { msgId: number; forEveryone: boolean }) =>
+      api(
+        `/telegram-client/chats/${encodeURIComponent(selectedPeerId!)}/messages/${msgId}${query({
+          adminId: activeAccount!.adminId,
+          forEveryone: forEveryone ? 'true' : 'false',
+        })}`,
+        { method: 'DELETE' },
+      ),
+    onSuccess: (_res, vars) => {
+      toast.success(vars.forEveryone ? 'Message unsent for everyone' : 'Message deleted');
+      setDeleteTarget(null);
+      void messagesQuery.refetch();
+      void dialogsQuery.refetch();
+    },
+    onError: toast.error,
+  });
+
+  const forwardMsg = useMutation({
+    mutationFn: ({ msgId, targetPeerIds, dropAuthor }: { msgId: number; targetPeerIds: string[]; dropAuthor: boolean }) =>
+      api<{ ok: boolean; forwardedCount: number; failedCount: number }>(
+        `/telegram-client/chats/${encodeURIComponent(selectedPeerId!)}/messages/${msgId}/forward`,
+        {
+          method: 'POST',
+          body: { adminId: activeAccount!.adminId, targetPeerIds, dropAuthor },
+        },
+      ),
+    onSuccess: (res) => {
+      toast.success(
+        res.failedCount > 0
+          ? `Forwarded to ${res.forwardedCount} chat(s) (${res.failedCount} failed)`
+          : `Forwarded to ${res.forwardedCount} chat${res.forwardedCount === 1 ? '' : 's'}`,
+      );
+      setForwardTarget(null);
+      setForwardPeers([]);
+      setForwardSearch('');
+      setForwardDropAuthor(false);
+      void dialogsQuery.refetch();
+    },
+    onError: toast.error,
+  });
+
+  const startCall = useMutation({
+    mutationFn: async (mode: 'audio' | 'video') => {
+      const { session, inviteText } = buildLiveCallSession(mode, activePeerTitle, activePeerUsername);
+      await api(`/telegram-client/chats/${encodeURIComponent(selectedPeerId!)}/messages`, {
+        method: 'POST',
+        body: { adminId: activeAccount!.adminId, text: inviteText },
+      });
+      return session;
+    },
+    onSuccess: (session) => {
+      setActiveCall(session);
+      void messagesQuery.refetch();
+      void dialogsQuery.refetch();
+    },
+    onError: toast.error,
+  });
+
+  const forwardCandidates = useMemo(() => {
+    const q = forwardSearch.trim().toLowerCase().replace(/^@/, '');
+    return allDialogs.filter((d) => {
+      if (d.peerId === '777000') return false;
+      if (forwardTypeFilter !== 'all' && d.type !== forwardTypeFilter) return false;
+      if (!q) return true;
+      return d.title.toLowerCase().includes(q) || Boolean(d.username && d.username.toLowerCase().includes(q));
+    });
+  }, [allDialogs, forwardSearch, forwardTypeFilter]);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const rawMessages = messagesQuery.data?.messages ?? [];
@@ -1740,6 +1841,31 @@ export default function TelegramChats() {
               </div>
 
               <div className="flex items-center gap-1">
+                {selectedPeerId !== '777000' && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={startCall.isPending}
+                      onClick={() => startCall.mutate('audio')}
+                      aria-label="Voice call"
+                      title="Start live voice call (sends call link & opens call)"
+                      className="grid size-9 place-items-center rounded-full text-[#3390EC] transition-colors hover:bg-[#3390EC]/12 disabled:opacity-50 dark:text-[#A99BF2] dark:hover:bg-[#8774E1]/18"
+                    >
+                      <Phone className="size-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={startCall.isPending}
+                      onClick={() => startCall.mutate('video')}
+                      aria-label="Live video call"
+                      title="Start live video call (sends video link & opens live call)"
+                      className="grid size-9 place-items-center rounded-full text-emerald-600 transition-colors hover:bg-emerald-500/12 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-500/18"
+                    >
+                      <Video className="size-4.5" />
+                    </button>
+                  </>
+                )}
+
                 {!isManager && selectedPeerId !== '777000' && (
                   <button
                     type="button"
@@ -1865,7 +1991,49 @@ export default function TelegramChats() {
                             </span>
                           </li>
                         )}
-                        <li className={cx('flex', m.out ? 'justify-end' : 'justify-start', !sameSenderAsPrev && i > 0 && 'pt-1')}>
+                        <li className={cx('group flex items-end gap-1.5', m.out ? 'justify-end' : 'justify-start', !sameSenderAsPrev && i > 0 && 'pt-1')}>
+                          {m.out && (
+                            <div className="flex shrink-0 items-center gap-0.5 opacity-85 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
+                              <button
+                                type="button"
+                                title="Edit message"
+                                aria-label="Edit message"
+                                onClick={() => {
+                                  setEditTarget(m);
+                                  setEditText(m.text);
+                                }}
+                                className="grid size-7 place-items-center rounded-full bg-white/85 text-slate-600 shadow-xs hover:bg-white hover:text-[#3390EC] dark:bg-[#212121]/90 dark:text-slate-300 dark:hover:text-[#A99BF2]"
+                              >
+                                <Pencil className="size-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                title="Forward message"
+                                aria-label="Forward message"
+                                onClick={() => {
+                                  setForwardTarget(m);
+                                  setForwardPeers([]);
+                                  setForwardSearch('');
+                                  setForwardTypeFilter('all');
+                                }}
+                                className="grid size-7 place-items-center rounded-full bg-white/85 text-slate-600 shadow-xs hover:bg-white hover:text-[#3390EC] dark:bg-[#212121]/90 dark:text-slate-300 dark:hover:text-[#A99BF2]"
+                              >
+                                <Forward className="size-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                title="Delete / Unsend message"
+                                aria-label="Delete / Unsend message"
+                                onClick={() => {
+                                  setDeleteTarget(m);
+                                  setDeleteForEveryone(true);
+                                }}
+                                className="grid size-7 place-items-center rounded-full bg-white/85 text-slate-600 shadow-xs hover:bg-white hover:text-rose-500 dark:bg-[#212121]/90 dark:text-slate-300 dark:hover:text-rose-400"
+                              >
+                                <Trash2 className="size-3.5" />
+                              </button>
+                            </div>
+                          )}
                           <div
                             className={cx(
                               'max-w-[82%] rounded-[18px] px-3.5 py-2 shadow-sm sm:max-w-[68%]',
@@ -1915,6 +2083,38 @@ export default function TelegramChats() {
                               </div>
                             )}
                           </div>
+                          {!m.out && (
+                            <div className="flex shrink-0 items-center gap-0.5 opacity-85 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
+                              <button
+                                type="button"
+                                title="Forward message"
+                                aria-label="Forward message"
+                                onClick={() => {
+                                  setForwardTarget(m);
+                                  setForwardPeers([]);
+                                  setForwardSearch('');
+                                  setForwardTypeFilter('all');
+                                }}
+                                className="grid size-7 place-items-center rounded-full bg-white/85 text-slate-600 shadow-xs hover:bg-white hover:text-[#3390EC] dark:bg-[#212121]/90 dark:text-slate-300 dark:hover:text-[#A99BF2]"
+                              >
+                                <Forward className="size-3.5" />
+                              </button>
+                              {activePeerType === 'user' && (
+                                <button
+                                  type="button"
+                                  title="Delete message"
+                                  aria-label="Delete message"
+                                  onClick={() => {
+                                    setDeleteTarget(m);
+                                    setDeleteForEveryone(true);
+                                  }}
+                                  className="grid size-7 place-items-center rounded-full bg-white/85 text-slate-600 shadow-xs hover:bg-white hover:text-rose-500 dark:bg-[#212121]/90 dark:text-slate-300 dark:hover:text-rose-400"
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </li>
                       </Fragment>
                     );
@@ -1937,6 +2137,191 @@ export default function TelegramChats() {
         )}
       </section>
       {logoutModal}
+
+      {/* Edit Message Modal */}
+      <Modal
+        open={Boolean(editTarget)}
+        onClose={() => !editMsg.isPending && setEditTarget(null)}
+        title="Edit message"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (editTarget && editText.trim()) editMsg.mutate({ msgId: editTarget.id, text: editText.trim() });
+          }}
+          className="space-y-4"
+        >
+          <Field label={editTarget?.hasMedia ? 'Caption' : 'Message text'}>
+            <textarea
+              className="field min-h-28 resize-y"
+              autoFocus
+              maxLength={4096}
+              value={editText}
+              onChange={(e) => setEditText(e.target.value)}
+              required
+            />
+          </Field>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" disabled={editMsg.isPending} onClick={() => setEditTarget(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" icon={Pencil} loading={editMsg.isPending} disabled={!editText.trim()}>
+              Save edit
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Delete / Unsend Message Modal */}
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => !deleteMsg.isPending && setDeleteTarget(null)}
+        title="Delete / Unsend message?"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-muted">
+            {deleteTarget?.text
+              ? `“${deleteTarget.text.slice(0, 120)}${deleteTarget.text.length > 120 ? '…' : ''}”`
+              : 'This media message will be removed.'}
+          </p>
+          <div className="rounded-xl border border-line bg-subtle/40 px-3.5 py-2.5">
+            <Switch
+              label="Unsend for everyone"
+              hint="Also deletes this message from the other person's Telegram chat"
+              checked={deleteForEveryone}
+              onChange={setDeleteForEveryone}
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" disabled={deleteMsg.isPending} onClick={() => setDeleteTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              icon={Trash2}
+              loading={deleteMsg.isPending}
+              onClick={() => deleteTarget && deleteMsg.mutate({ msgId: deleteTarget.id, forEveryone: deleteForEveryone })}
+            >
+              {deleteForEveryone ? 'Unsend for everyone' : 'Delete for me'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Forward Message Modal (to any User, Group, or Channel) */}
+      <Modal
+        open={Boolean(forwardTarget)}
+        onClose={() => !forwardMsg.isPending && setForwardTarget(null)}
+        title="Forward message"
+      >
+        <div className="space-y-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" />
+            <input
+              className="field pl-9 text-sm"
+              placeholder="Search user, group, or channel…"
+              value={forwardSearch}
+              onChange={(e) => setForwardSearch(e.target.value)}
+            />
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                ['all', 'All'],
+                ['user', 'Users'],
+                ['group', 'Groups'],
+                ['channel', 'Channels'],
+              ] as const
+            ).map(([val, lbl]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => setForwardTypeFilter(val)}
+                className={cx(
+                  'rounded-full px-3 py-1 text-xs font-medium transition-colors',
+                  forwardTypeFilter === val ? 'bg-accent text-white' : 'bg-subtle text-muted hover:text-ink',
+                )}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+
+          <div className="max-h-64 space-y-1 overflow-y-auto rounded-xl border border-line p-2">
+            {forwardCandidates.length === 0 ? (
+              <p className="py-6 text-center text-xs text-muted">No matching chats found.</p>
+            ) : (
+              forwardCandidates.map((d) => {
+                const checked = forwardPeers.includes(d.peerId);
+                return (
+                  <label
+                    key={d.peerId}
+                    className={cx(
+                      'flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm transition-colors',
+                      checked ? 'bg-accent-soft/60' : 'hover:bg-subtle',
+                    )}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setForwardPeers((prev) =>
+                          prev.includes(d.peerId)
+                            ? prev.filter((id) => id !== d.peerId)
+                            : prev.length < 15
+                              ? [...prev, d.peerId]
+                              : prev,
+                        )
+                      }
+                      className="size-4 accent-blue-600"
+                    />
+                    <span className="min-w-0 flex-1 truncate font-medium">{d.title}</span>
+                    <Badge tone={d.type === 'channel' ? 'blue' : d.type === 'group' ? 'green' : 'gray'}>
+                      {d.type === 'user' ? 'User' : d.type === 'group' ? 'Group' : 'Channel'}
+                    </Badge>
+                  </label>
+                );
+              })
+            )}
+          </div>
+
+          <div className="rounded-xl border border-line bg-subtle/40 px-3 py-2">
+            <Switch
+              label="Hide sender name"
+              hint="Send as a clean copy without the 'Forwarded from' label"
+              checked={forwardDropAuthor}
+              onChange={setForwardDropAuthor}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <span className="text-xs text-muted">{forwardPeers.length} selected (max 15)</span>
+            <div className="flex gap-2">
+              <Button variant="secondary" disabled={forwardMsg.isPending} onClick={() => setForwardTarget(null)}>
+                Cancel
+              </Button>
+              <Button
+                icon={Forward}
+                loading={forwardMsg.isPending}
+                disabled={forwardPeers.length === 0}
+                onClick={() =>
+                  forwardTarget &&
+                  forwardMsg.mutate({
+                    msgId: forwardTarget.id,
+                    targetPeerIds: forwardPeers,
+                    dropAuthor: forwardDropAuthor,
+                  })
+                }
+              >
+                Forward{forwardPeers.length > 0 ? ` (${forwardPeers.length})` : ''}
+              </Button>
+            </div>
+          </div>
+        </div>
+      </Modal>
+
+      <LiveCallModal call={activeCall} onEnd={() => setActiveCall(null)} />
     </div>
   );
 }

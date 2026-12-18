@@ -557,4 +557,81 @@ export function telegramClientRoutes(app: FastifyInstance, { db, config }: Deps,
 
     return { ok: true, id: sent.id, kind: mediaKind };
   });
+
+  app.patch('/telegram-client/chats/:peerId/messages/:msgId', { config: { authenticated: true } }, async (req) => {
+    const { peerId, msgId } = z
+      .object({ peerId: z.string().min(1).max(64), msgId: z.coerce.number().int().positive() })
+      .parse(req.params);
+    const { adminId, text } = z
+      .object({
+        adminId: z.coerce.number().int().optional(),
+        text: z.string().trim().min(1, 'Write a message').max(TEXT_LIMIT, `Telegram allows up to ${TEXT_LIMIT} characters`),
+      })
+      .parse(req.body);
+    const targetId = await resolveTargetAdmin(req.admin!, adminId);
+    const res = await tgUsers.editMessage(targetId, peerId, msgId, text);
+    const preview = text.length > 100 ? `${text.slice(0, 100)}…` : text;
+    await recordAudit(db, req, {
+      action: 'telegram.message_edited',
+      category: 'telegram',
+      summary: `Edited Telegram message #${msgId} in chat ${peerId}: "${preview}"`,
+      targetType: 'telegram_chat',
+      targetId: peerId,
+      targetLabel: peerId,
+      meta: { accountAdminId: targetId, messageId: msgId },
+    });
+    return res;
+  });
+
+  app.delete('/telegram-client/chats/:peerId/messages/:msgId', { config: { authenticated: true } }, async (req) => {
+    const { peerId, msgId } = z
+      .object({ peerId: z.string().min(1).max(64), msgId: z.coerce.number().int().positive() })
+      .parse(req.params);
+    const { adminId, forEveryone } = z
+      .object({
+        adminId: z.coerce.number().int().optional(),
+        forEveryone: z
+          .union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
+          .optional()
+          .transform((v) => v !== false && v !== 'false' && v !== '0'),
+      })
+      .parse(req.query);
+    const targetId = await resolveTargetAdmin(req.admin!, adminId);
+    const res = await tgUsers.deleteMessage(targetId, peerId, msgId, forEveryone);
+    await recordAudit(db, req, {
+      action: 'telegram.message_deleted',
+      category: 'telegram',
+      summary: `${forEveryone ? 'Unsent (deleted for everyone)' : 'Deleted'} Telegram message #${msgId} in chat ${peerId}`,
+      targetType: 'telegram_chat',
+      targetId: peerId,
+      targetLabel: peerId,
+      meta: { accountAdminId: targetId, messageId: msgId, forEveryone },
+    });
+    return res;
+  });
+
+  app.post('/telegram-client/chats/:peerId/messages/:msgId/forward', { config: { authenticated: true } }, async (req) => {
+    const { peerId, msgId } = z
+      .object({ peerId: z.string().min(1).max(64), msgId: z.coerce.number().int().positive() })
+      .parse(req.params);
+    const { adminId, targetPeerIds, dropAuthor } = z
+      .object({
+        adminId: z.coerce.number().int().optional(),
+        targetPeerIds: z.array(z.string().trim().min(1).max(64)).min(1, 'Select at least one chat').max(15),
+        dropAuthor: z.boolean().optional(),
+      })
+      .parse(req.body);
+    const targetId = await resolveTargetAdmin(req.admin!, adminId);
+    const res = await tgUsers.forwardMessage(targetId, peerId, msgId, targetPeerIds, { dropAuthor });
+    await recordAudit(db, req, {
+      action: 'telegram.message_forwarded',
+      category: 'telegram',
+      summary: `Forwarded Telegram message #${msgId} from ${peerId} to ${res.forwardedCount} chat(s)`,
+      targetType: 'telegram_chat',
+      targetId: peerId,
+      targetLabel: peerId,
+      meta: { accountAdminId: targetId, messageId: msgId, targetPeerIds, dropAuthor: Boolean(dropAuthor), ...res },
+    });
+    return res;
+  });
 }

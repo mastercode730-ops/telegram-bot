@@ -1825,6 +1825,175 @@ export function createTelegramUserManager(db: Db, config: Config) {
         return handleClientError(adminId, err);
       }
     },
+
+    async editMessage(adminId: number, peerId: string, msgId: number, text: string) {
+      const entry = await getActiveClient(adminId);
+      const cleanPeer = peerId.trim();
+      const cleanText = text.trim();
+      try {
+        const inputEntity = await resolveEntity(adminId, entry, cleanPeer);
+        await entry.client.editMessage(inputEntity, { message: msgId, text: cleanText });
+        entry.lastUsedAt = Date.now();
+        await db.query(
+          `UPDATE admin_telegram_messages
+           SET text = $4, edited = true
+           WHERE admin_id = $1 AND peer_id = $2 AND tg_message_id = $3`,
+          [adminId, cleanPeer, msgId, cleanText],
+        );
+        await db.query(
+          `UPDATE admin_telegram_portal_chats pc
+           SET last_message_text = $4, updated_at = now()
+           WHERE pc.admin_id = $1 AND pc.peer_id = $2
+             AND (SELECT max(tg_message_id) FROM admin_telegram_messages m WHERE m.admin_id = $1 AND m.peer_id = $2) = $3`,
+          [adminId, cleanPeer, msgId, cleanText.slice(0, 160)],
+        );
+        return { ok: true, id: msgId, text: cleanText };
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : String(err);
+        if (/MESSAGE_NOT_MODIFIED/i.test(raw)) {
+          return { ok: true, id: msgId, text: cleanText };
+        }
+        if (/MESSAGE_EDIT_TIME_EXPIRED/i.test(raw)) {
+          throw new ApiError(400, 'Telegram only allows editing messages within 48 hours of sending');
+        }
+        if (/MESSAGE_ID_INVALID|MESSAGE_AUTHOR_REQUIRED/i.test(raw)) {
+          throw new ApiError(400, 'This message cannot be edited on Telegram');
+        }
+        return handleClientError(adminId, err);
+      }
+    },
+
+    async deleteMessage(adminId: number, peerId: string, msgId: number, forEveryone = true) {
+      const entry = await getActiveClient(adminId);
+      const cleanPeer = peerId.trim();
+      try {
+        const inputEntity = await resolveEntity(adminId, entry, cleanPeer);
+        await entry.client.deleteMessages(inputEntity, [msgId], { revoke: forEveryone });
+        entry.lastUsedAt = Date.now();
+        await db.query(
+          'DELETE FROM admin_telegram_messages WHERE admin_id = $1 AND peer_id = $2 AND tg_message_id = $3',
+          [adminId, cleanPeer, msgId],
+        );
+        const latest = await db.one<{ text: string; is_out: boolean; sent_at: Date; kind: string; file_name: string | null }>(
+          `SELECT text, is_out, sent_at, kind, file_name
+           FROM admin_telegram_messages
+           WHERE admin_id = $1 AND peer_id = $2
+           ORDER BY tg_message_id DESC LIMIT 1`,
+          [adminId, cleanPeer],
+        );
+        if (latest) {
+          const snippet = latest.text.trim() || (latest.file_name ? `📎 ${latest.file_name}` : latest.kind);
+          await db.query(
+            `UPDATE admin_telegram_portal_chats
+             SET last_message_text = $3, last_message_out = $4, last_message_at = $5, updated_at = now()
+             WHERE admin_id = $1 AND peer_id = $2`,
+            [adminId, cleanPeer, snippet.slice(0, 160), latest.is_out, latest.sent_at],
+          );
+        }
+        return { ok: true, id: msgId, forEveryone };
+      } catch (err) {
+        return handleClientError(adminId, err);
+      }
+    },
+
+    async forwardMessage(
+      adminId: number,
+      fromPeerId: string,
+      msgId: number,
+      targetPeerIds: string[],
+      opts: { dropAuthor?: boolean } = {},
+    ) {
+      const entry = await getActiveClient(adminId);
+      const cleanFrom = fromPeerId.trim();
+      const uniqueTargets = [...new Set(targetPeerIds.map((p) => p.trim()).filter(Boolean))].slice(0, 15);
+      if (!uniqueTargets.length) throw new ApiError(400, 'Select at least one chat, group, or channel to forward to');
+
+      let fromEntity: any = null;
+      try {
+        fromEntity = await resolveEntity(adminId, entry, cleanFrom);
+      } catch {
+        fromEntity = null;
+      }
+
+      const archivedFallback = await db.one<{
+        text: string;
+        kind: string;
+        has_media: boolean;
+        file_name: string | null;
+        mime_type: string | null;
+        duration: number | null;
+        media_data: Uint8Array | null;
+      }>(
+        `SELECT text, kind, has_media, file_name, mime_type, duration, media_data
+         FROM admin_telegram_messages
+         WHERE admin_id = $1 AND peer_id = $2 AND tg_message_id = $3`,
+        [adminId, cleanFrom, msgId],
+      );
+
+      let forwardedCount = 0;
+      const errors: { peerId: string; error: string }[] = [];
+
+      for (const targetPeerId of uniqueTargets) {
+        try {
+          const targetEntity = await resolveEntity(adminId, entry, targetPeerId);
+          let sentId = 0;
+          let usedNativeForward = false;
+
+          if (fromEntity) {
+            try {
+              const res: any = await entry.client.forwardMessages(targetEntity, {
+                messages: [msgId],
+                fromPeer: fromEntity,
+                dropAuthor: Boolean(opts.dropAuthor),
+              });
+              const first = Array.isArray(res) ? res[0] : res;
+              sentId = Number(first?.id ?? 0);
+              usedNativeForward = true;
+            } catch (fwdErr) {
+              if (!archivedFallback) throw fwdErr;
+            }
+          }
+
+          if (!usedNativeForward && archivedFallback) {
+            if (archivedFallback.has_media && archivedFallback.media_data) {
+              const buf = Buffer.from(archivedFallback.media_data);
+              const file = new CustomFile(archivedFallback.file_name ?? `file-${msgId}`, buf.length, '', buf);
+              const sent: any = await entry.client.sendFile(targetEntity, {
+                file,
+                caption: archivedFallback.text || undefined,
+                voiceNote: archivedFallback.kind === 'voice',
+                forceDocument: archivedFallback.kind === 'document',
+              });
+              sentId = Number(sent?.id ?? 0);
+            } else if (archivedFallback.text.trim()) {
+              const sent: any = await entry.client.sendMessage(targetEntity, { message: archivedFallback.text });
+              sentId = Number(sent?.id ?? 0);
+            } else {
+              throw new Error('Original message is no longer available on Telegram to forward');
+            }
+          }
+
+          if (sentId > 0 && (await isPeerPortalOnly(adminId, targetPeerId))) {
+            markRecentlySent(adminId, targetPeerId, sentId);
+            const isPrivate = isPrivateUserPeerId(targetPeerId);
+            await hideOnTelegramForMe(entry.client, targetEntity, isPrivate ? [sentId] : [], {
+              muteAndArchive: true,
+              deleteForMe: isPrivate,
+              markRead: !isPrivate,
+            });
+          }
+          forwardedCount++;
+        } catch (err) {
+          errors.push({ peerId: targetPeerId, error: friendlyMtprotoError(err) });
+        }
+      }
+
+      entry.lastUsedAt = Date.now();
+      if (forwardedCount === 0 && errors.length > 0) {
+        throw new ApiError(400, `Could not forward message: ${errors[0].error}`);
+      }
+      return { ok: true, forwardedCount, failedCount: errors.length, errors };
+    },
   };
 }
 
