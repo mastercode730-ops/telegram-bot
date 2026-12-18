@@ -29,7 +29,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ClipboardE
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ChatBubble, KIND_LABELS } from '../components/ChatMessage';
 import { useBots, useUnread } from '../components/Layout';
-import { buildLiveCallSession, LiveCallModal, type ActiveCallSession } from '../components/LiveCallModal';
+import { createSelfHostedCall, LiveCallModal, type ActiveCallSession } from '../components/LiveCallModal';
 import { VOICE_EFFECT_OPTIONS, formatDuration } from '../components/VoiceRecorder';
 import { useToast } from '../components/toast';
 import { Avatar, Badge, Button, cx, ErrorBox, Field, Modal, Skeleton, StatusBadge, Switch } from '../components/ui';
@@ -1044,7 +1044,7 @@ function Thread({ id, botId, groupId }: { id: number; botId: number | null; grou
     mutationFn: async (mode: 'audio' | 'video') => {
       const targetName = chat.data ? fullName(chat.data.member) : 'User';
       const targetUsername = chat.data?.member.username ?? null;
-      const { session, inviteText } = buildLiveCallSession(mode, targetName, targetUsername);
+      const { session, inviteText } = await createSelfHostedCall(mode, targetName, targetUsername);
       await api(`/chats/${id}/messages`, {
         method: 'POST',
         body: {

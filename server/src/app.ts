@@ -16,6 +16,7 @@ import { auditRoutes } from './routes/audit.js';
 import { authRoutes, SESSION_COOKIE } from './routes/auth.js';
 import { botRoutes } from './routes/bots.js';
 import { broadcastRoutes } from './routes/broadcasts.js';
+import { callRoutes } from './routes/calls.js';
 import { chatRoutes } from './routes/chats.js';
 import type { Deps } from './routes/common.js';
 import { dashboardRoutes } from './routes/dashboard.js';
@@ -148,6 +149,7 @@ export async function buildApp(deps: Deps) {
       auditRoutes(api, deps);
       botRoutes(api, deps);
       broadcastRoutes(api, deps, deps.broadcaster ?? createBroadcaster(db, bots));
+      callRoutes(api, deps);
       userRoutes(api, deps);
       dashboardRoutes(api, deps);
       groupRoutes(api, deps);

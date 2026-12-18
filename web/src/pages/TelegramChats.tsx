@@ -40,7 +40,7 @@ import {
 } from 'lucide-react';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { buildLiveCallSession, LiveCallModal, type ActiveCallSession } from '../components/LiveCallModal';
+import { createSelfHostedCall, LiveCallModal, type ActiveCallSession } from '../components/LiveCallModal';
 import { VOICE_EFFECT_OPTIONS, formatDuration } from '../components/VoiceRecorder';
 import { useToast } from '../components/toast';
 import { Badge, Button, cx, ErrorBox, Field, Modal, Skeleton, Switch } from '../components/ui';
@@ -1300,7 +1300,7 @@ export default function TelegramChats() {
 
   const startCall = useMutation({
     mutationFn: async (mode: 'audio' | 'video') => {
-      const { session, inviteText } = buildLiveCallSession(mode, activePeerTitle, activePeerUsername);
+      const { session, inviteText } = await createSelfHostedCall(mode, activePeerTitle, activePeerUsername);
       await api(`/telegram-client/chats/${encodeURIComponent(selectedPeerId!)}/messages`, {
         method: 'POST',
         body: { adminId: activeAccount!.adminId, text: inviteText },

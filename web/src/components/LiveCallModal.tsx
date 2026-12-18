@@ -1,40 +1,518 @@
-import { Copy, ExternalLink, Phone, PhoneOff, Send, Video } from 'lucide-react';
+import { Copy, Mic, MicOff, Phone, PhoneOff, Send, Video, VideoOff } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api } from '../lib/api';
 import { useToast } from './toast';
-import { Button } from './ui';
+import { cx } from './ui';
 
 export interface ActiveCallSession {
+  roomId: string;
   mode: 'audio' | 'video';
-  room: string;
   shareUrl: string;
-  embedUrl: string;
   peerTitle: string;
   peerUsername?: string | null;
 }
 
-export function buildLiveCallSession(
+const RTC_CONFIG: RTCConfiguration = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+  ],
+};
+
+export async function createSelfHostedCall(
   mode: 'audio' | 'video',
   peerTitle: string,
   peerUsername?: string | null,
-): { session: ActiveCallSession; inviteText: string } {
-  const bytes = new Uint8Array(8);
-  crypto.getRandomValues(bytes);
-  const rand = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  const room = `tg-live-${rand}`;
-  const shareUrl = `https://meet.ffmuc.net/${room}`;
-  const hash =
-    mode === 'audio'
-      ? '#config.prejoinPageEnabled=false&config.startWithVideoMuted=true&config.startAudioOnly=true'
-      : '#config.prejoinPageEnabled=false&config.startWithVideoMuted=false';
-  const embedUrl = `${shareUrl}${hash}`;
+): Promise<{ session: ActiveCallSession; inviteText: string }> {
+  const res = await api<{ roomId: string; mode: 'audio' | 'video'; shareUrl: string }>('/calls', {
+    method: 'POST',
+    body: { mode, peerTitle },
+  });
+  const absoluteUrl = res.shareUrl.startsWith('http')
+    ? res.shareUrl
+    : `${window.location.origin}${res.shareUrl}`;
   const inviteText =
     mode === 'audio'
-      ? `📞 Live Voice Call\nTap here to join the voice call now:\n${shareUrl}`
-      : `📹 Live Video Call\nTap here to join the live video call now:\n${shareUrl}`;
+      ? `📞 Live Voice Call\nTap here to join the call:\n${absoluteUrl}`
+      : `📹 Live Video Call\nTap here to join the live video call:\n${absoluteUrl}`;
 
   return {
-    session: { mode, room, shareUrl, embedUrl, peerTitle, peerUsername },
+    session: {
+      roomId: res.roomId,
+      mode: res.mode,
+      shareUrl: absoluteUrl,
+      peerTitle,
+      peerUsername,
+    },
     inviteText,
   };
+}
+
+function formatTimer(secs: number) {
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export function WebRtcCallView({
+  roomId,
+  role,
+  mode,
+  peerTitle,
+  shareUrl,
+  peerUsername,
+  onEnded,
+}: {
+  roomId: string;
+  role: 'host' | 'guest';
+  mode: 'audio' | 'video';
+  peerTitle: string;
+  shareUrl?: string;
+  peerUsername?: string | null;
+  onEnded: () => void;
+}) {
+  const toast = useToast();
+  const [status, setStatus] = useState<'starting' | 'waiting' | 'connecting' | 'connected' | 'ended' | 'error'>('starting');
+  const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [micOn, setMicOn] = useState(true);
+  const [camOn, setCamOn] = useState(mode === 'video');
+  const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+
+  const localVideoRef = useRef<HTMLVideoElement>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement>(null);
+
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+  const endedRef = useRef(false);
+
+  const cleanup = useCallback((notifyRemote: boolean) => {
+    if (endedRef.current) return;
+    endedRef.current = true;
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    if (pcRef.current) {
+      pcRef.current.close();
+      pcRef.current = null;
+    }
+    if (localStreamRef.current) {
+      for (const t of localStreamRef.current.getTracks()) t.stop();
+      localStreamRef.current = null;
+    }
+    if (notifyRemote) {
+      void api(`/calls/${roomId}/signal`, {
+        method: 'POST',
+        body: { role, type: 'end' },
+      }).catch(() => {});
+    }
+  }, [roomId, role]);
+
+  useEffect(() => {
+    if (status !== 'connected') return;
+    const t = window.setInterval(() => setElapsed((s) => s + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [status]);
+
+  useEffect(() => {
+    let cancelled = false;
+    endedRef.current = false;
+
+    async function start() {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setErrMsg('Your browser does not support live audio/video calls (HTTPS is required).');
+        setStatus('error');
+        return;
+      }
+
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: mode === 'video' ? { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } } : false,
+        });
+      } catch {
+        if (mode === 'video') {
+          try {
+            // Fall back to audio-only if camera is unavailable
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            setCamOn(false);
+          } catch {
+            if (!cancelled) {
+              setErrMsg('Microphone/camera permission denied. Please allow access and try again.');
+              setStatus('error');
+            }
+            return;
+          }
+        } else {
+          if (!cancelled) {
+            setErrMsg('Microphone permission denied. Please allow microphone access and try again.');
+            setStatus('error');
+          }
+          return;
+        }
+      }
+
+      if (cancelled) {
+        for (const t of stream.getTracks()) t.stop();
+        return;
+      }
+
+      localStreamRef.current = stream;
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = stream;
+      }
+
+      const pc = new RTCPeerConnection(RTC_CONFIG);
+      pcRef.current = pc;
+
+      const remoteStream = new MediaStream();
+      remoteStreamRef.current = remoteStream;
+
+      for (const track of stream.getTracks()) {
+        pc.addTrack(track, stream);
+      }
+
+      pc.ontrack = (ev) => {
+        for (const track of ev.streams[0]?.getTracks() ?? [ev.track]) {
+          if (!remoteStream.getTracks().some((t) => t.id === track.id)) {
+            remoteStream.addTrack(track);
+          }
+          if (track.kind === 'video') setHasRemoteVideo(true);
+        }
+        if (remoteVideoRef.current) {
+          remoteVideoRef.current.srcObject = remoteStream;
+          void remoteVideoRef.current.play().catch(() => {});
+        }
+        if (remoteAudioRef.current) {
+          remoteAudioRef.current.srcObject = remoteStream;
+          void remoteAudioRef.current.play().catch(() => {});
+        }
+      };
+
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate && !endedRef.current) {
+          void api(`/calls/${roomId}/signal`, {
+            method: 'POST',
+            body: { role, type: 'ice', payload: ev.candidate.toJSON() },
+          }).catch(() => {});
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (cancelled) return;
+        const st = pc.connectionState;
+        if (st === 'connected') setStatus('connected');
+        else if (st === 'connecting') setStatus('connecting');
+        else if (st === 'failed') {
+          setErrMsg('Could not establish a direct connection. Check network/firewall and try again.');
+          setStatus('error');
+        } else if (st === 'disconnected' || st === 'closed') {
+          if (!endedRef.current) setStatus('ended');
+        }
+      };
+
+      let offerSent = false;
+      let answerApplied = false;
+      let offerApplied = false;
+      let iceCursor = 0;
+      const queuedIce: RTCIceCandidateInit[] = [];
+
+      const flushIce = async () => {
+        while (queuedIce.length > 0) {
+          const cand = queuedIce.shift()!;
+          await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+        }
+      };
+
+      if (role === 'guest') {
+        setStatus('connecting');
+        await api(`/calls/${roomId}/signal`, {
+          method: 'POST',
+          body: { role: 'guest', type: 'join' },
+        }).catch(() => {});
+      } else {
+        setStatus('waiting');
+      }
+
+      const pollOnce = async () => {
+        if (cancelled || endedRef.current) return;
+        try {
+          const data = await api<{
+            ended: boolean;
+            guestJoined: boolean;
+            offer: RTCSessionDescriptionInit | null;
+            answer: RTCSessionDescriptionInit | null;
+            candidates: RTCIceCandidateInit[];
+            nextIndex: number;
+          }>(`/calls/${roomId}/poll?role=${role}&since=${iceCursor}`, { background: true });
+
+          if (cancelled || endedRef.current) return;
+
+          if (data.ended) {
+            setStatus('ended');
+            cleanup(false);
+            return;
+          }
+
+          if (role === 'host') {
+            if (data.guestJoined && !offerSent) {
+              offerSent = true;
+              setStatus('connecting');
+              const offer = await pc.createOffer();
+              await pc.setLocalDescription(offer);
+              await api(`/calls/${roomId}/signal`, {
+                method: 'POST',
+                body: { role: 'host', type: 'offer', payload: offer },
+              });
+            }
+            if (data.answer && !answerApplied) {
+              answerApplied = true;
+              await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
+              await flushIce();
+            }
+          } else {
+            if (data.offer && !offerApplied) {
+              offerApplied = true;
+              await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
+              await flushIce();
+              const answer = await pc.createAnswer();
+              await pc.setLocalDescription(answer);
+              await api(`/calls/${roomId}/signal`, {
+                method: 'POST',
+                body: { role: 'guest', type: 'answer', payload: answer },
+              });
+            }
+          }
+
+          if (data.candidates?.length) {
+            iceCursor = data.nextIndex;
+            for (const c of data.candidates) {
+              if (pc.remoteDescription) {
+                await pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+              } else {
+                queuedIce.push(c);
+              }
+            }
+          }
+        } catch {
+          // Transient poll hiccup — retry on next tick
+        }
+      };
+
+      void pollOnce();
+      pollTimerRef.current = window.setInterval(() => void pollOnce(), 900);
+    }
+
+    void start();
+
+    return () => {
+      cancelled = true;
+      cleanup(true);
+    };
+  }, [roomId, role, mode, cleanup]);
+
+  const toggleMic = () => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    const next = !micOn;
+    for (const t of stream.getAudioTracks()) t.enabled = next;
+    setMicOn(next);
+  };
+
+  const toggleCam = () => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    const videoTracks = stream.getVideoTracks();
+    if (!videoTracks.length) {
+      toast.error('No camera available on this device');
+      return;
+    }
+    const next = !camOn;
+    for (const t of videoTracks) t.enabled = next;
+    setCamOn(next);
+  };
+
+  const hangUp = () => {
+    cleanup(true);
+    onEnded();
+  };
+
+  const statusText =
+    status === 'starting'
+      ? 'Starting microphone & camera…'
+      : status === 'waiting'
+        ? `Calling ${peerTitle}… waiting for them to join`
+        : status === 'connecting'
+          ? 'Connecting live audio & video…'
+          : status === 'connected'
+            ? `Live · ${formatTimer(elapsed)}`
+            : status === 'ended'
+              ? 'Call ended'
+              : errMsg ?? 'Call error';
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden bg-[#11151E] text-white">
+      {/* Hidden audio element guarantees remote voice always plays clearly */}
+      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
+
+      {/* Top Status Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#181D29] px-4 py-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span
+            className={cx(
+              'grid size-9 shrink-0 place-items-center rounded-full',
+              status === 'connected' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-blue-500/20 text-blue-400',
+            )}
+          >
+            {mode === 'video' ? <Video className="size-4.5" /> : <Phone className="size-4.5" />}
+          </span>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span
+                className={cx(
+                  'inline-block size-2 rounded-full',
+                  status === 'connected'
+                    ? 'bg-emerald-400'
+                    : status === 'error' || status === 'ended'
+                      ? 'bg-rose-400'
+                      : 'animate-pulse bg-amber-400',
+                )}
+              />
+              <h2 className="truncate text-sm font-semibold">{peerTitle}</h2>
+            </div>
+            <p className="truncate text-xs text-slate-400">{statusText}</p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {shareUrl && (
+            <button
+              type="button"
+              onClick={async () => {
+                await navigator.clipboard.writeText(shareUrl).catch(() => {});
+                toast.success('Call link copied');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-white/18"
+            >
+              <Copy className="size-3.5" />
+              <span className="hidden sm:inline">Copy link</span>
+            </button>
+          )}
+          {peerUsername && (
+            <a
+              href={`https://t.me/${peerUsername}`}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#3390EC]/25 px-2.5 py-1.5 text-xs font-medium text-sky-300 hover:bg-[#3390EC]/35"
+            >
+              <Send className="size-3.5" />
+              <span className="hidden sm:inline">Open Telegram</span>
+            </a>
+          )}
+        </div>
+      </div>
+
+      {/* Main Call Stage */}
+      <div className="relative flex min-h-0 flex-1 items-center justify-center bg-linear-to-b from-[#131926] to-[#0B0E16]">
+        {/* Remote Video */}
+        <video
+          ref={remoteVideoRef}
+          autoPlay
+          playsInline
+          className={cx('size-full object-cover', hasRemoteVideo && status === 'connected' ? 'block' : 'hidden')}
+        />
+
+        {/* Waiting / Audio-only / Ended Overlay */}
+        {(!hasRemoteVideo || status !== 'connected') && (
+          <div className="flex max-w-sm flex-col items-center gap-4 px-6 text-center">
+            <div className="relative">
+              {(status === 'waiting' || status === 'connecting') && (
+                <span className="absolute -inset-3 animate-ping rounded-full bg-blue-500/20" />
+              )}
+              <div className="relative grid size-24 place-items-center rounded-full bg-linear-to-br from-[#37AEE2] to-[#6C61DF] text-2xl font-bold text-white shadow-2xl">
+                {(peerTitle.trim().slice(0, 2) || 'TG').toUpperCase()}
+              </div>
+            </div>
+            <div>
+              <p className="text-lg font-semibold">{peerTitle}</p>
+              <p className="mt-1 text-sm text-slate-400">{statusText}</p>
+            </div>
+            {status === 'ended' && (
+              <button
+                type="button"
+                onClick={onEnded}
+                className="rounded-xl bg-white/12 px-4 py-2 text-sm font-medium hover:bg-white/20"
+              >
+                Close
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Local Self-View PiP (for Video Calls) */}
+        {mode === 'video' && (
+          <video
+            ref={localVideoRef}
+            autoPlay
+            playsInline
+            muted
+            className={cx(
+              'absolute right-4 bottom-4 h-36 w-28 rounded-2xl border-2 border-white/20 bg-black object-cover shadow-2xl sm:h-44 sm:w-32',
+              !camOn && 'opacity-30',
+            )}
+          />
+        )}
+      </div>
+
+      {/* Bottom Telegram-Style Call Controls */}
+      <div className="flex items-center justify-center gap-4 border-t border-white/10 bg-[#181D29] px-4 py-4">
+        <button
+          type="button"
+          onClick={toggleMic}
+          title={micOn ? 'Mute microphone' : 'Unmute microphone'}
+          aria-label={micOn ? 'Mute microphone' : 'Unmute microphone'}
+          className={cx(
+            'grid size-12 place-items-center rounded-full transition-colors',
+            micOn ? 'bg-white/12 text-white hover:bg-white/20' : 'bg-amber-500 text-slate-950 hover:bg-amber-400',
+          )}
+        >
+          {micOn ? <Mic className="size-5" /> : <MicOff className="size-5" />}
+        </button>
+
+        {mode === 'video' && (
+          <button
+            type="button"
+            onClick={toggleCam}
+            title={camOn ? 'Turn camera off' : 'Turn camera on'}
+            aria-label={camOn ? 'Turn camera off' : 'Turn camera on'}
+            className={cx(
+              'grid size-12 place-items-center rounded-full transition-colors',
+              camOn ? 'bg-white/12 text-white hover:bg-white/20' : 'bg-amber-500 text-slate-950 hover:bg-amber-400',
+            )}
+          >
+            {camOn ? <Video className="size-5" /> : <VideoOff className="size-5" />}
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={hangUp}
+          title="End call"
+          aria-label="End call"
+          className="grid size-14 place-items-center rounded-full bg-rose-600 text-white shadow-lg shadow-rose-600/35 transition-transform hover:scale-105 hover:bg-rose-500 active:scale-95"
+        >
+          <PhoneOff className="size-6" />
+        </button>
+      </div>
+    </div>
+  );
 }
 
 export function LiveCallModal({
@@ -44,80 +522,20 @@ export function LiveCallModal({
   call: ActiveCallSession | null;
   onEnd: () => void;
 }) {
-  const toast = useToast();
   if (!call) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 backdrop-blur-sm sm:p-6">
-      <div className="flex w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#14171F] text-white shadow-2xl">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#1B1F2A] px-4 py-3">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span className="grid size-9 shrink-0 place-items-center rounded-full bg-emerald-500/20 text-emerald-400">
-              {call.mode === 'video' ? <Video className="size-4.5" /> : <Phone className="size-4.5" />}
-            </span>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="inline-block size-2 animate-pulse rounded-full bg-emerald-400" />
-                <h2 className="truncate text-sm font-semibold">
-                  {call.mode === 'video' ? 'Live Video Call' : 'Live Voice Call'} · {call.peerTitle}
-                </h2>
-              </div>
-              <p className="truncate text-[11px] text-slate-400">
-                Call invite sent to Telegram — waiting for {call.peerTitle} to join
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={async () => {
-                await navigator.clipboard.writeText(call.shareUrl).catch(() => {});
-                toast.success('Call link copied');
-              }}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-white/18"
-            >
-              <Copy className="size-3.5" />
-              <span className="hidden sm:inline">Copy link</span>
-            </button>
-
-            <a
-              href={call.embedUrl}
-              target="_blank"
-              rel="noreferrer noopener"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-white/18"
-            >
-              <ExternalLink className="size-3.5" />
-              <span className="hidden sm:inline">New tab</span>
-            </a>
-
-            {call.peerUsername && (
-              <a
-                href={`https://t.me/${call.peerUsername}`}
-                target="_blank"
-                rel="noreferrer noopener"
-                title="Open in Telegram app"
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#3390EC]/25 px-2.5 py-1.5 text-xs font-medium text-sky-300 hover:bg-[#3390EC]/35"
-              >
-                <Send className="size-3.5" />
-                <span className="hidden md:inline">Telegram App</span>
-              </a>
-            )}
-
-            <Button variant="danger" size="sm" icon={PhoneOff} onClick={onEnd}>
-              End call
-            </Button>
-          </div>
-        </div>
-
-        <div className="relative h-[68vh] min-h-[420px] w-full bg-black">
-          <iframe
-            src={call.embedUrl}
-            title={call.mode === 'video' ? 'Live Video Call' : 'Live Voice Call'}
-            allow="camera; microphone; fullscreen; display-capture; autoplay; clipboard-write"
-            className="size-full border-0"
-          />
-        </div>
+      <div className="h-[78vh] min-h-[480px] w-full max-w-3xl overflow-hidden rounded-2xl border border-white/10 shadow-2xl">
+        <WebRtcCallView
+          roomId={call.roomId}
+          role="host"
+          mode={call.mode}
+          peerTitle={call.peerTitle}
+          shareUrl={call.shareUrl}
+          peerUsername={call.peerUsername}
+          onEnded={onEnd}
+        />
       </div>
     </div>
   );

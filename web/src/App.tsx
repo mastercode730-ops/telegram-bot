@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { LoaderCircle } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { ErrorBox } from './components/ui';
 import { api, ApiError, setSignedOutHandler } from './lib/api';
@@ -10,6 +10,7 @@ import type { AuthUser } from './lib/types';
 import AuditLogs from './pages/AuditLogs';
 import Bots from './pages/Bots';
 import Broadcasts from './pages/Broadcasts';
+import CallRoom from './pages/CallRoom';
 import Dashboard from './pages/Dashboard';
 import Groups from './pages/Groups';
 import Inbox from './pages/Inbox';
@@ -28,9 +29,11 @@ type Me = AuthUser | null;
 const LOGOUT_EVENT_KEY = 'auth:logout';
 
 export default function App() {
+  const location = useLocation();
   const client = useQueryClient();
   const navigate = useNavigate();
   const [notice, setNotice] = useState('');
+  const isPublicCallRoute = location.pathname.startsWith('/call/');
 
   const me = useQuery({
     queryKey: ['me'],
@@ -39,6 +42,7 @@ export default function App() {
         if (err instanceof ApiError && err.status === 401) return null;
         throw err;
       }),
+    enabled: !isPublicCallRoute,
     staleTime: 15_000,
     refetchOnWindowFocus: true,
     refetchInterval: 60_000,
@@ -67,6 +71,15 @@ export default function App() {
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
   }, [signedOut]);
+
+  if (isPublicCallRoute) {
+    return (
+      <Routes>
+        <Route path="/call/:roomId" element={<CallRoom />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    );
+  }
 
   if (me.isPending) {
     return (

@@ -2630,4 +2630,29 @@ test('inbox message actions: edit, unsend/delete, and forward to groups & users 
     ).status,
     403,
   );
+
+  // 5. Self-hosted WebRTC call signaling lifecycle (create -> guest join -> offer/answer/ICE -> end)
+  const createCall = await request('POST', '/calls', { mode: 'video', peerTitle: 'CustomerOne' }, freshSuperCookie);
+  assert.equal(createCall.status, 200, JSON.stringify(createCall.body));
+  const { roomId } = createCall.body;
+  assert.ok(roomId && createCall.body.shareUrl.includes(`/call/${roomId}`));
+
+  // Public guest can fetch room info & join without login cookie
+  const infoRes = await request('GET', `/calls/${roomId}`, undefined, '');
+  assert.equal(infoRes.status, 200);
+  assert.equal(infoRes.body.mode, 'video');
+  assert.equal((await request('POST', `/calls/${roomId}/signal`, { role: 'guest', type: 'join' }, '')).status, 200);
+  const hostPoll1 = await request('GET', `/calls/${roomId}/poll?role=host&since=0`, undefined, '');
+  assert.equal(hostPoll1.body.guestJoined, true);
+
+  assert.equal(
+    (await request('POST', `/calls/${roomId}/signal`, { role: 'host', type: 'offer', payload: { sdp: 'v=0' } }, '')).status,
+    200,
+  );
+  const guestPoll = await request('GET', `/calls/${roomId}/poll?role=guest&since=0`, undefined, '');
+  assert.deepEqual(guestPoll.body.offer, { sdp: 'v=0' });
+
+  assert.equal((await request('POST', `/calls/${roomId}/signal`, { role: 'host', type: 'end' }, '')).status, 200);
+  const afterEnd = await request('GET', `/calls/${roomId}/poll?role=guest&since=0`, undefined, '');
+  assert.equal(afterEnd.body.ended, true);
 });
