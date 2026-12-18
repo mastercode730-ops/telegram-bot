@@ -1,5 +1,22 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Eye, EyeOff, KeyRound, Send, Shield, ShieldCheck, SlidersHorizontal, Trash2, UserPlus, X } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  Crown,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Search,
+  Send,
+  Shield,
+  ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
+  UserCog,
+  UserPlus,
+  Users as UsersIcon,
+  X,
+} from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useToast } from '../components/toast';
 import { Avatar, Badge, Button, ConfirmButton, cx, ErrorBox, Field, Modal, PageHeader, Skeleton, Switch } from '../components/ui';
@@ -359,6 +376,7 @@ function CreateUserModal({
   templates,
   admins,
   canAssignElevatedRoles,
+  defaultRole = 'admin',
 }: {
   open: boolean;
   onClose: () => void;
@@ -366,12 +384,17 @@ function CreateUserModal({
   templates: Template[];
   admins: AdminAccount[];
   canAssignElevatedRoles: boolean;
+  defaultRole?: Role;
 }) {
   const toast = useToast();
   const client = useQueryClient();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState<Role>('admin');
+  const [role, setRole] = useState<Role>(defaultRole);
+
+  useEffect(() => {
+    if (open) setRole(defaultRole);
+  }, [open, defaultRole]);
   const [maxGroups, setMaxGroups] = useState(1);
   const [canViewMemberDetails, setCanViewMemberDetails] = useState(false);
   const [canScheduleMessages, setCanScheduleMessages] = useState(true);
@@ -724,10 +747,19 @@ export default function Users() {
   const toast = useToast();
   const client = useQueryClient();
   const [creating, setCreating] = useState(false);
+  const [createDefaultRole, setCreateDefaultRole] = useState<Role>('admin');
+  const [roleTab, setRoleTab] = useState<'all' | Role>('all');
+  const [search, setSearch] = useState('');
+  const [showRoleGuide, setShowRoleGuide] = useState(false);
   const [groupFilter, setGroupFilter] = useState('');
   const [accessTarget, setAccessTarget] = useState<AdminAccount | null>(null);
   const [managerTgTarget, setManagerTgTarget] = useState<AdminAccount | null>(null);
   const [resetTarget, setResetTarget] = useState<AdminAccount | null>(null);
+
+  const openCreate = (role: Role = 'admin') => {
+    setCreateDefaultRole(role);
+    setCreating(true);
+  };
 
   const users = useQuery({ queryKey: ['users'], queryFn: () => api<AdminAccount[]>('/users') });
   const groups = useQuery({ queryKey: ['groups'], queryFn: () => api<Group[]>('/groups') });
@@ -746,10 +778,229 @@ export default function Users() {
     onError: toast.error,
   });
 
-  const superAdminCount = (users.data ?? []).filter((u) => u.role === 'super_admin').length;
-  const visibleUsers = (users.data ?? []).filter((u) =>
-    groupFilter ? (u.group_ids ?? []).includes(Number(groupFilter)) : true,
-  );
+  const allUsers = users.data ?? [];
+  const superAdminCount = allUsers.filter((u) => u.role === 'super_admin').length;
+  const managerCount = allUsers.filter((u) => u.role === 'manager').length;
+  const adminCount = allUsers.filter((u) => u.role === 'admin').length;
+
+  const q = search.trim().toLowerCase().replace(/^@/, '');
+  const visibleUsers = allUsers.filter((u) => {
+    if (groupFilter && !(u.group_ids ?? []).includes(Number(groupFilter))) return false;
+    if (q) {
+      const assignedGroupsText = (u.group_ids ?? [])
+        .map((gid) => groupMap.get(gid) ?? '')
+        .join(' ')
+        .toLowerCase();
+      const hit =
+        u.username.toLowerCase().includes(q) ||
+        Boolean(u.telegram_username && u.telegram_username.toLowerCase().includes(q)) ||
+        Boolean(u.telegram_id && String(u.telegram_id).includes(q)) ||
+        assignedGroupsText.includes(q);
+      if (!hit) return false;
+    }
+    return true;
+  });
+
+  const superAdminsList = visibleUsers.filter((u) => u.role === 'super_admin');
+  const managersList = visibleUsers.filter((u) => u.role === 'manager');
+  const adminsList = visibleUsers.filter((u) => u.role === 'admin');
+
+  const renderAccountRow = (account: AdminAccount) => {
+    const isSelf = account.id === currentUser.id;
+    const isLastSuper = account.role === 'super_admin' && superAdminCount <= 1;
+    const lockRole = isSelf || isLastSuper;
+    const assignedGroupNames = (account.group_ids ?? [])
+      .map((gid) => groupMap.get(gid) ?? String(gid))
+      .join(', ');
+    const assignedBotNames = (account.bots ?? [])
+      .map((b) => (b.username ? `@${b.username}` : b.name))
+      .join(', ');
+    const tgAdminNames = (account.telegram_admin_ids ?? []).map((aid) => adminNameMap.get(aid) ?? `#${aid}`);
+    const tgPreview =
+      tgAdminNames.length > 5
+        ? `${tgAdminNames.slice(0, 5).join(', ')} +${tgAdminNames.length - 5} more`
+        : tgAdminNames.join(', ');
+
+    return (
+      <li key={account.id} className="flex flex-wrap items-center gap-3 px-4 py-3.5 transition-colors hover:bg-subtle/35">
+        <Avatar name={account.username} id={account.id} />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="truncate text-sm font-semibold">{account.username}</span>
+            {isSelf && <Badge tone="green">You</Badge>}
+            {account.role === 'manager' && isSuperAdmin && (
+              <Badge tone={tgAdminNames.length > 0 ? 'blue' : 'gray'}>
+                Telegram access: {tgAdminNames.length > 0 ? `${tgAdminNames.length} admin${tgAdminNames.length === 1 ? '' : 's'}` : 'None'}
+              </Badge>
+            )}
+            {account.role === 'admin' && (
+              <>
+                <Badge tone={(account.bots?.length ?? 0) > 0 ? 'blue' : 'gray'}>
+                  Bots: {account.bots?.length ?? 0}
+                </Badge>
+                {(account.bots?.length ?? 0) > 0 && !account.telegram_username && (
+                  <Badge tone="amber">Set Telegram @username</Badge>
+                )}
+                <Badge tone={(account.group_ids?.length ?? 0) >= account.max_groups ? 'amber' : 'gray'}>
+                  Groups: {account.group_ids?.length ?? 0} / {account.max_groups}
+                </Badge>
+                <Badge tone={account.can_view_member_details ? 'green' : 'gray'}>
+                  {account.can_view_member_details ? 'Details visible' : 'Details hidden'}
+                </Badge>
+                <Badge tone={account.can_schedule_messages ? 'blue' : 'gray'}>
+                  {account.can_schedule_messages ? 'Scheduling on' : 'Scheduling off'}
+                </Badge>
+                <Badge tone={account.can_broadcast_groups ? 'blue' : 'gray'}>
+                  {account.can_broadcast_groups ? 'Broadcast on' : 'Broadcast off'}
+                </Badge>
+                <Badge tone={account.can_manage_group_templates ? 'green' : 'gray'}>
+                  {account.can_manage_group_templates ? 'Group templates on' : 'Group templates off'}
+                </Badge>
+                {(account.telegram_id || account.telegram_username) && (
+                  <Badge tone="blue">Telegram menu on</Badge>
+                )}
+              </>
+            )}
+          </div>
+          <p className="mt-0.5 text-xs text-muted" title={tgAdminNames.length > 5 ? `Telegram access: ${tgAdminNames.join(', ')}` : undefined}>
+            Created {dateTime(account.created_at)}
+            {account.role === 'manager' && isSuperAdmin && tgAdminNames.length > 0 && (
+              <>
+                {' · '}Telegram access: <span className="text-ink/85">{tgPreview}</span>
+              </>
+            )}
+            {account.role === 'admin' && (
+              <>
+                {' · '}
+                {account.telegram_id && `TG ID ${account.telegram_id} · `}
+                {account.telegram_username && `Telegram @${account.telegram_username} · `}
+                {assignedBotNames && `Bots: ${assignedBotNames} · `}
+                {assignedGroupNames ? `Assigned: ${assignedGroupNames}` : 'No groups assigned yet'}
+                {(account.template_ids?.length ?? 0) > 0 &&
+                  ` · ${account.template_ids.length} shared template${account.template_ids.length === 1 ? '' : 's'}`}
+              </>
+            )}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {account.role === 'admin' && (
+            <Button variant="secondary" size="sm" icon={SlidersHorizontal} onClick={() => setAccessTarget(account)}>
+              Permissions &amp; access
+            </Button>
+          )}
+
+          {account.role === 'manager' && isSuperAdmin && (
+            <Button variant="secondary" size="sm" icon={Send} onClick={() => setManagerTgTarget(account)}>
+              Telegram access
+            </Button>
+          )}
+
+          {isSuperAdmin && (
+            <select
+              className="field w-auto py-1.5 text-xs"
+              aria-label={`Role for ${account.username}`}
+              value={account.role}
+              disabled={lockRole || changeRole.isPending}
+              title={isSelf ? 'You cannot change your own role' : isLastSuper ? 'At least one Super Admin must remain' : 'Change role'}
+              onChange={(e) => changeRole.mutate({ id: account.id, role: e.target.value as Role })}
+            >
+              <option value="admin">Admin</option>
+              <option value="manager">Manager</option>
+              <option value="super_admin">Super Admin</option>
+            </select>
+          )}
+
+          <Button variant="secondary" size="sm" icon={KeyRound} onClick={() => setResetTarget(account)}>
+            Reset password
+          </Button>
+
+          {!isSelf && !isLastSuper && (
+            <ConfirmButton
+              size="sm"
+              icon={Trash2}
+              aria-label={`Remove ${account.username}`}
+              title={`Remove “${account.username}” from portal?`}
+              message={`This removes “${account.username}” from the portal and signs them out immediately. Their account record remains archived safely in the database.`}
+              confirmLabel="Remove user"
+              onConfirm={async () => {
+                try {
+                  await api(`/users/${account.id}`, { method: 'DELETE' });
+                  toast.success(`Removed account “${account.username}” from portal`);
+                  client.invalidateQueries({ queryKey: ['users'] });
+                  client.invalidateQueries({ queryKey: ['groups'] });
+                } catch (err) {
+                  toast.error(err);
+                  throw err;
+                }
+              }}
+            />
+          )}
+        </div>
+      </li>
+    );
+  };
+
+  const roleSections: {
+    role: Role;
+    title: string;
+    subtitle: string;
+    icon: typeof Crown;
+    headerClass: string;
+    iconClass: string;
+    badgeTone: 'blue' | 'green' | 'gray';
+    items: AdminAccount[];
+    addLabel?: string;
+  }[] = isSuperAdmin
+    ? [
+        {
+          role: 'super_admin',
+          title: 'Super Admins',
+          subtitle: 'Top-level owners · full system, bots & role control',
+          icon: Crown,
+          headerClass: 'border-b border-blue-500/20 bg-blue-500/6',
+          iconClass: 'bg-blue-500/15 text-blue-600 dark:text-blue-300',
+          badgeTone: 'blue',
+          items: superAdminsList,
+        },
+        {
+          role: 'manager',
+          title: 'Managers',
+          subtitle: 'Operational team · groups, chats, templates & assigned Telegram access',
+          icon: UserCog,
+          headerClass: 'border-b border-emerald-500/20 bg-emerald-500/6',
+          iconClass: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300',
+          badgeTone: 'green',
+          items: managersList,
+          addLabel: 'Add Manager',
+        },
+        {
+          role: 'admin',
+          title: 'Admins',
+          subtitle: 'Client accounts · scoped groups, bots, privacy & personal Telegram',
+          icon: UsersIcon,
+          headerClass: 'border-b border-line bg-subtle/60',
+          iconClass: 'bg-indigo-500/12 text-indigo-600 dark:text-indigo-300',
+          badgeTone: 'gray',
+          items: adminsList,
+          addLabel: 'Add Admin',
+        },
+      ]
+    : [
+        {
+          role: 'admin',
+          title: 'Admin Accounts',
+          subtitle: 'Client accounts managed under your Manager role',
+          icon: UsersIcon,
+          headerClass: 'border-b border-line bg-subtle/60',
+          iconClass: 'bg-indigo-500/12 text-indigo-600 dark:text-indigo-300',
+          badgeTone: 'gray',
+          items: adminsList,
+          addLabel: 'Add Admin',
+        },
+      ];
+
+  const activeSections = roleSections.filter((s) => (roleTab === 'all' ? true : s.role === roleTab));
 
   return (
     <>
@@ -757,93 +1008,186 @@ export default function Users() {
         title="Users & Roles"
         subtitle={
           isSuperAdmin
-            ? 'Role hierarchy: Super Admin → Manager → Admin · Control accounts, privacy visibility, scheduling, and group limits'
+            ? 'Segregated by role: Super Admin → Manager → Admin · Click any role card or tab to filter'
             : 'Manage Admin accounts under your Manager role, group limits, and permissions'
         }
         actions={
-          <Button icon={UserPlus} onClick={() => setCreating(true)}>
-            {isSuperAdmin ? 'Add user' : 'Add Admin'}
-          </Button>
+          <div className="flex items-center gap-2">
+            {isSuperAdmin && (
+              <Button variant="secondary" size="sm" onClick={() => setShowRoleGuide((v) => !v)}>
+                <span>Role guide</span>
+                <ChevronDown className={cx('size-3.5 transition-transform', showRoleGuide && 'rotate-180')} />
+              </Button>
+            )}
+            <Button icon={UserPlus} onClick={() => openCreate(roleTab === 'manager' ? 'manager' : 'admin')}>
+              {isSuperAdmin ? 'Add user' : 'Add Admin'}
+            </Button>
+          </div>
         }
       />
 
-      <div className="mb-6 grid gap-4 md:grid-cols-3">
-        <section className="card p-5">
-          <div className="mb-3 flex items-center gap-2.5">
-            <span className="grid size-8 place-items-center rounded-lg bg-blue-500/12 text-blue-600 dark:text-blue-300">
-              <ShieldCheck className="size-4.5" />
-            </span>
-            <div>
-              <h2 className="text-sm font-semibold">1. Super Admin (Top)</h2>
-              <p className="text-xs text-muted">Full system, Bots &amp; role control</p>
-            </div>
-          </div>
-          <p className="text-xs text-muted">
-            Top-most authority: manages Telegram bots &amp; tokens, creates Managers and Admins, controls full Settings, and accesses all groups, chats, and logs.
-          </p>
-        </section>
-
-        <section className="card p-5">
-          <div className="mb-3 flex items-center gap-2.5">
-            <span className="grid size-8 place-items-center rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-300">
-              <ShieldCheck className="size-4.5" />
-            </span>
-            <div>
-              <h2 className="text-sm font-semibold">2. Manager</h2>
-              <p className="text-xs text-muted">Below Super Admin · No Bots menu</p>
-            </div>
-          </div>
-          <p className="text-xs text-muted">
-            Manages groups, templates, broadcasts, chats, logs, and Admin accounts below them. Settings includes only Change Password, Theme Mode, and Manage Users &amp; Roles.
-          </p>
-        </section>
-
-        <section className="card p-5">
-          <div className="mb-3 flex items-center gap-2.5">
-            <span className="grid size-8 place-items-center rounded-lg bg-subtle text-muted">
-              <Shield className="size-4.5" />
-            </span>
-            <div>
-              <h2 className="text-sm font-semibold">3. Admin (Under Manager)</h2>
-              <p className="text-xs text-muted">Scoped client access</p>
-            </div>
-          </div>
-          <div className="space-y-2 text-xs">
-            <ul className="space-y-1">
-              {ADMIN_ALLOWED.slice(0, 2).map((item) => (
-                <li key={item} className="flex items-start gap-1.5 text-ink">
-                  <Check className="mt-0.5 size-3.5 shrink-0 text-emerald-500" />
-                  <span>{item}</span>
-                </li>
-              ))}
-            </ul>
-            <ul className="space-y-1">
-              {ADMIN_RESTRICTED.slice(0, 2).map((item) => (
-                <li key={item} className="flex items-start gap-1.5 text-muted">
-                  <X className="mt-0.5 size-3.5 shrink-0 text-rose-500" />
-                  <span>{item}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
-      </div>
-
-      {users.error && !users.data && <ErrorBox error={users.error} onRetry={() => users.refetch()} />}
-      {users.isPending && (
-        <div className="space-y-2">
-          <Skeleton className="h-16" />
-          <Skeleton className="h-16" />
+      {/* Interactive Role Summary Cards for Super Admin */}
+      {isSuperAdmin && (
+        <div className="mb-5 grid gap-3 sm:grid-cols-3">
+          {(
+            [
+              {
+                role: 'super_admin' as Role,
+                label: 'Super Admins',
+                desc: 'Full system, Bots & settings',
+                count: superAdminCount,
+                icon: Crown,
+                ring: 'border-blue-500/50 bg-blue-500/8',
+                iconCls: 'bg-blue-500/15 text-blue-600 dark:text-blue-300',
+              },
+              {
+                role: 'manager' as Role,
+                label: 'Managers',
+                desc: 'Groups, chats & assigned Telegrams',
+                count: managerCount,
+                icon: UserCog,
+                ring: 'border-emerald-500/50 bg-emerald-500/8',
+                iconCls: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300',
+              },
+              {
+                role: 'admin' as Role,
+                label: 'Admins',
+                desc: 'Scoped clients under Manager',
+                count: adminCount,
+                icon: UsersIcon,
+                ring: 'border-indigo-500/50 bg-indigo-500/8',
+                iconCls: 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300',
+              },
+            ] as const
+          ).map(({ role: r, label, desc, count, icon: Icon, ring, iconCls }) => {
+            const active = roleTab === r;
+            return (
+              <button
+                key={r}
+                type="button"
+                onClick={() => setRoleTab((prev) => (prev === r ? 'all' : r))}
+                className={cx(
+                  'card flex items-center gap-3.5 p-4 text-left transition-all hover:shadow-md',
+                  active && ring,
+                )}
+              >
+                <span className={cx('grid size-11 shrink-0 place-items-center rounded-xl', iconCls)}>
+                  <Icon className="size-5" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-sm font-semibold">{label}</span>
+                    <span className="text-xl font-bold tabular-nums">{count}</span>
+                  </div>
+                  <p className="truncate text-xs text-muted">{desc}</p>
+                </div>
+              </button>
+            );
+          })}
         </div>
       )}
 
+      {/* Optional Collapsible Role Guide */}
+      {showRoleGuide && isSuperAdmin && (
+        <div className="mb-5 grid gap-4 md:grid-cols-3">
+          <section className="card p-4">
+            <div className="mb-2 flex items-center gap-2">
+              <ShieldCheck className="size-4 text-blue-500" />
+              <h3 className="text-sm font-semibold">1. Super Admin (Top)</h3>
+            </div>
+            <p className="text-xs text-muted">
+              Manages Telegram bots &amp; tokens, creates Managers and Admins, controls Manager Telegram visibility, full Settings, and accesses all groups, chats, and logs.
+            </p>
+          </section>
+          <section className="card p-4">
+            <div className="mb-2 flex items-center gap-2">
+              <UserCog className="size-4 text-emerald-500" />
+              <h3 className="text-sm font-semibold">2. Manager</h3>
+            </div>
+            <p className="text-xs text-muted">
+              Manages groups, templates, broadcasts, chats, logs, and Admin accounts below them. Views only the Admin Telegram accounts explicitly assigned by Super Admin.
+            </p>
+          </section>
+          <section className="card p-4">
+            <div className="mb-2 flex items-center gap-2">
+              <Shield className="size-4 text-muted" />
+              <h3 className="text-sm font-semibold">3. Admin (Under Manager)</h3>
+            </div>
+            <div className="space-y-1.5 text-xs">
+              <ul className="space-y-1">
+                {ADMIN_ALLOWED.slice(0, 2).map((item) => (
+                  <li key={item} className="flex items-start gap-1.5 text-ink">
+                    <Check className="mt-0.5 size-3.5 shrink-0 text-emerald-500" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+              <ul className="space-y-1">
+                {ADMIN_RESTRICTED.slice(0, 2).map((item) => (
+                  <li key={item} className="flex items-start gap-1.5 text-muted">
+                    <X className="mt-0.5 size-3.5 shrink-0 text-rose-500" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* Search + Role Tabs + Group Filter Toolbar */}
       {users.data && (
-        <section className="card overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
-            <h2 className="text-sm font-semibold">Portal accounts ({visibleUsers.length})</h2>
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          {isSuperAdmin && (
+            <div className="flex flex-wrap items-center gap-1 rounded-xl border border-line bg-surface p-1">
+              {(
+                [
+                  ['all', `All (${allUsers.length})`],
+                  ['super_admin', `Super Admins (${superAdminCount})`],
+                  ['manager', `Managers (${managerCount})`],
+                  ['admin', `Admins (${adminCount})`],
+                ] as const
+              ).map(([val, lbl]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setRoleTab(val)}
+                  className={cx(
+                    'rounded-lg px-3 py-1.5 text-xs font-medium transition-colors',
+                    roleTab === val ? 'bg-accent text-white shadow-xs' : 'text-muted hover:text-ink',
+                  )}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
+            <div className="relative min-w-52 flex-1 sm:max-w-xs">
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" />
+              <input
+                className="field py-1.5 pr-8 pl-9 text-xs"
+                placeholder="Search username, @telegram, or group…"
+                aria-label="Search accounts"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label="Clear search"
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 text-muted hover:text-ink"
+                >
+                  <X className="size-3.5" />
+                </button>
+              )}
+            </div>
+
             {(groups.data?.length ?? 0) > 0 && (
               <select
-                className="field w-auto py-1 text-xs"
+                className="field w-auto py-1.5 text-xs"
                 aria-label="Filter accounts by assigned group"
                 value={groupFilter}
                 onChange={(e) => setGroupFilter(e.target.value)}
@@ -857,145 +1201,55 @@ export default function Users() {
               </select>
             )}
           </div>
-          <ul className="divide-y divide-line">
-            {visibleUsers.map((account) => {
-              const isSelf = account.id === currentUser.id;
-              const isLastSuper = account.role === 'super_admin' && superAdminCount <= 1;
-              const lockRole = isSelf || isLastSuper;
-              const assignedGroupNames = (account.group_ids ?? [])
-                .map((gid) => groupMap.get(gid) ?? String(gid))
-                .join(', ');
-              const assignedBotNames = (account.bots ?? [])
-                .map((b) => (b.username ? `@${b.username}` : b.name))
-                .join(', ');
-              return (
-                <li key={account.id} className="flex flex-wrap items-center gap-3 px-4 py-3.5">
-                  <Avatar name={account.username} id={account.id} />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="truncate text-sm font-semibold">{account.username}</span>
-                      <Badge tone={account.role === 'super_admin' ? 'blue' : account.role === 'manager' ? 'green' : 'gray'}>
-                        {ROLE_LABELS[account.role]}
-                      </Badge>
-                      {isSelf && <Badge tone="green">You</Badge>}
-                      {account.role === 'manager' && isSuperAdmin && (
-                        <Badge tone={(account.telegram_admin_ids?.length ?? 0) > 0 ? 'blue' : 'gray'}>
-                          Telegram access:{' '}
-                          {(account.telegram_admin_ids?.length ?? 0) > 0
-                            ? `${account.telegram_admin_ids!.length} admin${account.telegram_admin_ids!.length === 1 ? '' : 's'}`
-                            : 'None'}
-                        </Badge>
-                      )}
-                      {account.role === 'admin' && (
-                        <>
-                          <Badge tone={(account.bots?.length ?? 0) > 0 ? 'blue' : 'gray'}>
-                            Bots: {account.bots?.length ?? 0}
-                          </Badge>
-                          {(account.bots?.length ?? 0) > 0 && !account.telegram_username && (
-                            <Badge tone="amber">Set Telegram @username</Badge>
-                          )}
-                          <Badge tone={(account.group_ids?.length ?? 0) >= account.max_groups ? 'amber' : 'gray'}>
-                            Groups: {account.group_ids?.length ?? 0} / {account.max_groups}
-                          </Badge>
-                          <Badge tone={account.can_view_member_details ? 'green' : 'gray'}>
-                            {account.can_view_member_details ? 'Details visible' : 'Details hidden'}
-                          </Badge>
-                          <Badge tone={account.can_schedule_messages ? 'blue' : 'gray'}>
-                            {account.can_schedule_messages ? 'Scheduling on' : 'Scheduling off'}
-                          </Badge>
-                          <Badge tone={account.can_broadcast_groups ? 'blue' : 'gray'}>
-                            {account.can_broadcast_groups ? 'Broadcast on' : 'Broadcast off'}
-                          </Badge>
-                          <Badge tone={account.can_manage_group_templates ? 'green' : 'gray'}>
-                            {account.can_manage_group_templates ? 'Group templates on' : 'Group templates off'}
-                          </Badge>
-                          {(account.telegram_id || account.telegram_username) && (
-                            <Badge tone="blue">Telegram menu on</Badge>
-                          )}
-                        </>
-                      )}
+        </div>
+      )}
+
+      {users.error && !users.data && <ErrorBox error={users.error} onRetry={() => users.refetch()} />}
+      {users.isPending && (
+        <div className="space-y-3">
+          <Skeleton className="h-24" />
+          <Skeleton className="h-24" />
+        </div>
+      )}
+
+      {/* Segregated Role Section Cards */}
+      {users.data && (
+        <div className="space-y-5">
+          {activeSections.map((sec) => {
+            const Icon = sec.icon;
+            return (
+              <section key={sec.role} className="card overflow-hidden">
+                <div className={cx('flex flex-wrap items-center justify-between gap-3 px-4 py-3', sec.headerClass)}>
+                  <div className="flex items-center gap-2.5">
+                    <span className={cx('grid size-8 shrink-0 place-items-center rounded-lg', sec.iconClass)}>
+                      <Icon className="size-4" />
+                    </span>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-sm font-semibold">{sec.title}</h2>
+                        <Badge tone={sec.badgeTone}>{sec.items.length}</Badge>
+                      </div>
+                      <p className="text-xs text-muted">{sec.subtitle}</p>
                     </div>
-                    <p className="mt-0.5 text-xs text-muted">
-                      Created {dateTime(account.created_at)}
-                      {account.role === 'manager' && isSuperAdmin && (account.telegram_admin_ids?.length ?? 0) > 0 && (
-                        <>
-                          {' · '}Telegram access:{' '}
-                          {account.telegram_admin_ids!.map((aid) => adminNameMap.get(aid) ?? `#${aid}`).join(', ')}
-                        </>
-                      )}
-                      {account.role === 'admin' && (
-                        <>
-                          {' · '}
-                          {account.telegram_id && `TG ID ${account.telegram_id} · `}
-                          {account.telegram_username && `Telegram @${account.telegram_username} · `}
-                          {assignedBotNames && `Bots: ${assignedBotNames} · `}
-                          {assignedGroupNames ? `Assigned: ${assignedGroupNames}` : 'No groups assigned yet'}
-                          {(account.template_ids?.length ?? 0) > 0 &&
-                            ` · ${account.template_ids.length} shared template${account.template_ids.length === 1 ? '' : 's'}`}
-                        </>
-                      )}
-                    </p>
                   </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    {account.role === 'admin' && (
-                      <Button variant="secondary" size="sm" icon={SlidersHorizontal} onClick={() => setAccessTarget(account)}>
-                        Permissions & access
-                      </Button>
-                    )}
-
-                    {account.role === 'manager' && isSuperAdmin && (
-                      <Button variant="secondary" size="sm" icon={Send} onClick={() => setManagerTgTarget(account)}>
-                        Telegram access
-                      </Button>
-                    )}
-
-                    {isSuperAdmin && (
-                      <select
-                        className="field w-auto py-1.5 text-xs"
-                        aria-label={`Role for ${account.username}`}
-                        value={account.role}
-                        disabled={lockRole || changeRole.isPending}
-                        title={isSelf ? 'You cannot change your own role' : isLastSuper ? 'At least one Super Admin must remain' : 'Change role'}
-                        onChange={(e) => changeRole.mutate({ id: account.id, role: e.target.value as Role })}
-                      >
-                        <option value="admin">Admin</option>
-                        <option value="manager">Manager</option>
-                        <option value="super_admin">Super Admin</option>
-                      </select>
-                    )}
-
-                    <Button variant="secondary" size="sm" icon={KeyRound} onClick={() => setResetTarget(account)}>
-                      Reset password
+                  {sec.addLabel && (
+                    <Button variant="secondary" size="sm" icon={UserPlus} onClick={() => openCreate(sec.role)}>
+                      {sec.addLabel}
                     </Button>
+                  )}
+                </div>
 
-                    {!isSelf && !isLastSuper && (
-                      <ConfirmButton
-                        size="sm"
-                        icon={Trash2}
-                        aria-label={`Remove ${account.username}`}
-                        title={`Remove “${account.username}” from portal?`}
-                        message={`This removes “${account.username}” from the portal and signs them out immediately. Their account record remains archived safely in the database.`}
-                        confirmLabel="Remove user"
-                        onConfirm={async () => {
-                          try {
-                            await api(`/users/${account.id}`, { method: 'DELETE' });
-                            toast.success(`Removed account “${account.username}” from portal`);
-                            client.invalidateQueries({ queryKey: ['users'] });
-                            client.invalidateQueries({ queryKey: ['groups'] });
-                          } catch (err) {
-                            toast.error(err);
-                            throw err;
-                          }
-                        }}
-                      />
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
+                {sec.items.length === 0 ? (
+                  <p className="px-4 py-6 text-center text-xs text-muted">
+                    {search || groupFilter ? `No ${sec.title.toLowerCase()} match your current filter.` : `No ${sec.title.toLowerCase()} yet.`}
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-line">{sec.items.map(renderAccountRow)}</ul>
+                )}
+              </section>
+            );
+          })}
+        </div>
       )}
 
       <CreateUserModal
@@ -1005,6 +1259,7 @@ export default function Users() {
         templates={templates.data ?? []}
         admins={adminAccounts}
         canAssignElevatedRoles={isSuperAdmin}
+        defaultRole={createDefaultRole}
       />
       <AccessModal
         target={accessTarget}
