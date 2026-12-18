@@ -16,6 +16,7 @@ import {
   Megaphone,
   Menu,
   Mic,
+  MoreVertical,
   Music,
   Paperclip,
   Pencil,
@@ -1046,7 +1047,23 @@ export default function TelegramChats() {
   const [forwardTypeFilter, setForwardTypeFilter] = useState<'all' | 'user' | 'group' | 'channel'>('all');
   const [forwardDropAuthor, setForwardDropAuthor] = useState(false);
   const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
+  const [hoveredMsgId, setHoveredMsgId] = useState<number | null>(null);
+  const [menuMsgId, setMenuMsgId] = useState<number | null>(null);
   const drawerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (menuMsgId === null) return;
+    const close = () => setMenuMsgId(null);
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setMenuMsgId(null);
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [menuMsgId]);
 
   useEffect(() => {
     const t = window.setTimeout(() => setTerm(search.trim()), 250);
@@ -1991,71 +2008,112 @@ export default function TelegramChats() {
                             </span>
                           </li>
                         )}
-                        <li className={cx('group flex items-end gap-1.5', m.out ? 'justify-end' : 'justify-start', !sameSenderAsPrev && i > 0 && 'pt-1')}>
-                          {m.out && (
-                            <div className="flex shrink-0 items-center gap-0.5 opacity-85 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
-                              <button
-                                type="button"
-                                title="Edit message"
-                                aria-label="Edit message"
-                                onClick={() => {
-                                  setEditTarget(m);
-                                  setEditText(m.text);
-                                }}
-                                className="grid size-7 place-items-center rounded-full bg-white/85 text-slate-600 shadow-xs hover:bg-white hover:text-[#3390EC] dark:bg-[#212121]/90 dark:text-slate-300 dark:hover:text-[#A99BF2]"
-                              >
-                                <Pencil className="size-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                title="Forward message"
-                                aria-label="Forward message"
-                                onClick={() => {
-                                  setForwardTarget(m);
-                                  setForwardPeers([]);
-                                  setForwardSearch('');
-                                  setForwardTypeFilter('all');
-                                }}
-                                className="grid size-7 place-items-center rounded-full bg-white/85 text-slate-600 shadow-xs hover:bg-white hover:text-[#3390EC] dark:bg-[#212121]/90 dark:text-slate-300 dark:hover:text-[#A99BF2]"
-                              >
-                                <Forward className="size-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                title="Delete / Unsend message"
-                                aria-label="Delete / Unsend message"
-                                onClick={() => {
-                                  setDeleteTarget(m);
-                                  setDeleteForEveryone(true);
-                                }}
-                                className="grid size-7 place-items-center rounded-full bg-white/85 text-slate-600 shadow-xs hover:bg-white hover:text-rose-500 dark:bg-[#212121]/90 dark:text-slate-300 dark:hover:text-rose-400"
-                              >
-                                <Trash2 className="size-3.5" />
-                              </button>
-                            </div>
-                          )}
+                        <li
+                          onMouseEnter={() => setHoveredMsgId(m.id)}
+                          onMouseLeave={() => setHoveredMsgId((cur) => (cur === m.id ? null : cur))}
+                          className={cx('flex items-end gap-1.5', m.out ? 'justify-end' : 'justify-start', !sameSenderAsPrev && i > 0 && 'pt-1')}
+                        >
                           <div
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              setMenuMsgId(m.id);
+                            }}
                             className={cx(
-                              'max-w-[82%] rounded-[18px] px-3.5 py-2 shadow-sm sm:max-w-[68%]',
+                              'relative max-w-[82%] rounded-[18px] px-3.5 py-2 shadow-sm sm:max-w-[68%]',
                               m.out
                                 ? 'rounded-br-[5px] bg-[#EEFFDE] text-slate-900 dark:bg-[#766AC8] dark:text-white'
                                 : 'rounded-bl-[5px] bg-white text-slate-900 dark:bg-[#212121] dark:text-[#F5F5F5]',
                             )}
                           >
+                            {/* Quick floating action bar shown cleanly on hover or when menu is open (zero-gap hover bridge) */}
+                            {(hoveredMsgId === m.id || menuMsgId === m.id) && (
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className={cx('absolute bottom-full z-30 pb-1.5', m.out ? 'right-0' : 'left-0')}
+                              >
+                                <div className="flex items-center gap-0.5 rounded-full border border-black/10 bg-white/98 px-1.5 py-1 shadow-lg backdrop-blur dark:border-white/15 dark:bg-[#282828]/98">
+                                  {m.out && (
+                                    <button
+                                      type="button"
+                                      title="Edit message"
+                                      onClick={() => {
+                                        setMenuMsgId(null);
+                                        setEditTarget(m);
+                                        setEditText(m.text);
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-medium text-slate-700 hover:bg-black/8 hover:text-[#3390EC] dark:text-slate-100 dark:hover:bg-white/10 dark:hover:text-[#A99BF2]"
+                                    >
+                                      <Pencil className="size-3" />
+                                      <span>Edit</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    title="Forward message"
+                                    onClick={() => {
+                                      setMenuMsgId(null);
+                                      setForwardTarget(m);
+                                      setForwardPeers([]);
+                                      setForwardSearch('');
+                                      setForwardTypeFilter('all');
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-medium text-slate-700 hover:bg-black/8 hover:text-[#3390EC] dark:text-slate-100 dark:hover:bg-white/10 dark:hover:text-[#A99BF2]"
+                                  >
+                                    <Forward className="size-3" />
+                                    <span>Forward</span>
+                                  </button>
+                                  {(m.out || activePeerType === 'user') && (
+                                    <button
+                                      type="button"
+                                      title="Delete / Unsend message"
+                                      onClick={() => {
+                                        setMenuMsgId(null);
+                                        setDeleteTarget(m);
+                                        setDeleteForEveryone(true);
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-medium text-rose-600 hover:bg-rose-500/12 dark:text-rose-400"
+                                    >
+                                      <Trash2 className="size-3" />
+                                      <span>Delete</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Subtle always-accessible 3-dot trigger for mobile/tap users */}
+                            <button
+                              type="button"
+                              aria-label="Message options"
+                              title="Message options (or right-click)"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setMenuMsgId((cur) => (cur === m.id ? null : m.id));
+                              }}
+                              className={cx(
+                                'absolute top-1.5 right-1.5 grid size-5 place-items-center rounded-full opacity-45 transition-opacity hover:opacity-100',
+                                m.out
+                                  ? 'text-slate-700 hover:bg-black/10 dark:text-white dark:hover:bg-white/15'
+                                  : 'text-slate-600 hover:bg-black/8 dark:text-slate-300 dark:hover:bg-white/10',
+                              )}
+                            >
+                              <MoreVertical className="size-3.5" />
+                            </button>
+
                             {showGroupSender && (
-                              <p className="mb-0.5 text-[12.5px] font-semibold text-[#3390EC] dark:text-[#A99BF2]">
+                              <p className="mb-0.5 pr-5 text-[12.5px] font-semibold text-[#3390EC] dark:text-[#A99BF2]">
                                 {m.senderName}
                               </p>
                             )}
 
                             {m.hasMedia && (
-                              <div className={cx(m.text && 'mb-1.5')}>
+                              <div className={cx('pr-4', m.text && 'mb-1.5')}>
                                 <TgMedia adminId={activeAccount.adminId} peerId={selectedPeerId} m={m} />
                               </div>
                             )}
 
                             {m.text ? (
-                              <p className="text-[14.5px] leading-[1.38] break-words whitespace-pre-wrap">
+                              <p className="pr-4 text-[14.5px] leading-[1.38] break-words whitespace-pre-wrap">
                                 {m.text}
                                 <span
                                   className={cx(
@@ -2083,38 +2141,6 @@ export default function TelegramChats() {
                               </div>
                             )}
                           </div>
-                          {!m.out && (
-                            <div className="flex shrink-0 items-center gap-0.5 opacity-85 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
-                              <button
-                                type="button"
-                                title="Forward message"
-                                aria-label="Forward message"
-                                onClick={() => {
-                                  setForwardTarget(m);
-                                  setForwardPeers([]);
-                                  setForwardSearch('');
-                                  setForwardTypeFilter('all');
-                                }}
-                                className="grid size-7 place-items-center rounded-full bg-white/85 text-slate-600 shadow-xs hover:bg-white hover:text-[#3390EC] dark:bg-[#212121]/90 dark:text-slate-300 dark:hover:text-[#A99BF2]"
-                              >
-                                <Forward className="size-3.5" />
-                              </button>
-                              {activePeerType === 'user' && (
-                                <button
-                                  type="button"
-                                  title="Delete message"
-                                  aria-label="Delete message"
-                                  onClick={() => {
-                                    setDeleteTarget(m);
-                                    setDeleteForEveryone(true);
-                                  }}
-                                  className="grid size-7 place-items-center rounded-full bg-white/85 text-slate-600 shadow-xs hover:bg-white hover:text-rose-500 dark:bg-[#212121]/90 dark:text-slate-300 dark:hover:text-rose-400"
-                                >
-                                  <Trash2 className="size-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          )}
                         </li>
                       </Fragment>
                     );

@@ -1,4 +1,4 @@
-import { ArrowUpRight, Download, FileText, Forward, MapPin, Paperclip, Pencil, Reply, Trash2 } from 'lucide-react';
+import { ArrowUpRight, Download, FileText, Forward, MapPin, MoreVertical, Paperclip, Pencil, Reply, Trash2 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { memo, useState, type ReactNode } from 'react';
 import { apiUrl } from '../lib/api';
@@ -185,67 +185,110 @@ export const ChatBubble = memo(function ChatBubble({
   onDelete?: (m: Message) => void;
   onForward?: (m: Message) => void;
 }) {
+  const [hovered, setHovered] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const out = m.direction === 'out';
   const sender = m.source === 'reply' && m.admin_name ? `Reply by ${m.admin_name}` : SOURCES[m.source];
   const hasTgId = m.tg_message_id !== null;
   const canEdit = out && hasTgId && Boolean(onEdit) && ['text', 'photo', 'video', 'audio', 'voice', 'document', 'animation'].includes(m.kind);
   const canDelete = out && hasTgId && Boolean(onDelete);
   const canForward = hasTgId && Boolean(onForward);
-
-  const actions = (canEdit || canDelete || canForward) && (
-    <div className="flex shrink-0 items-center gap-0.5 self-end pb-1 opacity-85 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
-      {canEdit && (
-        <button
-          type="button"
-          title="Edit message"
-          aria-label="Edit message"
-          onClick={() => onEdit!(m)}
-          className="grid size-7 place-items-center rounded-full border border-line bg-surface text-muted shadow-xs hover:border-accent hover:text-accent"
-        >
-          <Pencil className="size-3.5" />
-        </button>
-      )}
-      {canForward && (
-        <button
-          type="button"
-          title="Forward message"
-          aria-label="Forward message"
-          onClick={() => onForward!(m)}
-          className="grid size-7 place-items-center rounded-full border border-line bg-surface text-muted shadow-xs hover:border-accent hover:text-accent"
-        >
-          <Forward className="size-3.5" />
-        </button>
-      )}
-      {canDelete && (
-        <button
-          type="button"
-          title="Unsend / Delete message"
-          aria-label="Unsend / Delete message"
-          onClick={() => onDelete!(m)}
-          className="grid size-7 place-items-center rounded-full border border-line bg-surface text-muted shadow-xs hover:border-rose-500 hover:text-rose-500"
-        >
-          <Trash2 className="size-3.5" />
-        </button>
-      )}
-    </div>
-  );
+  const hasActions = canEdit || canDelete || canForward;
 
   return (
     <motion.li
       initial={animate ? { opacity: 0, y: 12, scale: 0.97 } : false}
       animate={{ opacity: 1, y: 0, scale: 1 }}
-      className={cx('group flex items-end gap-1.5', out ? 'justify-end' : 'justify-start')}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => {
+        setHovered(false);
+        setMenuOpen(false);
+      }}
+      className={cx('flex items-end gap-1.5', out ? 'justify-end' : 'justify-start')}
     >
-      {out && actions}
-      <div className="flex max-w-[86%] flex-col gap-1.5 sm:max-w-[74%] xl:max-w-[64%]">
+      <div className="relative flex max-w-[86%] flex-col gap-1.5 sm:max-w-[74%] xl:max-w-[64%]">
+        {hasActions && (hovered || menuOpen) && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={cx('absolute bottom-full z-30 pb-1.5', out ? 'right-0' : 'left-0')}
+          >
+            <div className="flex items-center gap-0.5 rounded-full border border-line bg-surface/98 px-1.5 py-1 shadow-lg backdrop-blur">
+              {canEdit && (
+                <button
+                  type="button"
+                  title="Edit message"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onEdit!(m);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-medium text-ink hover:bg-subtle hover:text-accent"
+                >
+                  <Pencil className="size-3" />
+                  <span>Edit</span>
+                </button>
+              )}
+              {canForward && (
+                <button
+                  type="button"
+                  title="Forward message"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onForward!(m);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-medium text-ink hover:bg-subtle hover:text-accent"
+                >
+                  <Forward className="size-3" />
+                  <span>Forward</span>
+                </button>
+              )}
+              {canDelete && (
+                <button
+                  type="button"
+                  title="Unsend / Delete message"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onDelete!(m);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-medium text-rose-600 hover:bg-rose-500/12 dark:text-rose-400"
+                >
+                  <Trash2 className="size-3" />
+                  <span>Delete</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         <div
+          onContextMenu={
+            hasActions
+              ? (e) => {
+                  e.preventDefault();
+                  setMenuOpen((v) => !v);
+                }
+              : undefined
+          }
           className={cx(
-            'space-y-1.5 rounded-2xl px-4 py-2.5 shadow-sm',
+            'relative space-y-1.5 rounded-2xl px-4 py-2.5 shadow-sm',
+            hasActions && 'pr-7',
             !out && 'rounded-bl-md border border-line bg-surface',
             out && 'rounded-br-md',
             out && (m.source === 'reply' ? 'bg-linear-to-br from-blue-600 to-indigo-600 text-white' : 'border border-blue-500/20 bg-accent-soft'),
           )}
         >
+          {hasActions && (
+            <button
+              type="button"
+              aria-label="Message options"
+              title="Message options (or right-click)"
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenuOpen((v) => !v);
+              }}
+              className="absolute top-2 right-1.5 grid size-5 place-items-center rounded-full opacity-45 transition-opacity hover:bg-black/10 hover:opacity-100"
+            >
+              <MoreVertical className="size-3.5" />
+            </button>
+          )}
           {sender && <p className="text-[11px] font-semibold opacity-70">{sender}</p>}
           {m.meta.forwarded === true && <p className="text-[11px] italic opacity-70">Forwarded message</p>}
           {quoted && (
@@ -281,7 +324,6 @@ export const ChatBubble = memo(function ChatBubble({
           );
         })}
       </div>
-      {!out && actions}
     </motion.li>
   );
 });
