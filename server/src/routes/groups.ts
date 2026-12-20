@@ -8,6 +8,7 @@ import {
   canAccessGroup,
   canAccessTemplate,
   hasGlobalScope,
+  isSuperAdmin,
   requirePermission,
   type AuthAdmin,
 } from '../rbac.js';
@@ -18,10 +19,11 @@ import { ApiError, connectedBot, idParam, type Deps } from './common.js';
 export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
   const list = (admin: AuthAdmin, opts: { chatId?: number | null; botId?: number | null } = {}) => {
     const superAdmin = hasGlobalScope(admin);
+    const showBotInfo = isSuperAdmin(admin);
     const chatId = opts.chatId ?? null;
     const botId = opts.botId ?? null;
     return db.query(
-      `SELECT g.*, b.name AS bot_name, b.username AS bot_username,
+      `SELECT g.*, ${showBotInfo ? 'b.name' : 'NULL::text'} AS bot_name, ${showBotInfo ? 'b.username' : 'NULL::text'} AS bot_username,
          t.name AS template_name, t.is_active AS template_active,
          (SELECT count(*) FROM memberships m JOIN members mb ON mb.telegram_id = m.telegram_id
           WHERE m.chat_id = g.chat_id AND m.status = 'joined' AND m.deleted_at IS NULL AND mb.deleted_at IS NULL) AS joined_count,

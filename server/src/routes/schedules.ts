@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
 import { buildVars, render, TEXT_LIMIT } from '../format.js';
-import { canAccessGroup, canAccessTemplate, hasGlobalScope } from '../rbac.js';
+import { canAccessGroup, canAccessTemplate, hasGlobalScope, isSuperAdmin } from '../rbac.js';
 import { VOICE_EFFECTS } from '../voiceChanger.js';
 import { ApiError, idParam, type Deps } from './common.js';
 import { canUseVoice } from './voices.js';
@@ -32,8 +32,10 @@ const createScheduleSchema = z
   });
 
 export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
-  const select = `
-    SELECT s.*, g.title AS group_title, b.name AS bot_name, b.username AS bot_username,
+  const selectSql = (showBotInfo: boolean) => `
+    SELECT s.*, g.title AS group_title,
+      ${showBotInfo ? 'b.name' : 'NULL::text'} AS bot_name,
+      ${showBotInfo ? 'b.username' : 'NULL::text'} AS bot_username,
       t.name AS template_name, a.username AS created_by_username,
       v.duration_sec AS voice_duration_sec
     FROM scheduled_messages s
@@ -47,15 +49,16 @@ export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
   app.get('/schedules', { config: { permission: 'schedules:read' } }, (req) => {
     const admin = req.admin!;
     const { botId } = z.object({ botId: z.coerce.number().int().optional() }).parse(req.query);
+    const sql = selectSql(isSuperAdmin(admin));
     if (hasGlobalScope(admin)) {
       return db.query(
-        `${select} WHERE s.deleted_at IS NULL AND ($1::integer IS NULL OR s.bot_id = $1)
+        `${sql} WHERE s.deleted_at IS NULL AND ($1::integer IS NULL OR s.bot_id = $1)
          ORDER BY s.scheduled_at DESC, s.id DESC LIMIT 200`,
         [botId ?? null],
       );
     }
     return db.query(
-      `${select}
+      `${sql}
        WHERE s.deleted_at IS NULL
          AND g.is_approved = true
          AND ($2::integer IS NULL OR s.bot_id = $2)
@@ -134,7 +137,7 @@ export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
       ],
     );
 
-    const row = await db.one(`${select} WHERE s.id = $1`, [created!.id]);
+    const row = await db.one(`${selectSql(isSuperAdmin(admin))} WHERE s.id = $1`, [created!.id]);
     await recordAudit(db, req, {
       action: 'schedule.created',
       category: 'schedules',
@@ -178,7 +181,7 @@ export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
       throw new ApiError(409, 'Only pending scheduled messages can be cancelled');
     }
     await db.query(`UPDATE scheduled_messages SET status = 'cancelled', updated_at = now() WHERE id = $1`, [id]);
-    const updated = await db.one(`${select} WHERE s.id = $1`, [id]);
+    const updated = await db.one(`${selectSql(isSuperAdmin(req.admin!))} WHERE s.id = $1`, [id]);
     await recordAudit(db, req, {
       action: 'schedule.cancelled',
       category: 'schedules',

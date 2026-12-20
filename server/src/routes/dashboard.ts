@@ -13,20 +13,10 @@ function validTimeZone(tz: string) {
 }
 
 export function dashboardRoutes(app: FastifyInstance, { db, bots, config }: Deps) {
-  app.get('/status', { config: { authenticated: true } }, async (req) => {
-    const admin = req.admin!;
-    const rows = hasGlobalScope(admin)
-      ? await db.query<{ id: number; name: string; username: string | null; is_active: boolean }>(
-          'SELECT id, name, username, is_active FROM bots WHERE deleted_at IS NULL ORDER BY id ASC',
-        )
-      : await db.query<{ id: number; name: string; username: string | null; is_active: boolean }>(
-          `SELECT DISTINCT b.id, b.name, b.username, b.is_active
-           FROM bots b
-           JOIN groups g ON g.bot_id = b.id AND g.deleted_at IS NULL AND g.is_approved = true
-           JOIN admin_groups ag ON ag.chat_id = g.chat_id AND ag.admin_id = $1
-           WHERE b.deleted_at IS NULL ORDER BY b.id ASC`,
-          [admin.id],
-        );
+  app.get('/status', { config: { permission: 'bots:manage' } }, async () => {
+    const rows = await db.query<{ id: number; name: string; username: string | null; is_active: boolean }>(
+      'SELECT id, name, username, is_active FROM bots WHERE deleted_at IS NULL ORDER BY id ASC',
+    );
 
     const states = rows.map((r) => {
       const s = bots.runtimeState(r.id);
@@ -35,7 +25,7 @@ export function dashboardRoutes(app: FastifyInstance, { db, bots, config }: Deps
     const onlineBots = states.filter((s) => s.isActive && s.connected);
     const primary = onlineBots[0] ?? states[0];
 
-    const base = {
+    return {
       connected: onlineBots.length > 0,
       bot: primary?.bot ?? (primary?.username ? { id: primary.id, username: primary.username, name: primary.name } : null),
       error: onlineBots.length > 0 ? null : (primary?.error ?? (rows.length ? 'No bots online' : 'No Telegram bots added yet')),
@@ -44,10 +34,6 @@ export function dashboardRoutes(app: FastifyInstance, { db, bots, config }: Deps
         active: rows.filter((r) => r.is_active).length,
         online: onlineBots.length,
       },
-    };
-    if (!isSuperAdmin(admin)) return base;
-    return {
-      ...base,
       mode: config.BOT_MODE,
       database: config.DATABASE_URL ? 'PostgreSQL' : 'Embedded (PGlite)',
       privacyText: config.PRIVACY_TEXT,
@@ -249,7 +235,8 @@ export function dashboardRoutes(app: FastifyInstance, { db, bots, config }: Deps
       f.params,
     );
     const items = await db.query(
-      `SELECT l.id, l.bot_id, b.username AS bot_username, b.name AS bot_name,
+      `SELECT l.id, l.bot_id,
+         ${isSuperAdmin(admin) ? 'b.username AS bot_username, b.name AS bot_name' : 'NULL::text AS bot_username, NULL::text AS bot_name'},
          ${showDetails ? 'l.telegram_id, m.first_name, m.last_name, m.username' : 'm.ref_id AS telegram_id, m.first_name, NULL::text AS last_name, NULL::text AS username'},
          l.chat_id, l.template_id, l.template_name, l.kind, l.status, l.detail, l.created_at, g.title AS group_title
        FROM message_logs l

@@ -56,9 +56,25 @@ export function useTheme() {
   return { dark, toggle };
 }
 
-export const useStatus = () => useQuery({ queryKey: ['status'], queryFn: () => api<Status>('/status'), refetchInterval: 10_000 });
+export const useStatus = () => {
+  const { isSuperAdmin } = useAuth();
+  return useQuery({
+    queryKey: ['status'],
+    queryFn: () => api<Status>('/status'),
+    refetchInterval: 10_000,
+    enabled: isSuperAdmin,
+  });
+};
 
-export const useBots = () => useQuery({ queryKey: ['bots'], queryFn: () => api<BotAccount[]>('/bots'), refetchInterval: 10_000 });
+export const useBots = () => {
+  const { isSuperAdmin } = useAuth();
+  return useQuery({
+    queryKey: ['bots'],
+    queryFn: () => api<BotAccount[]>('/bots'),
+    refetchInterval: 10_000,
+    enabled: isSuperAdmin,
+  });
+};
 
 export const useUnread = () =>
   useQuery({
@@ -160,7 +176,7 @@ function Sidebar({ onNavigate, onLogout, id }: { onNavigate?: () => void; onLogo
         ))}
       </nav>
       <div className="space-y-2 border-t border-line pt-2.5">
-        <BotChip onNavigate={onNavigate} />
+        {isSuperAdmin && <BotChip onNavigate={onNavigate} />}
         <div className="flex items-center gap-2 rounded-xl border border-line bg-surface px-2.5 py-2">
           <div className="min-w-0 flex-1">
             <p className="truncate text-xs font-semibold leading-tight">{user.username}</p>

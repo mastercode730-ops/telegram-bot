@@ -8,6 +8,7 @@ import {
   canAccessMember,
   canViewMemberDetails,
   hasGlobalScope,
+  isSuperAdmin,
   resolveMemberTelegramId,
   type AuthAdmin,
 } from '../rbac.js';
@@ -288,7 +289,8 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
       LEFT JOIN member_bots mb ON mb.bot_id = c.bot_id AND mb.telegram_id = m.telegram_id ${f.where()}`;
     const total = await db.one<{ n: number }>(`SELECT count(*) AS n ${from}`, f.params);
     const items = await db.query(
-      `SELECT c.bot_id, b.name AS bot_name, b.username AS bot_username,
+      `SELECT c.bot_id,
+         ${isSuperAdmin(admin) ? 'b.name AS bot_name, b.username AS bot_username' : 'NULL::text AS bot_name, NULL::text AS bot_username'},
          NULLIF(c.group_key, 0) AS group_chat_id, cg.title AS group_title,
          ${
            showDetails
@@ -370,7 +372,11 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
       too_large: Number(r.file_size ?? 0) > MAX_DOWNLOAD,
     }));
     return {
-      bot: botRow ? { id: botRow.id, name: botRow.name, username: botRow.username } : null,
+      bot: botRow
+        ? isSuperAdmin(req.admin!)
+          ? { id: botRow.id, name: botRow.name, username: botRow.username }
+          : { id: botRow.id, name: null, username: null }
+        : null,
       group: groupRow ? { chat_id: Number(groupRow.chat_id), title: groupRow.title } : null,
       member,
       messages,

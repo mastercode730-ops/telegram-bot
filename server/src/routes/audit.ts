@@ -21,10 +21,13 @@ const auditQuery = z.object({
   to: dateString,
 });
 
-function buildAuditFilters(q: z.infer<typeof auditQuery>, includeTelegram: boolean) {
+function buildAuditFilters(q: z.infer<typeof auditQuery>, isSuper: boolean) {
   const f = filters();
   f.add(`actor_role IN ('super_admin', 'manager', 'admin') AND actor_id IS NOT NULL AND action <> 'auth.login_failed' AND ?::boolean`, true);
-  if (!includeTelegram) f.add(`category <> ?`, 'telegram');
+  if (!isSuper) {
+    f.add(`category <> ?`, 'telegram');
+    f.add(`category <> ?`, 'bots');
+  }
   if (q.category) f.add('category = ?', q.category);
   if (q.role) f.add('actor_role = ?', q.role);
   if (q.actor) f.add('actor_username = ?', q.actor);

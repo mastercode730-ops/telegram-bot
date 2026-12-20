@@ -597,19 +597,19 @@ test('RBAC: Admin sees only assigned groups/templates, personal details stay hid
   assert.equal(login.body.canScheduleMessages, true);
   const adminCookie = String(login.res.headers['set-cookie']).split(';')[0];
 
-  // Basic status hides system-level configuration from Admin.
+  // Bot status & bot list are strictly Super Admin only (403 for Admin).
   const adminStatus = await request('GET', '/status', undefined, adminCookie);
-  assert.equal(adminStatus.status, 200);
-  assert.equal(adminStatus.body.connected, true);
-  assert.equal('mode' in adminStatus.body, false);
-  assert.equal('database' in adminStatus.body, false);
-  assert.equal('privacyText' in adminStatus.body, false);
+  assert.equal(adminStatus.status, 403);
+  const adminBots = await request('GET', '/bots', undefined, adminCookie);
+  assert.equal(adminBots.status, 403);
 
   // 1. Group scoping & limits: staff1 (max_groups=1) already has GROUP (-100123), so adding another is blocked (403);
   //    staff1 CANNOT toggle autoApprove, approve/leave, or delete groups, nor refresh/link an unassigned group.
   const staffGroups = await request('GET', '/groups', undefined, adminCookie);
   assert.equal(staffGroups.status, 200);
   assert.deepEqual(staffGroups.body.map((g: any) => g.chat_id), [GROUP.id]);
+  assert.equal(staffGroups.body[0].bot_name, null);
+  assert.equal(staffGroups.body[0].bot_username, null);
   assert.equal((await request('POST', '/groups', { chat: '-100777' }, adminCookie)).status, 403);
   assert.equal((await request('PATCH', `/groups/${GROUP.id}`, { autoApprove: true }, adminCookie)).status, 403);
   assert.equal((await request('POST', `/groups/-100500/refresh`, undefined, adminCookie)).status, 403);
@@ -1441,11 +1441,9 @@ test('multi-admin multi-bot: assigned bots require owner Telegram @username to a
   assert.deepEqual(rowA.bots.map((b: any) => b.id), [botA1.id, botA2.id]);
   assert.deepEqual(rowB.bots.map((b: any) => b.id), [botB1.id]);
 
-  // Bot list is strictly scoped: Client A only sees Bot A1 & A2; Client B only sees Bot B1.
-  const botsA = (await request('GET', '/bots', undefined, cookieA)).body;
-  const botsB = (await request('GET', '/bots', undefined, cookieB)).body;
-  assert.deepEqual(botsA.map((b: any) => b.id), [botA1.id, botA2.id]);
-  assert.deepEqual(botsB.map((b: any) => b.id), [botB1.id]);
+  // Bot list is strictly Super Admin only (403 for Clients/Admins).
+  assert.equal((await request('GET', '/bots', undefined, cookieA)).status, 403);
+  assert.equal((await request('GET', '/bots', undefined, cookieB)).status, 403);
 
   // Client A cannot manually add a group using Client B's bot (403).
   const stealBot = await request('POST', '/groups', { chat: '-100599', botId: botB1.id }, cookieA);
@@ -1769,7 +1767,7 @@ test('role hierarchy (Super Admin -> Manager -> Admin): Manager has no Bots acce
   assert.equal(meMgr.permissions.includes('settings:manage'), true, 'Manager must have settings:manage');
   assert.equal(meMgr.permissions.includes('groups:manage'), true);
 
-  // Bots management endpoints are strictly 403 for Manager; GET /bots returns non-sensitive info without token_hint.
+  // All Bots endpoints & /status are strictly 403 for Manager (zero bot info outside Super Admin).
   assert.equal(
     (await request('POST', '/bots', { name: 'Mgr Bot', token: '999999:BAD_TOKEN' }, mgrCookie)).status,
     403,
@@ -1777,20 +1775,24 @@ test('role hierarchy (Super Admin -> Manager -> Admin): Manager has no Bots acce
   assert.equal((await request('PATCH', '/bots/1', { name: 'Hacked' }, mgrCookie)).status, 403);
   assert.equal((await request('POST', '/bots/1/restart', undefined, mgrCookie)).status, 403);
   assert.equal((await request('DELETE', '/bots/1', undefined, mgrCookie)).status, 403);
-  const mgrBots = await request('GET', '/bots', undefined, mgrCookie);
-  assert.equal(mgrBots.status, 200);
-  assert.equal(mgrBots.body.every((b: any) => !('token_hint' in b)), true, 'Manager must not receive token_hint');
+  assert.equal((await request('GET', '/bots', undefined, mgrCookie)).status, 403);
+  assert.equal((await request('GET', '/status', undefined, mgrCookie)).status, 403);
 
-  // Status endpoint hides Super-Admin-only system fields (privacyText, database, mode) from Manager.
-  const mgrStatus = (await request('GET', '/status', undefined, mgrCookie)).body;
-  assert.equal('privacyText' in mgrStatus, false);
-  assert.equal('database' in mgrStatus, false);
-  assert.equal('mode' in mgrStatus, false);
+  // Groups, Users, and Audit logs hide all bot details & bot audit entries from Manager.
+  const mgrGroups = (await request('GET', '/groups', undefined, mgrCookie)).body;
+  assert.equal(
+    mgrGroups.every((g: any) => g.bot_name === null && g.bot_username === null),
+    true,
+    'Manager must not receive bot_name or bot_username on groups',
+  );
+  const mgrBotAudit = (await request('GET', '/audit-logs?category=bots', undefined, mgrCookie)).body;
+  assert.equal(mgrBotAudit.items.length, 0, 'Manager must not see bots audit logs');
 
-  // Users hierarchy: Manager ONLY sees Admin accounts, cannot create/promote/edit/delete Super Admin or Manager.
+  // Users hierarchy: Manager ONLY sees Admin accounts (with bots hidden), cannot create/promote/edit/delete Super Admin or Manager.
   const mgrUsers = (await request('GET', '/users', undefined, mgrCookie)).body;
   assert.ok(mgrUsers.length > 0);
   assert.equal(mgrUsers.every((u: any) => u.role === 'admin'), true, 'Manager must only list Admin accounts');
+  assert.equal(mgrUsers.every((u: any) => Array.isArray(u.bots) && u.bots.length === 0), true, 'Manager must not receive bots on user rows');
 
   assert.equal(
     (await request('POST', '/users', { username: 'rogue_super', password: 'password123', role: 'super_admin' }, mgrCookie)).status,

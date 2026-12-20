@@ -835,11 +835,15 @@ export default function Users() {
             )}
             {account.role === 'admin' && (
               <>
-                <Badge tone={(account.bots?.length ?? 0) > 0 ? 'blue' : 'gray'}>
-                  Bots: {account.bots?.length ?? 0}
-                </Badge>
-                {(account.bots?.length ?? 0) > 0 && !account.telegram_username && (
-                  <Badge tone="amber">Set Telegram @username</Badge>
+                {isSuperAdmin && (
+                  <>
+                    <Badge tone={(account.bots?.length ?? 0) > 0 ? 'blue' : 'gray'}>
+                      Bots: {account.bots?.length ?? 0}
+                    </Badge>
+                    {(account.bots?.length ?? 0) > 0 && !account.telegram_username && (
+                      <Badge tone="amber">Set Telegram @username</Badge>
+                    )}
+                  </>
                 )}
                 <Badge tone={(account.group_ids?.length ?? 0) >= account.max_groups ? 'amber' : 'gray'}>
                   Groups: {account.group_ids?.length ?? 0} / {account.max_groups}
@@ -874,7 +878,7 @@ export default function Users() {
                 {' · '}
                 {account.telegram_id && `TG ID ${account.telegram_id} · `}
                 {account.telegram_username && `Telegram @${account.telegram_username} · `}
-                {assignedBotNames && `Bots: ${assignedBotNames} · `}
+                {isSuperAdmin && assignedBotNames && `Bots: ${assignedBotNames} · `}
                 {assignedGroupNames ? `Assigned: ${assignedGroupNames}` : 'No groups assigned yet'}
                 {(account.template_ids?.length ?? 0) > 0 &&
                   ` · ${account.template_ids.length} shared template${account.template_ids.length === 1 ? '' : 's'}`}

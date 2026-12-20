@@ -217,7 +217,7 @@ export default function AuditLogs() {
 
         <select className="field sm:w-auto" aria-label="Category" value={get('category')} onChange={(e) => set({ category: e.target.value })}>
           <option value="">All categories</option>
-          {CATEGORIES.filter((c) => isSuperAdmin || c.value !== 'telegram').map((c) => (
+          {CATEGORIES.filter((c) => isSuperAdmin || (c.value !== 'telegram' && c.value !== 'bots')).map((c) => (
             <option key={c.value} value={c.value}>
               {c.label}
             </option>

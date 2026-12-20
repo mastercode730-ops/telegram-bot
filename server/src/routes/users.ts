@@ -40,7 +40,7 @@ const roleSchema = z.enum(ROLES);
 const maxGroupsSchema = z.coerce.number().int().min(0, 'Group limit cannot be negative').max(1000, 'Group limit is too large');
 const idListSchema = z.array(z.coerce.number().int()).max(1000);
 
-const SELECT_USERS = `
+const selectUsersSql = (includeBots: boolean) => `
   SELECT a.id, a.username, a.role, a.max_groups, a.can_view_member_details, a.can_schedule_messages, a.can_broadcast_groups, a.can_manage_group_templates, a.telegram_id, a.telegram_username, a.created_at,
     COALESCE((
       SELECT json_agg(ag.chat_id ORDER BY ag.assigned_at ASC)
@@ -57,11 +57,15 @@ const SELECT_USERS = `
       FROM manager_telegram_admins mta JOIN admins ta ON ta.id = mta.admin_id
       WHERE mta.manager_id = a.id AND ta.deleted_at IS NULL AND ta.role = 'admin'
     ), '[]') AS telegram_admin_ids,
-    COALESCE((
+    ${
+      includeBots
+        ? `COALESCE((
       SELECT json_agg(json_build_object('id', b.id, 'name', b.name, 'username', b.username) ORDER BY b.id ASC)
       FROM bots b
       WHERE b.owner_admin_id = a.id AND b.deleted_at IS NULL
-    ), '[]') AS bots
+    ), '[]')`
+        : `'[]'::json`
+    } AS bots
   FROM admins a
   WHERE a.deleted_at IS NULL
 `;
@@ -69,12 +73,14 @@ const SELECT_USERS = `
 const uniq = (ids: number[]) => [...new Set(ids)];
 
 export function userRoutes(app: FastifyInstance, { db }: Deps) {
-  const getUser = (id: number) => db.one<AdminUserRow>(`${SELECT_USERS} AND a.id = $1`, [id]);
+  const getUser = (id: number, includeBots: boolean) =>
+    db.one<AdminUserRow>(`${selectUsersSql(includeBots)} AND a.id = $1`, [id]);
 
   app.get('/users', { config: { permission: 'users:manage' } }, (req) => {
-    const scope = isSuperAdmin(req.admin!) ? '' : `AND a.role = 'admin'`;
+    const superAdmin = isSuperAdmin(req.admin!);
+    const scope = superAdmin ? '' : `AND a.role = 'admin'`;
     return db.query<AdminUserRow>(
-      `${SELECT_USERS} ${scope} ORDER BY CASE WHEN a.role = 'super_admin' THEN 0 WHEN a.role = 'manager' THEN 1 ELSE 2 END, a.created_at ASC, a.id ASC`,
+      `${selectUsersSql(superAdmin)} ${scope} ORDER BY CASE WHEN a.role = 'super_admin' THEN 0 WHEN a.role = 'manager' THEN 1 ELSE 2 END, a.created_at ASC, a.id ASC`,
     );
   });
 
@@ -184,7 +190,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
         }
         return created.id;
       });
-      const createdUser = await getUser(createdId);
+      const createdUser = await getUser(createdId, isSuperAdmin(req.admin!));
       const isElevated = body.role === 'super_admin' || body.role === 'manager';
       await recordAudit(db, req, {
         action: 'user.created',
@@ -414,7 +420,7 @@ export function userRoutes(app: FastifyInstance, { db }: Deps) {
       }
     }
 
-    const updatedUser = await getUser(id);
+    const updatedUser = await getUser(id, isSuperAdmin(req.admin!));
     const changes: string[] = [];
     if (body.role !== undefined) changes.push(`role=${body.role}`);
     if (body.password !== undefined) changes.push('password reset');

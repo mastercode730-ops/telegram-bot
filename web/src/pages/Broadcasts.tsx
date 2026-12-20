@@ -286,7 +286,7 @@ export default function Broadcasts() {
   const status = useStatus();
   const bots = useBots();
   const botList = bots.data ?? [];
-  const { can } = useAuth();
+  const { can, isSuperAdmin } = useAuth();
   const canWrite = can('broadcasts:write');
   const canDelete = can('broadcasts:delete');
 
@@ -543,7 +543,7 @@ export default function Broadcasts() {
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-xs font-semibold text-ink">{g.title}</p>
                           <p className="truncate text-[11px] text-muted">
-                            {g.bot_username ? `@${g.bot_username}` : g.type}
+                            {isSuperAdmin && g.bot_username ? `@${g.bot_username}` : g.type}
                           </p>
                         </div>
                       </button>

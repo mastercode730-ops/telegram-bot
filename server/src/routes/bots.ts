@@ -3,7 +3,6 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
 import { decryptToken, encryptToken, maskToken } from '../crypto.js';
-import { isManager, isSuperAdmin } from '../rbac.js';
 import { createApi, describeError, type BotInfo } from '../telegram.js';
 import { ApiError, idParam, type Deps } from './common.js';
 
@@ -72,95 +71,19 @@ export function botRoutes(app: FastifyInstance, { db, config, bots, verifyBotTok
     };
   }
 
-  app.get('/bots', { config: { authenticated: true } }, async (req) => {
-    const admin = req.admin!;
-    if (isSuperAdmin(admin)) {
-      const rows = await db.query<BotDbRow>(
-        `SELECT b.*, a.username AS owner_username, a.telegram_username AS owner_telegram_username,
-           (SELECT count(*) FROM groups g WHERE g.bot_id = b.id AND g.deleted_at IS NULL) AS group_count,
-           (SELECT count(DISTINCT cm.telegram_id) FROM chat_messages cm
-            JOIN members m ON m.telegram_id = cm.telegram_id AND m.deleted_at IS NULL
-            WHERE cm.bot_id = b.id AND cm.deleted_at IS NULL) AS chat_count
-         FROM bots b
-         LEFT JOIN admins a ON a.id = b.owner_admin_id AND a.deleted_at IS NULL
-         WHERE b.deleted_at IS NULL
-         ORDER BY b.id ASC`,
-      );
-      return rows.map(formatSuperRow);
-    }
-
-    // Managers get a minimal non-sensitive bot list (for group/inbox filters & connecting groups) with NO tokens or management access.
-    if (isManager(admin)) {
-      const rows = await db.query<{
-        id: number;
-        name: string;
-        username: string | null;
-        first_name: string | null;
-        is_active: boolean;
-      }>('SELECT id, name, username, first_name, is_active FROM bots WHERE deleted_at IS NULL ORDER BY id ASC');
-      return rows.map((r) => {
-        const state = bots.runtimeState(r.id);
-        return {
-          id: r.id,
-          name: r.name,
-          username: state.bot?.username ?? r.username,
-          first_name: state.bot?.name ?? r.first_name,
-          is_active: r.is_active,
-          connected: r.is_active && state.connected,
-        };
-      });
-    }
-
-    // Admins only see bots assigned to them, bots linked to their approved groups,
-    // or shared (unassigned) active bots when they have no dedicated bots of their own.
-    const rows = await db.query<{
-      id: number;
-      name: string;
-      username: string | null;
-      first_name: string | null;
-      is_active: boolean;
-      owner_admin_id: number | null;
-    }>(
-      admin.max_groups > 0
-        ? `SELECT DISTINCT b.id, b.name, b.username, b.first_name, b.is_active, b.owner_admin_id
-           FROM bots b
-           WHERE b.deleted_at IS NULL AND (
-             b.owner_admin_id = $1
-             OR EXISTS (
-               SELECT 1 FROM groups g JOIN admin_groups ag ON ag.chat_id = g.chat_id AND ag.admin_id = $1
-               WHERE g.bot_id = b.id AND g.deleted_at IS NULL AND g.is_approved = true
-             )
-             OR (
-               b.owner_admin_id IS NULL
-               AND b.is_active = true
-               AND NOT EXISTS (SELECT 1 FROM bots ob WHERE ob.owner_admin_id = $1 AND ob.deleted_at IS NULL)
-             )
-           )
-           ORDER BY b.id ASC`
-        : `SELECT DISTINCT b.id, b.name, b.username, b.first_name, b.is_active, b.owner_admin_id
-           FROM bots b
-           WHERE b.deleted_at IS NULL AND (
-             b.owner_admin_id = $1
-             OR EXISTS (
-               SELECT 1 FROM groups g JOIN admin_groups ag ON ag.chat_id = g.chat_id AND ag.admin_id = $1
-               WHERE g.bot_id = b.id AND g.deleted_at IS NULL AND g.is_approved = true
-             )
-           )
-           ORDER BY b.id ASC`,
-      [admin.id],
+  app.get('/bots', { config: { permission: 'bots:manage' } }, async () => {
+    const rows = await db.query<BotDbRow>(
+      `SELECT b.*, a.username AS owner_username, a.telegram_username AS owner_telegram_username,
+         (SELECT count(*) FROM groups g WHERE g.bot_id = b.id AND g.deleted_at IS NULL) AS group_count,
+         (SELECT count(DISTINCT cm.telegram_id) FROM chat_messages cm
+          JOIN members m ON m.telegram_id = cm.telegram_id AND m.deleted_at IS NULL
+          WHERE cm.bot_id = b.id AND cm.deleted_at IS NULL) AS chat_count
+       FROM bots b
+       LEFT JOIN admins a ON a.id = b.owner_admin_id AND a.deleted_at IS NULL
+       WHERE b.deleted_at IS NULL
+       ORDER BY b.id ASC`,
     );
-    return rows.map((r) => {
-      const state = bots.runtimeState(r.id);
-      return {
-        id: r.id,
-        name: r.name,
-        username: state.bot?.username ?? r.username,
-        first_name: state.bot?.name ?? r.first_name,
-        is_active: r.is_active,
-        owner_admin_id: r.owner_admin_id ?? null,
-        connected: r.is_active && state.connected,
-      };
-    });
+    return rows.map(formatSuperRow);
   });
 
   app.post('/bots', { config: { permission: 'bots:manage' } }, async (req) => {

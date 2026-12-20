@@ -154,20 +154,20 @@ function GroupBrandingModal({
                 <b className="text-ink">{group.title}</b> as clickable text — tapping it opens your bot privately without showing{' '}
                 {botUsername ? `@${botUsername}` : 'the bot username'}.
               </p>
-              {botDeepLink && (
-                <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    onClick={() =>
-                      setPinnedText((prev) =>
-                        `${prev}${prev && !prev.endsWith('\n') ? '\n' : ''}<a href="{bot_link}"><b>${group.title}</b></a>`,
-                      )
-                    }
-                  >
-                    + Insert masked group link
-                  </Button>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    setPinnedText((prev) =>
+                      `${prev}${prev && !prev.endsWith('\n') ? '\n' : ''}<a href="{bot_link}"><b>${group.title}</b></a>`,
+                    )
+                  }
+                >
+                  + Insert masked group link
+                </Button>
+                {botDeepLink && (
                   <Button
                     type="button"
                     size="sm"
@@ -180,8 +180,8 @@ function GroupBrandingModal({
                   >
                     Copy deep link
                   </Button>
-                </div>
-              )}
+                )}
+              </div>
             </div>
 
             <MessageInput

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { recordAudit } from '../audit.js';
 import type { Broadcaster } from '../broadcaster.js';
 import { buildVars, render, TEXT_LIMIT } from '../format.js';
-import { canAccessGroup, canAccessTemplate, hasGlobalScope, type AuthAdmin } from '../rbac.js';
+import { canAccessGroup, canAccessTemplate, hasGlobalScope, isSuperAdmin, type AuthAdmin } from '../rbac.js';
 import { VOICE_EFFECTS } from '../voiceChanger.js';
 import { ApiError, idParam, type Deps } from './common.js';
 import { canUseVoice } from './voices.js';
@@ -72,14 +72,15 @@ export function broadcastRoutes(app: FastifyInstance, { db }: Deps, broadcaster:
 
   const selectBroadcast = (admin: AuthAdmin, botFilter: number | null, singleId?: number) => {
     const superAdmin = hasGlobalScope(admin);
+    const showBotInfo = isSuperAdmin(admin);
     const deliveriesSub = `COALESCE((
       SELECT json_agg(json_build_object(
         'id', d.id,
         'chat_id', d.chat_id,
         'group_title', g.title,
         'bot_id', d.bot_id,
-        'bot_username', b.username,
-        'bot_name', b.name,
+        'bot_username', ${showBotInfo ? 'b.username' : 'NULL::text'},
+        'bot_name', ${showBotInfo ? 'b.name' : 'NULL::text'},
         'status', d.status,
         'tg_message_id', d.tg_message_id,
         'detail', d.detail,
