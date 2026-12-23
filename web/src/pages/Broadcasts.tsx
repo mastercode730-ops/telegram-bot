@@ -6,8 +6,6 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  ImagePlus,
-  LoaderCircle,
   Megaphone,
   Mic,
   Pin,
@@ -15,11 +13,11 @@ import {
   Send,
   Sparkles,
   Trash2,
-  X,
   XCircle,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useRef, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
+import { ImageUpload } from '../components/ImageUpload';
 import { useBots, useStatus } from '../components/Layout';
 import { MessageInput } from '../components/MessageInput';
 import { MessagePreview, visibleLength } from '../components/MessagePreview';
@@ -60,62 +58,6 @@ function nextOccurrenceAt(hour: number, minute = 0) {
   d.setHours(hour, minute, 0, 0);
   if (d.getTime() <= Date.now() + 60_000) d.setDate(d.getDate() + 1);
   return toLocalDateTimeInput(d);
-}
-
-function ImageUpload({ imageId, onChange }: { imageId: number | null; onChange: (id: number | null) => void }) {
-  const toast = useToast();
-  const input = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
-  const [over, setOver] = useState(false);
-
-  async function upload(file?: File) {
-    if (!file) return;
-    if (!['image/jpeg', 'image/png'].includes(file.type)) return toast.error('Only JPG and PNG images are supported');
-    if (file.size > 5 * 1024 * 1024) return toast.error('The image must be 5 MB or smaller');
-    setBusy(true);
-    try {
-      const body = new FormData();
-      body.append('file', file);
-      onChange((await api<{ id: number }>('/images', { method: 'POST', body })).id);
-    } catch (err) {
-      toast.error(err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <>
-      <input ref={input} type="file" accept="image/jpeg,image/png" hidden onChange={(e) => (upload(e.target.files?.[0]), (e.target.value = ''))} />
-      {imageId ? (
-        <motion.div initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} className="relative overflow-hidden rounded-xl border border-line">
-          <img src={apiUrl(`/images/${imageId}`)} alt="Broadcast attachment" className="max-h-52 w-full object-cover" />
-          <div className="absolute top-2 right-2 flex gap-2">
-            <Button variant="secondary" size="sm" loading={busy} onClick={() => input.current?.click()}>
-              Replace
-            </Button>
-            <Button variant="secondary" size="sm" icon={X} aria-label="Remove image" onClick={() => onChange(null)} />
-          </div>
-        </motion.div>
-      ) : (
-        <button
-          type="button"
-          onClick={() => input.current?.click()}
-          onDragOver={(e) => (e.preventDefault(), setOver(true))}
-          onDragLeave={() => setOver(false)}
-          onDrop={(e) => (e.preventDefault(), setOver(false), upload(e.dataTransfer.files[0]))}
-          className={cx(
-            'flex w-full flex-col items-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-6 transition-all',
-            over ? 'scale-[1.01] border-accent bg-accent-soft' : 'border-line hover:border-accent hover:bg-subtle/60',
-          )}
-        >
-          {busy ? <LoaderCircle className="size-6 animate-spin text-accent" /> : <ImagePlus className="size-6 text-accent" />}
-          <span className="text-sm font-medium">{busy ? 'Uploading…' : 'Drop an image here, or click to choose'}</span>
-          <span className="text-xs text-muted">Optional · JPG or PNG, up to 5 MB</span>
-        </button>
-      )}
-    </>
-  );
 }
 
 function BroadcastRow({

@@ -5,7 +5,6 @@ import {
   ChevronDown,
   ImagePlus,
   Link2,
-  LoaderCircle,
   MessageSquareText,
   Plus,
   Save,
@@ -15,11 +14,11 @@ import {
   Sparkles,
   Tag,
   Trash2,
-  X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { ImageUpload } from '../components/ImageUpload';
 import { useBots, useStatus } from '../components/Layout';
 import { MessageInput } from '../components/MessageInput';
 import { MessagePreview, visibleLength } from '../components/MessagePreview';
@@ -113,66 +112,6 @@ const toForm = (t: Template): Form => ({
 
 function parseEmojiList(input: string): string[] {
   return [...new Set(input.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean))].slice(0, 24);
-}
-
-function ImageUpload({ imageId, onChange }: { imageId: number | null; onChange: (id: number | null) => void }) {
-  const toast = useToast();
-  const input = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
-  const [over, setOver] = useState(false);
-
-  async function upload(file?: File) {
-    if (!file) return;
-    if (!['image/jpeg', 'image/png'].includes(file.type)) return toast.error('Only JPG and PNG photos are supported');
-    if (file.size > 5 * 1024 * 1024) return toast.error('The photo must be 5 MB or smaller');
-    setBusy(true);
-    try {
-      const body = new FormData();
-      body.append('file', file);
-      onChange((await api<{ id: number }>('/images', { method: 'POST', body })).id);
-    } catch (err) {
-      toast.error(err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <>
-      <input ref={input} type="file" accept="image/jpeg,image/png" hidden onChange={(e) => (upload(e.target.files?.[0]), (e.target.value = ''))} />
-      {imageId ? (
-        <motion.div initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} className="relative overflow-hidden rounded-xl border border-line">
-          <img src={apiUrl(`/images/${imageId}`)} alt="Attached photo" className="max-h-56 w-full object-cover" />
-          <div className="absolute top-2.5 right-2.5 flex gap-2">
-            <Button variant="secondary" size="sm" loading={busy} onClick={() => input.current?.click()}>
-              Change photo
-            </Button>
-            <Button variant="danger" size="sm" icon={X} aria-label="Remove photo" onClick={() => onChange(null)}>
-              Remove
-            </Button>
-          </div>
-        </motion.div>
-      ) : (
-        <button
-          type="button"
-          onClick={() => input.current?.click()}
-          onDragOver={(e) => (e.preventDefault(), setOver(true))}
-          onDragLeave={() => setOver(false)}
-          onDrop={(e) => (e.preventDefault(), setOver(false), upload(e.dataTransfer.files[0]))}
-          className={cx(
-            'flex w-full flex-col items-center gap-2 rounded-xl border-2 border-dashed px-4 py-7 transition-all',
-            over ? 'scale-[1.01] border-accent bg-accent-soft' : 'border-line hover:border-accent hover:bg-subtle/60',
-          )}
-        >
-          <span className="grid size-12 place-items-center rounded-2xl bg-accent-soft text-accent">
-            {busy ? <LoaderCircle className="size-6 animate-spin" /> : <ImagePlus className="size-6" />}
-          </span>
-          <span className="text-sm font-semibold">{busy ? 'Uploading photo…' : 'Click here to choose a photo'}</span>
-          <span className="text-xs text-muted">Optional · JPG or PNG (max 5 MB)</span>
-        </button>
-      )}
-    </>
-  );
 }
 
 function StepCard({
