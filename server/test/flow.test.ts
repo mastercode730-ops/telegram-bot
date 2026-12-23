@@ -5,6 +5,7 @@ import type { Update } from 'grammy/types';
 import { buildApp } from '../src/app.js';
 import { createSession, ensureAdmin, hashPassword } from '../src/auth.js';
 import { createBotManager, type BotManager } from '../src/botManager.js';
+import { createBroadcaster } from '../src/broadcaster.js';
 import { loadConfig } from '../src/config.js';
 import { openDb, type Db } from '../src/db.js';
 import { buildVars, render } from '../src/format.js';
@@ -2724,4 +2725,26 @@ test('multi-group scheduling: creates schedules for multiple groups at once, agg
     );
     assert.equal(blocked.status, 403);
   }
+
+  // Concurrent broadcaster.runOne() + broadcaster.kick() must NEVER double-send to any group
+  const bcInsert = await db.one<{ id: number }>(
+    `INSERT INTO broadcasts (title, body, total_groups, created_by_admin_id)
+     VALUES ('Concurrency Check', 'Single delivery only', $1, $2) RETURNING id`,
+    [targetIds.length, superRow.id],
+  );
+  assert.ok(bcInsert);
+  for (const cid of targetIds) {
+    const gRow = await db.one<{ bot_id: number }>('SELECT bot_id FROM groups WHERE chat_id = $1', [cid]);
+    await db.query('INSERT INTO broadcast_deliveries (broadcast_id, chat_id, bot_id) VALUES ($1, $2, $3)', [
+      bcInsert.id,
+      cid,
+      gRow?.bot_id ?? 1,
+    ]);
+  }
+  calls.length = 0;
+  const bcRunner = createBroadcaster(db, bots);
+  await Promise.all([bcRunner.runOne(bcInsert.id), bcRunner.kick(), bcRunner.runOne(bcInsert.id)]);
+  await bcRunner.stop();
+  const sentCalls = calls.filter((c) => c.method === 'sendMessage' && c.payload.text === 'Single delivery only');
+  assert.equal(sentCalls.length, targetIds.length, 'Each group must receive the broadcast exactly once');
 });

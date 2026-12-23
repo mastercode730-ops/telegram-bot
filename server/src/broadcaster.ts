@@ -31,8 +31,10 @@ export function createBroadcaster(db: Db, bots: BotManager) {
   let timer: NodeJS.Timeout | undefined;
   let running: Promise<void> | null = null;
   let stopped = false;
+  const inFlight = new Map<number, Promise<void>>();
+  const claimedDeliveries = new Set<number>();
 
-  async function processOne(broadcastId: number) {
+  async function processOneImpl(broadcastId: number) {
     const bc = await db.one<BroadcastRow>(
       `SELECT id, body, image_id, voice_id, voice_effect, buttons, disable_notification, pin_message
        FROM broadcasts
@@ -62,49 +64,66 @@ export function createBroadcaster(db: Db, bots: BotManager) {
 
     for (const d of deliveries) {
       if (stopped) return;
-      if (!d.is_approved) {
-        await db.query(
-          `UPDATE broadcast_deliveries SET status = 'failed', detail = 'Group is not approved by Super Admin', sent_at = now() WHERE id = $1`,
-          [d.id],
-        );
-        continue;
-      }
-
-      const managed = d.bot_id ? bots.get(d.bot_id) : bots.getPrimary();
-      if (!managed?.context.api || !managed.context.info) {
-        await db.query(
-          `UPDATE broadcast_deliveries SET status = 'failed', detail = 'Assigned bot is offline or paused', sent_at = now() WHERE id = $1`,
-          [d.id],
-        );
-        continue;
-      }
-
+      if (claimedDeliveries.has(d.id)) continue;
+      claimedDeliveries.add(d.id);
       try {
-        const res = await sendGroupPost(
-          db,
-          { botId: managed.id, api: managed.context.api, info: managed.context.info },
-          d.chat_id,
-          {
-            body: bc.body,
-            imageId: bc.image_id,
-            voiceId: bc.voice_id,
-            voiceEffect: bc.voice_effect,
-            variantIndex: d.delivery_idx,
-            buttons: Array.isArray(bc.buttons) ? bc.buttons : [],
-            disableNotification: bc.disable_notification,
-            pinMessage: bc.pin_message,
-          },
-          buildVars({}, d.group_title),
+        const current = await db.one<{ status: string; bc_status: string; bc_deleted: Date | null }>(
+          `SELECT d.status, b.status AS bc_status, b.deleted_at AS bc_deleted
+           FROM broadcast_deliveries d
+           JOIN broadcasts b ON b.id = d.broadcast_id
+           WHERE d.id = $1`,
+          [d.id],
         );
-        await db.query(
-          `UPDATE broadcast_deliveries SET status = 'sent', tg_message_id = $2, detail = NULL, sent_at = now() WHERE id = $1`,
-          [d.id, res.messageId],
-        );
-      } catch (err) {
-        await db.query(
-          `UPDATE broadcast_deliveries SET status = 'failed', detail = $2, sent_at = now() WHERE id = $1`,
-          [d.id, describeError(err).slice(0, 400)],
-        );
+        if (!current || current.status !== 'pending' || current.bc_deleted || current.bc_status === 'cancelled') {
+          continue;
+        }
+
+        if (!d.is_approved) {
+          await db.query(
+            `UPDATE broadcast_deliveries SET status = 'failed', detail = 'Group is not approved by Super Admin', sent_at = now() WHERE id = $1`,
+            [d.id],
+          );
+          continue;
+        }
+
+        const managed = d.bot_id ? bots.get(d.bot_id) : bots.getPrimary();
+        if (!managed?.context.api || !managed.context.info) {
+          await db.query(
+            `UPDATE broadcast_deliveries SET status = 'failed', detail = 'Assigned bot is offline or paused', sent_at = now() WHERE id = $1`,
+            [d.id],
+          );
+          continue;
+        }
+
+        try {
+          const res = await sendGroupPost(
+            db,
+            { botId: managed.id, api: managed.context.api, info: managed.context.info },
+            d.chat_id,
+            {
+              body: bc.body,
+              imageId: bc.image_id,
+              voiceId: bc.voice_id,
+              voiceEffect: bc.voice_effect,
+              variantIndex: d.delivery_idx,
+              buttons: Array.isArray(bc.buttons) ? bc.buttons : [],
+              disableNotification: bc.disable_notification,
+              pinMessage: bc.pin_message,
+            },
+            buildVars({}, d.group_title),
+          );
+          await db.query(
+            `UPDATE broadcast_deliveries SET status = 'sent', tg_message_id = $2, detail = NULL, sent_at = now() WHERE id = $1`,
+            [d.id, res.messageId],
+          );
+        } catch (err) {
+          await db.query(
+            `UPDATE broadcast_deliveries SET status = 'failed', detail = $2, sent_at = now() WHERE id = $1`,
+            [d.id, describeError(err).slice(0, 400)],
+          );
+        }
+      } finally {
+        claimedDeliveries.delete(d.id);
       }
     }
 
@@ -131,6 +150,16 @@ export function createBroadcaster(db: Db, bots: BotManager) {
        WHERE id = $1`,
       [bc.id, finalStatus, total, sent, failed],
     );
+  }
+
+  function processOne(broadcastId: number): Promise<void> {
+    const existing = inFlight.get(broadcastId);
+    if (existing) return existing;
+    const p = processOneImpl(broadcastId).finally(() => {
+      inFlight.delete(broadcastId);
+    });
+    inFlight.set(broadcastId, p);
+    return p;
   }
 
   async function tick() {
@@ -173,7 +202,7 @@ export function createBroadcaster(db: Db, bots: BotManager) {
     async stop() {
       stopped = true;
       clearInterval(timer);
-      await running;
+      await Promise.all([running, ...inFlight.values()]);
     },
   };
 }
