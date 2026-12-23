@@ -1541,6 +1541,13 @@ test('multi-admin multi-bot: assigned bots require owner Telegram @username to a
   assert.deepEqual(bobGroups.map((g: any) => g.chat_id), [-100506]);
   assert.equal((await request('GET', '/groups', undefined, cookieA)).body.length, 2);
 
+  // 7. Super Admin approving a held group on Client A's bot auto-assigns it to Client A (owner_admin_id).
+  const approveHeld = await request('POST', '/groups/-100505/approve');
+  assert.equal(approveHeld.status, 200);
+  const aliceAfterApprove = (await request('GET', '/groups', undefined, cookieA)).body;
+  assert.equal(aliceAfterApprove.some((g: any) => g.chat_id === -100505), true);
+  assert.equal((await request('GET', '/groups', undefined, cookieB)).body.some((g: any) => g.chat_id === -100505), false);
+
   // Audit logs record unauthorized_adder too.
   const auditRes = await request('GET', '/audit-logs?category=groups&pageSize=50');
   assert.ok(auditRes.body.items.some((i: any) => i.action === 'group.unauthorized_adder'));

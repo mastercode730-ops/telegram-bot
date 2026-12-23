@@ -64,6 +64,24 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
     return group;
   };
 
+  /** If a bot is owned by an active Admin account, automatically assign an approved group on that bot to its owner Admin. */
+  async function assignToBotOwnerIfAny(chatId: number, botId: number | null) {
+    if (!botId) return null;
+    const owner = await db.one<{ id: number; username: string }>(
+      `SELECT a.id, a.username
+       FROM bots b
+       JOIN admins a ON a.id = b.owner_admin_id
+       WHERE b.id = $1 AND b.deleted_at IS NULL AND a.deleted_at IS NULL AND a.role = 'admin'`,
+      [botId],
+    );
+    if (!owner) return null;
+    await db.query(
+      'INSERT INTO admin_groups (admin_id, chat_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+      [owner.id, chatId],
+    );
+    return owner;
+  }
+
   /** Reads the group's current details and the bot's permissions from Telegram. */
   async function sync(admin: AuthAdmin, ref: number | string, botId?: number | null, approve = false) {
     const { botId: resolvedBotId, api, info } = connectedBot(bots, botId);
@@ -111,6 +129,8 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
           'INSERT INTO admin_groups (admin_id, chat_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
           [admin.id, chat.id],
         );
+      } else {
+        await assignToBotOwnerIfAny(chat.id, resolvedBotId);
       }
     }
     return getGroup(admin, chat.id);
@@ -248,17 +268,18 @@ export function groupRoutes(app: FastifyInstance, { db, bots }: Deps) {
   // Super Admin ONLY: approve a group that was discovered in Telegram.
   app.post('/groups/:id/approve', { config: { permission: 'groups:manage' } }, async (req) => {
     const { id } = idParam.parse(req.params);
-    await getGroup(req.admin!, id);
+    const existing = await getGroup(req.admin!, id);
     await db.query('UPDATE groups SET is_approved = true, updated_at = now() WHERE chat_id = $1 AND deleted_at IS NULL', [id]);
+    const autoOwner = await assignToBotOwnerIfAny(id, existing.bot_id ?? null);
     const approved = await getGroup(req.admin!, id);
     await recordAudit(db, req, {
       action: 'group.approved',
       category: 'groups',
-      summary: `Approved Telegram group "${approved.title}"`,
+      summary: `Approved Telegram group "${approved.title}"${autoOwner ? ` and assigned to ${autoOwner.username}` : ''}`,
       targetType: 'group',
       targetId: id,
       targetLabel: approved.title,
-      meta: { botId: approved.bot_id },
+      meta: { botId: approved.bot_id, autoAssignedAdmin: autoOwner?.username ?? null },
     });
     return approved;
   });
