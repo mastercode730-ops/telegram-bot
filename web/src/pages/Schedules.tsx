@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, CalendarClock, Clock, Mic, Plus, Repeat, Sparkles, Trash2, Users, XCircle } from 'lucide-react';
+import { Bot, CalendarClock, Check, Clock, Mic, Plus, Repeat, Search, Sparkles, Trash2, Users, X, XCircle } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useBots } from '../components/Layout';
 import { MessageInput } from '../components/MessageInput';
 import { formatMessage } from '../components/MessagePreview';
 import { VoiceRecorder, formatDuration, voiceEffectLabel } from '../components/VoiceRecorder';
 import { useToast } from '../components/toast';
-import { Badge, Button, ConfirmButton, EmptyState, ErrorBox, Field, Modal, PageHeader, Skeleton, StatusBadge } from '../components/ui';
+import { Avatar, Badge, Button, ConfirmButton, cx, EmptyState, ErrorBox, Field, Modal, PageHeader, Skeleton, StatusBadge } from '../components/ui';
 import { api, apiUrl, query } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { dateTime } from '../lib/format';
@@ -47,7 +47,8 @@ function CreateScheduleModal({
   const client = useQueryClient();
   const approvedGroups = groups.filter((g) => g.is_approved);
 
-  const [chatId, setChatId] = useState<string>('');
+  const [selectedChatIds, setSelectedChatIds] = useState<number[]>([]);
+  const [groupSearch, setGroupSearch] = useState('');
   const [mode, setMode] = useState<'template' | 'custom' | 'voice'>('template');
   const [templateId, setTemplateId] = useState<string>('');
   const [customText, setCustomText] = useState('');
@@ -59,25 +60,50 @@ function CreateScheduleModal({
 
   useEffect(() => {
     if (!open) return;
-    if (!chatId && approvedGroups.length) setChatId(String(approvedGroups[0].chat_id));
+    if (selectedChatIds.length === 0 && approvedGroups.length) {
+      setSelectedChatIds([approvedGroups[0].chat_id]);
+    }
     if (!templateId && templates.length) setTemplateId(String(templates[0].id));
+    setGroupSearch('');
     setScheduledLocal(defaultScheduleDate());
   }, [open, approvedGroups.length, templates.length]);
 
+  const toggleGroup = (id: number) => {
+    setSelectedChatIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const filteredGroups = groupSearch.trim()
+    ? approvedGroups.filter((g) => g.title.toLowerCase().includes(groupSearch.trim().toLowerCase()))
+    : approvedGroups;
+
+  const allFilteredSelected =
+    filteredGroups.length > 0 && filteredGroups.every((g) => selectedChatIds.includes(g.chat_id));
+
+  const toggleAllFiltered = () => {
+    const filteredIds = filteredGroups.map((g) => g.chat_id);
+    if (allFilteredSelected) {
+      setSelectedChatIds((prev) => prev.filter((id) => !filteredIds.includes(id)));
+    } else {
+      setSelectedChatIds((prev) => [...new Set([...prev, ...filteredIds])]);
+    }
+  };
+
+  const chatIdsKey = [...selectedChatIds].sort((a, b) => a - b).join(',');
+
   const audience = useQuery({
-    queryKey: ['schedule-audience', chatId],
-    queryFn: () => api<{ total: number; reachable: number }>(`/schedules/audience${query({ chatId })}`),
-    enabled: open && Boolean(chatId),
+    queryKey: ['schedule-audience', chatIdsKey],
+    queryFn: () => api<{ total: number; reachable: number }>(`/schedules/audience${query({ chatIds: chatIdsKey })}`),
+    enabled: open && selectedChatIds.length > 0,
   });
 
   const create = useMutation({
     mutationFn: () => {
       const when = new Date(scheduledLocal);
       if (Number.isNaN(when.getTime())) throw new Error('Choose a valid date and time');
-      return api<ScheduledMessage>('/schedules', {
+      return api<{ count: number; items: ScheduledMessage[] }>('/schedules', {
         method: 'POST',
         body: {
-          chatId: Number(chatId),
+          chatIds: selectedChatIds,
           templateId: mode === 'template' ? Number(templateId) : null,
           customText: mode === 'template' ? '' : customText.trim(),
           voiceId,
@@ -87,13 +113,15 @@ function CreateScheduleModal({
         },
       });
     },
-    onSuccess: () => {
-      toast.success('Message scheduled');
+    onSuccess: (res) => {
+      const n = res?.count ?? selectedChatIds.length;
+      toast.success(n > 1 ? `Scheduled message for ${n} groups` : 'Message scheduled');
       setCustomText('');
       setVoiceId(null);
       setVoiceEffect('auto');
       setVoiceDuration(null);
       setRepeatMode('once');
+      setSelectedChatIds([]);
       client.invalidateQueries({ queryKey: ['schedules'] });
       onClose();
     },
@@ -106,26 +134,97 @@ function CreateScheduleModal({
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="Schedule group message">
+    <Modal open={open} onClose={onClose} title="Schedule group message" wide>
       <form onSubmit={submit} className="space-y-4">
-        <Field label="Target group" hint="All reachable members who joined this group will receive the message via the group's bot.">
-          <select className="field" aria-label="Target group" value={chatId} onChange={(e) => setChatId(e.target.value)} required>
-            <option value="">Choose a group…</option>
-            {approvedGroups.map((g) => (
-              <option key={g.chat_id} value={g.chat_id}>
-                {g.title}
-                {showBotName && (g.bot_username || g.bot_name) ? ` (@${g.bot_username ?? g.bot_name})` : ''}
-              </option>
-            ))}
-          </select>
+        <Field
+          label={`Target groups (${selectedChatIds.length} selected)`}
+          hint="Pick one or multiple groups. All reachable members who joined the selected groups will receive the message."
+        >
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {approvedGroups.length > 4 && (
+                <div className="relative min-w-44 flex-1">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted" />
+                  <input
+                    className="field py-1.5 pr-8 pl-8 text-xs"
+                    placeholder="Search groups…"
+                    aria-label="Search target groups"
+                    value={groupSearch}
+                    onChange={(e) => setGroupSearch(e.target.value)}
+                  />
+                  {groupSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setGroupSearch('')}
+                      aria-label="Clear group search"
+                      className="absolute top-1/2 right-2.5 -translate-y-1/2 text-muted hover:text-ink"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className="ml-auto flex items-center gap-1.5">
+                <Button type="button" variant="secondary" size="sm" onClick={toggleAllFiltered}>
+                  {allFilteredSelected ? 'Unselect shown' : `Select all (${filteredGroups.length})`}
+                </Button>
+                {selectedChatIds.length > 0 && (
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setSelectedChatIds([])}>
+                    Clear
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            <div className="grid max-h-52 gap-2 overflow-y-auto rounded-xl border border-line bg-subtle/25 p-2 sm:grid-cols-2">
+              {filteredGroups.map((g) => {
+                const checked = selectedChatIds.includes(g.chat_id);
+                return (
+                  <button
+                    key={g.chat_id}
+                    type="button"
+                    onClick={() => toggleGroup(g.chat_id)}
+                    className={cx(
+                      'flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-all',
+                      checked
+                        ? 'border-accent bg-accent-soft/70 ring-1 ring-accent/25'
+                        : 'border-line bg-surface hover:bg-subtle/60',
+                    )}
+                  >
+                    <span
+                      className={cx(
+                        'grid size-4.5 shrink-0 place-items-center rounded border transition-colors',
+                        checked ? 'border-accent bg-accent text-white' : 'border-line bg-surface',
+                      )}
+                    >
+                      {checked && <Check className="size-3" />}
+                    </span>
+                    <Avatar name={g.title} id={g.chat_id} className="size-7 text-[11px]" />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-semibold text-ink">{g.title}</p>
+                      {showBotName && (g.bot_username || g.bot_name) && (
+                        <p className="truncate text-[11px] text-muted">
+                          {g.bot_username ? `@${g.bot_username}` : g.bot_name}
+                        </p>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+              {filteredGroups.length === 0 && (
+                <p className="col-span-full py-4 text-center text-xs text-muted">No matching groups found.</p>
+              )}
+            </div>
+          </div>
         </Field>
 
-        {chatId && audience.data && (
+        {selectedChatIds.length > 0 && audience.data && (
           <div className="flex items-center gap-2.5 rounded-xl bg-subtle px-3.5 py-2.5 text-xs">
             <Users className="size-4 shrink-0 text-accent" />
             <span>
               <b>{audience.data.reachable}</b> reachable member{audience.data.reachable === 1 ? '' : 's'} out of{' '}
-              <b>{audience.data.total}</b> joined will receive this message.
+              <b>{audience.data.total}</b> joined across <b>{selectedChatIds.length}</b> selected group
+              {selectedChatIds.length === 1 ? '' : 's'} will receive this message.
             </span>
           </div>
         )}
@@ -298,7 +397,7 @@ function CreateScheduleModal({
             icon={CalendarClock}
             loading={create.isPending}
             disabled={
-              !chatId ||
+              selectedChatIds.length === 0 ||
               (mode === 'template'
                 ? !templateId
                 : mode === 'voice'
@@ -306,7 +405,7 @@ function CreateScheduleModal({
                   : !customText.trim() && !voiceId)
             }
           >
-            Schedule message
+            {selectedChatIds.length > 1 ? `Schedule for ${selectedChatIds.length} groups` : 'Schedule message'}
           </Button>
         </div>
       </form>

@@ -2665,3 +2665,63 @@ test('inbox message actions: edit, unsend/delete, and forward to groups & users 
   const afterEnd = await request('GET', `/calls/${roomId}/poll?role=guest&since=0`, undefined, '');
   assert.equal(afterEnd.body.ended, true);
 });
+
+test('multi-group scheduling: creates schedules for multiple groups at once, aggregates audience, and enforces per-group RBAC', async () => {
+  const superRow = await db.one<{ id: number }>("SELECT id FROM admins WHERE role = 'super_admin' AND deleted_at IS NULL ORDER BY id ASC LIMIT 1");
+  const staffRow = await db.one<{ id: number }>("SELECT id FROM admins WHERE role = 'admin' AND deleted_at IS NULL ORDER BY id ASC LIMIT 1");
+  assert.ok(superRow && staffRow);
+  const sToken = await createSession(db, superRow.id, 1);
+  const aToken = await createSession(db, staffRow.id, 1);
+  const sCookie = `session=${sToken}`;
+  const aCookie = `session=${aToken}`;
+
+  const approvedGroups = (await request('GET', '/groups', undefined, sCookie)).body.filter((g: any) => g.is_approved);
+  assert.ok(approvedGroups.length >= 2, 'Need at least 2 approved groups for multi-group scheduling test');
+  const targetIds = [approvedGroups[0].chat_id, approvedGroups[1].chat_id];
+
+  // Audience endpoint supports comma-separated chatIds
+  const aud = await request('GET', `/schedules/audience?chatIds=${targetIds.join(',')}`, undefined, sCookie);
+  assert.equal(aud.status, 200, JSON.stringify(aud.body));
+  assert.equal(typeof aud.body.total, 'number');
+  assert.equal(typeof aud.body.reachable, 'number');
+
+  // POST /schedules with chatIds creates one scheduled_messages row per selected group
+  const future = new Date(Date.now() + 60 * 60_000).toISOString();
+  const multiRes = await request(
+    'POST',
+    '/schedules',
+    {
+      chatIds: targetIds,
+      templateId: null,
+      customText: 'Multi-group scheduled announcement',
+      scheduledAt: future,
+      repeatMode: 'once',
+    },
+    sCookie,
+  );
+  assert.equal(multiRes.status, 200, JSON.stringify(multiRes.body));
+  assert.equal(multiRes.body.count, 2);
+  assert.deepEqual(
+    multiRes.body.items.map((r: any) => r.chat_id).sort((a: number, b: number) => a - b),
+    [...targetIds].sort((a: number, b: number) => a - b),
+  );
+
+  // Admin cannot include an unassigned group in chatIds (403, nothing created)
+  const adminGroups = (await request('GET', '/groups', undefined, aCookie)).body.map((g: any) => g.chat_id);
+  const unassigned = approvedGroups.find((g: any) => !adminGroups.includes(g.chat_id));
+  if (unassigned) {
+    const blocked = await request(
+      'POST',
+      '/schedules',
+      {
+        chatIds: [unassigned.chat_id],
+        templateId: null,
+        customText: 'Should be blocked',
+        scheduledAt: future,
+        repeatMode: 'once',
+      },
+      aCookie,
+    );
+    assert.equal(blocked.status, 403);
+  }
+});

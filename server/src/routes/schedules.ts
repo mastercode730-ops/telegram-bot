@@ -9,7 +9,8 @@ import { canUseVoice } from './voices.js';
 
 const createScheduleSchema = z
   .object({
-    chatId: z.coerce.number().int(),
+    chatId: z.coerce.number().int().optional(),
+    chatIds: z.array(z.coerce.number().int()).min(1, 'Select at least one group').max(200).optional(),
     templateId: z.number().int().nullable().default(null),
     customText: z.string().trim().max(8000).default(''),
     voiceId: z.number().int().nullable().default(null),
@@ -18,6 +19,9 @@ const createScheduleSchema = z
     repeatMode: z.enum(['once', 'daily']).default('once'),
   })
   .superRefine((v, ctx) => {
+    if (v.chatId === undefined && (!v.chatIds || v.chatIds.length === 0)) {
+      ctx.addIssue({ code: 'custom', message: 'Select at least one group' });
+    }
     if (v.templateId === null && !v.customText.trim() && v.voiceId === null) {
       ctx.addIssue({ code: 'custom', message: 'Choose a template, write a message, or attach a voice note' });
     }
@@ -69,21 +73,42 @@ export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
   });
 
   app.get('/schedules/audience', { config: { permission: 'schedules:read' } }, async (req) => {
-    const { chatId } = z.object({ chatId: z.coerce.number().int() }).parse(req.query);
-    if (!(await canAccessGroup(db, req.admin!, chatId))) {
-      throw new ApiError(403, 'You do not have access to this group');
+    const parsed = z
+      .object({
+        chatId: z.coerce.number().int().optional(),
+        chatIds: z.string().optional(),
+      })
+      .parse(req.query);
+
+    const ids: number[] = [];
+    if (parsed.chatIds) {
+      for (const part of parsed.chatIds.split(',')) {
+        const n = Number(part.trim());
+        if (Number.isInteger(n) && n !== 0) ids.push(n);
+      }
+    } else if (parsed.chatId !== undefined) {
+      ids.push(parsed.chatId);
     }
-    const grp = await db.one<{ bot_id: number | null }>('SELECT bot_id FROM groups WHERE chat_id = $1', [chatId]);
-    const botId = grp?.bot_id ?? bots.getPrimary()?.id ?? 0;
+    const uniqueIds = [...new Set(ids)];
+    if (!uniqueIds.length) {
+      return { total: 0, reachable: 0 };
+    }
+    for (const cid of uniqueIds) {
+      if (!(await canAccessGroup(db, req.admin!, cid))) {
+        throw new ApiError(403, 'You do not have access to this group');
+      }
+    }
+    const fallbackBotId = bots.getPrimary()?.id ?? 0;
     const row = await db.one<{ total: number; reachable: number }>(
       `SELECT
          count(*)::int AS total,
          count(*) FILTER (WHERE COALESCE(mb.reachability, m.reachability) = 'reachable')::int AS reachable
        FROM memberships x
+       JOIN groups g ON g.chat_id = x.chat_id AND g.deleted_at IS NULL
        JOIN members m ON m.telegram_id = x.telegram_id AND m.deleted_at IS NULL
-       LEFT JOIN member_bots mb ON mb.bot_id = $2 AND mb.telegram_id = m.telegram_id
-       WHERE x.chat_id = $1 AND x.status = 'joined' AND x.deleted_at IS NULL`,
-      [chatId, botId],
+       LEFT JOIN member_bots mb ON mb.bot_id = COALESCE(g.bot_id, $2) AND mb.telegram_id = m.telegram_id
+       WHERE x.chat_id = ANY($1::bigint[]) AND x.status = 'joined' AND x.deleted_at IS NULL`,
+      [uniqueIds, fallbackBotId],
     );
     return row ?? { total: 0, reachable: 0 };
   });
@@ -91,19 +116,29 @@ export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
   app.post('/schedules', { config: { permission: 'schedules:write' } }, async (req) => {
     const body = createScheduleSchema.parse(req.body);
     const admin = req.admin!;
+    const isMulti = Array.isArray(body.chatIds);
+    const targetChatIds = [...new Set(isMulti ? body.chatIds! : [body.chatId!])];
 
-    if (!(await canAccessGroup(db, admin, body.chatId))) {
-      throw new ApiError(403, 'You do not have access to schedule messages for this group');
+    if (!targetChatIds.length) {
+      throw new ApiError(400, 'Select at least one group');
     }
-    const group = await db.one<{ is_approved: boolean; bot_id: number | null }>(
-      'SELECT is_approved, bot_id FROM groups WHERE chat_id = $1 AND deleted_at IS NULL',
-      [body.chatId],
-    );
-    if (!group?.is_approved) {
-      throw new ApiError(400, 'Approve this group first before scheduling messages for it');
+
+    const targets: { chatId: number; botId: number }[] = [];
+    for (const cid of targetChatIds) {
+      if (!(await canAccessGroup(db, admin, cid))) {
+        throw new ApiError(403, 'You do not have access to schedule messages for one or more selected groups');
+      }
+      const group = await db.one<{ is_approved: boolean; bot_id: number | null; title: string }>(
+        'SELECT is_approved, bot_id, title FROM groups WHERE chat_id = $1 AND deleted_at IS NULL',
+        [cid],
+      );
+      if (!group?.is_approved) {
+        throw new ApiError(400, `Approve "${group?.title ?? cid}" first before scheduling messages for it`);
+      }
+      const botId = group.bot_id ?? bots.getPrimary()?.id;
+      if (!botId) throw new ApiError(400, `Group "${group.title}" is not linked to an active bot`);
+      targets.push({ chatId: cid, botId });
     }
-    const botId = group.bot_id ?? bots.getPrimary()?.id;
-    if (!botId) throw new ApiError(400, 'This group is not linked to an active bot');
 
     if (body.templateId !== null) {
       if (!(await canAccessTemplate(db, admin, body.templateId))) {
@@ -121,50 +156,64 @@ export function scheduleRoutes(app: FastifyInstance, { db, bots }: Deps) {
 
     const voiceEffect = body.voiceId !== null ? body.voiceEffect : 'original';
 
-    const created = await db.one<{ id: number }>(
-      `INSERT INTO scheduled_messages (bot_id, chat_id, template_id, custom_text, voice_id, voice_effect, scheduled_at, repeat_mode, created_by_admin_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
-      [
-        botId,
-        body.chatId,
-        body.templateId,
-        body.templateId !== null ? '' : body.customText,
-        body.voiceId,
-        voiceEffect,
-        scheduledDate,
-        body.repeatMode,
-        admin.id,
-      ],
-    );
-
-    const row = await db.one(`${selectSql(isSuperAdmin(admin))} WHERE s.id = $1`, [created!.id]);
-    await recordAudit(db, req, {
-      action: 'schedule.created',
-      category: 'schedules',
-      summary: `Scheduled ${body.repeatMode} ${
-        row?.template_name
-          ? `template "${row.template_name}"${body.voiceId ? ' + voice note' : ''}`
-          : body.voiceId && !body.customText.trim()
-            ? 'voice note'
-            : body.voiceId
-              ? 'message + voice note'
-              : 'custom message'
-      } for "${row?.group_title ?? body.chatId}"`,
-      targetType: 'schedule',
-      targetId: created!.id,
-      targetLabel: row?.group_title ?? String(body.chatId),
-      meta: {
-        chatId: body.chatId,
-        botId,
-        templateId: body.templateId,
-        templateName: row?.template_name ?? null,
-        hasVoice: Boolean(body.voiceId),
-        voiceEffect: body.voiceId ? voiceEffect : null,
-        scheduledAt: scheduledDate.toISOString(),
-        repeatMode: body.repeatMode,
-      },
+    const createdIds = await db.tx(async (q) => {
+      const ids: number[] = [];
+      for (const t of targets) {
+        const [created] = await q.query<{ id: number }>(
+          `INSERT INTO scheduled_messages (bot_id, chat_id, template_id, custom_text, voice_id, voice_effect, scheduled_at, repeat_mode, created_by_admin_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+          [
+            t.botId,
+            t.chatId,
+            body.templateId,
+            body.templateId !== null ? '' : body.customText,
+            body.voiceId,
+            voiceEffect,
+            scheduledDate,
+            body.repeatMode,
+            admin.id,
+          ],
+        );
+        ids.push(created.id);
+      }
+      return ids;
     });
-    return row;
+
+    const rows = await db.query(`${selectSql(isSuperAdmin(admin))} WHERE s.id = ANY($1::integer[]) ORDER BY s.id ASC`, [
+      createdIds,
+    ]);
+
+    for (const row of rows) {
+      await recordAudit(db, req, {
+        action: 'schedule.created',
+        category: 'schedules',
+        summary: `Scheduled ${body.repeatMode} ${
+          row.template_name
+            ? `template "${row.template_name}"${body.voiceId ? ' + voice note' : ''}`
+            : body.voiceId && !body.customText.trim()
+              ? 'voice note'
+              : body.voiceId
+                ? 'message + voice note'
+                : 'custom message'
+        } for "${row.group_title ?? row.chat_id}"`,
+        targetType: 'schedule',
+        targetId: row.id,
+        targetLabel: row.group_title ?? String(row.chat_id),
+        meta: {
+          chatId: row.chat_id,
+          botId: row.bot_id,
+          templateId: body.templateId,
+          templateName: row.template_name ?? null,
+          hasVoice: Boolean(body.voiceId),
+          voiceEffect: body.voiceId ? voiceEffect : null,
+          scheduledAt: scheduledDate.toISOString(),
+          repeatMode: body.repeatMode,
+          batchSize: rows.length,
+        },
+      });
+    }
+
+    return isMulti ? { count: rows.length, items: rows } : rows[0];
   });
 
   app.post('/schedules/:id/cancel', { config: { permission: 'schedules:write' } }, async (req) => {
