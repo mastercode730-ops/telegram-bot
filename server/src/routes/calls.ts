@@ -1,7 +1,13 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ApiError, type Deps } from './common.js';
+
+interface IceServerConfig {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
 
 interface CallRoom {
   id: string;
@@ -11,6 +17,7 @@ interface CallRoom {
   createdAt: number;
   ended: boolean;
   guestJoined: boolean;
+  joinSeq: number;
   offer: unknown | null;
   answer: unknown | null;
   hostCandidates: unknown[];
@@ -22,6 +29,26 @@ const MAX_CANDIDATES = 120;
 
 export function callRoutes(app: FastifyInstance, { config }: Deps) {
   const rooms = new Map<string, CallRoom>();
+
+  function buildIceServers(): IceServerConfig[] {
+    const servers: IceServerConfig[] = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' },
+    ];
+    if (config.TURN_URL && config.TURN_SECRET) {
+      const ttlSeconds = 2 * 3600;
+      const username = `${Math.floor(Date.now() / 1000) + ttlSeconds}:call`;
+      const credential = createHmac('sha1', config.TURN_SECRET).update(username).digest('base64');
+      const baseTurn = config.TURN_URL.replace(/\?.*$/, '');
+      servers.unshift({
+        urls: [baseTurn, `${baseTurn}?transport=udp`, `${baseTurn}?transport=tcp`],
+        username,
+        credential,
+      });
+    }
+    return servers;
+  }
 
   function sweepRooms() {
     const cutoff = Date.now() - ROOM_TTL_MS;
@@ -49,6 +76,7 @@ export function callRoutes(app: FastifyInstance, { config }: Deps) {
       createdAt: Date.now(),
       ended: false,
       guestJoined: false,
+      joinSeq: 0,
       offer: null,
       answer: null,
       hostCandidates: [],
@@ -65,6 +93,7 @@ export function callRoutes(app: FastifyInstance, { config }: Deps) {
       hostName: room.hostName,
       peerTitle: room.peerTitle,
       shareUrl,
+      iceServers: buildIceServers(),
     };
   });
 
@@ -81,6 +110,7 @@ export function callRoutes(app: FastifyInstance, { config }: Deps) {
       peerTitle: room.peerTitle,
       ended: room.ended,
       guestJoined: room.guestJoined,
+      iceServers: buildIceServers(),
     };
   });
 
@@ -107,6 +137,7 @@ export function callRoutes(app: FastifyInstance, { config }: Deps) {
     if (type === 'join' && role === 'guest') {
       // Allow clean reconnect if guest refreshes their browser tab
       room.guestJoined = true;
+      room.joinSeq += 1;
       room.offer = null;
       room.answer = null;
       room.hostCandidates = [];
@@ -142,6 +173,7 @@ export function callRoutes(app: FastifyInstance, { config }: Deps) {
     return {
       ended: room.ended,
       guestJoined: room.guestJoined,
+      joinSeq: room.joinSeq,
       offer: role === 'guest' ? room.offer : null,
       answer: role === 'host' ? room.answer : null,
       candidates,

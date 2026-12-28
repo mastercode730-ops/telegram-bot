@@ -10,33 +10,40 @@ export interface ActiveCallSession {
   shareUrl: string;
   peerTitle: string;
   peerUsername?: string | null;
+  iceServers?: RTCIceServer[];
 }
 
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-  ],
-};
+const FALLBACK_ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
 
 export async function createSelfHostedCall(
   mode: 'audio' | 'video',
   peerTitle: string,
   peerUsername?: string | null,
-): Promise<{ session: ActiveCallSession; inviteText: string }> {
-  const res = await api<{ roomId: string; mode: 'audio' | 'video'; shareUrl: string }>('/calls', {
+): Promise<{ session: ActiveCallSession; inviteText: string; buttonInviteText: string }> {
+  const res = await api<{
+    roomId: string;
+    mode: 'audio' | 'video';
+    shareUrl: string;
+    iceServers?: RTCIceServer[];
+  }>('/calls', {
     method: 'POST',
     body: { mode, peerTitle },
   });
   const absoluteUrl = res.shareUrl.startsWith('http')
     ? res.shareUrl
     : `${window.location.origin}${res.shareUrl}`;
+  const buttonInviteText =
+    mode === 'audio'
+      ? '📞 Incoming Voice Call\nTap the button below to answer live.'
+      : '📹 Incoming Video Call\nTap the button below to answer live.';
   const inviteText =
     mode === 'audio'
-      ? `📞 Live Voice Call\nTap here to join the call:\n${absoluteUrl}`
-      : `📹 Live Video Call\nTap here to join the live video call:\n${absoluteUrl}`;
+      ? `📞 Incoming Voice Call\nTap here to answer live:\n${absoluteUrl}`
+      : `📹 Incoming Video Call\nTap here to answer live:\n${absoluteUrl}`;
 
   return {
     session: {
@@ -45,8 +52,10 @@ export async function createSelfHostedCall(
       shareUrl: absoluteUrl,
       peerTitle,
       peerUsername,
+      iceServers: res.iceServers,
     },
     inviteText,
+    buttonInviteText,
   };
 }
 
@@ -63,6 +72,7 @@ export function WebRtcCallView({
   peerTitle,
   shareUrl,
   peerUsername,
+  iceServers,
   onEnded,
 }: {
   roomId: string;
@@ -71,6 +81,7 @@ export function WebRtcCallView({
   peerTitle: string;
   shareUrl?: string;
   peerUsername?: string | null;
+  iceServers?: RTCIceServer[];
   onEnded: () => void;
 }) {
   const toast = useToast();
@@ -169,60 +180,78 @@ export function WebRtcCallView({
         localVideoRef.current.srcObject = stream;
       }
 
-      const pc = new RTCPeerConnection(RTC_CONFIG);
-      pcRef.current = pc;
-
-      const remoteStream = new MediaStream();
-      remoteStreamRef.current = remoteStream;
-
-      for (const track of stream.getTracks()) {
-        pc.addTrack(track, stream);
-      }
-
-      pc.ontrack = (ev) => {
-        for (const track of ev.streams[0]?.getTracks() ?? [ev.track]) {
-          if (!remoteStream.getTracks().some((t) => t.id === track.id)) {
-            remoteStream.addTrack(track);
-          }
-          if (track.kind === 'video') setHasRemoteVideo(true);
-        }
-        if (remoteVideoRef.current) {
-          remoteVideoRef.current.srcObject = remoteStream;
-          void remoteVideoRef.current.play().catch(() => {});
-        }
-        if (remoteAudioRef.current) {
-          remoteAudioRef.current.srcObject = remoteStream;
-          void remoteAudioRef.current.play().catch(() => {});
-        }
+      const rtcConfig: RTCConfiguration = {
+        iceServers: iceServers?.length ? iceServers : FALLBACK_ICE_SERVERS,
+        iceCandidatePoolSize: 4,
       };
 
-      pc.onicecandidate = (ev) => {
-        if (ev.candidate && !endedRef.current) {
-          void api(`/calls/${roomId}/signal`, {
-            method: 'POST',
-            body: { role, type: 'ice', payload: ev.candidate.toJSON() },
-          }).catch(() => {});
-        }
-      };
-
-      pc.onconnectionstatechange = () => {
-        if (cancelled) return;
-        const st = pc.connectionState;
-        if (st === 'connected') setStatus('connected');
-        else if (st === 'connecting') setStatus('connecting');
-        else if (st === 'failed') {
-          setErrMsg('Could not establish a direct connection. Check network/firewall and try again.');
-          setStatus('error');
-        } else if (st === 'disconnected' || st === 'closed') {
-          if (!endedRef.current) setStatus('ended');
-        }
-      };
-
-      let offerSent = false;
+      let lastOfferJoinSeq = 0;
       let answerApplied = false;
       let offerApplied = false;
       let iceCursor = 0;
-      const queuedIce: RTCIceCandidateInit[] = [];
+      let queuedIce: RTCIceCandidateInit[] = [];
+
+      const createPeerConnection = () => {
+        if (pcRef.current) {
+          pcRef.current.onicecandidate = null;
+          pcRef.current.ontrack = null;
+          pcRef.current.onconnectionstatechange = null;
+          pcRef.current.close();
+        }
+        const pc = new RTCPeerConnection(rtcConfig);
+        pcRef.current = pc;
+
+        const remoteStream = new MediaStream();
+        remoteStreamRef.current = remoteStream;
+        setHasRemoteVideo(false);
+
+        for (const track of stream.getTracks()) {
+          pc.addTrack(track, stream);
+        }
+
+        pc.ontrack = (ev) => {
+          for (const track of ev.streams[0]?.getTracks() ?? [ev.track]) {
+            if (!remoteStream.getTracks().some((t) => t.id === track.id)) {
+              remoteStream.addTrack(track);
+            }
+            if (track.kind === 'video') setHasRemoteVideo(true);
+          }
+          if (remoteVideoRef.current) {
+            remoteVideoRef.current.srcObject = remoteStream;
+            void remoteVideoRef.current.play().catch(() => {});
+          }
+          if (remoteAudioRef.current) {
+            remoteAudioRef.current.srcObject = remoteStream;
+            void remoteAudioRef.current.play().catch(() => {});
+          }
+        };
+
+        pc.onicecandidate = (ev) => {
+          if (ev.candidate && !endedRef.current) {
+            void api(`/calls/${roomId}/signal`, {
+              method: 'POST',
+              body: { role, type: 'ice', payload: ev.candidate.toJSON() },
+            }).catch(() => {});
+          }
+        };
+
+        pc.onconnectionstatechange = () => {
+          if (cancelled) return;
+          const st = pc.connectionState;
+          if (st === 'connected') setStatus('connected');
+          else if (st === 'connecting') setStatus('connecting');
+          else if (st === 'failed') {
+            setErrMsg('Could not establish audio/video connection. Please tap End and try again.');
+            setStatus('error');
+          } else if (st === 'disconnected' || st === 'closed') {
+            if (!endedRef.current) setStatus('ended');
+          }
+        };
+
+        return pc;
+      };
+
+      let pc = createPeerConnection();
 
       const flushIce = async () => {
         while (queuedIce.length > 0) {
@@ -247,6 +276,7 @@ export function WebRtcCallView({
           const data = await api<{
             ended: boolean;
             guestJoined: boolean;
+            joinSeq?: number;
             offer: RTCSessionDescriptionInit | null;
             answer: RTCSessionDescriptionInit | null;
             candidates: RTCIceCandidateInit[];
@@ -262,8 +292,16 @@ export function WebRtcCallView({
           }
 
           if (role === 'host') {
-            if (data.guestJoined && !offerSent) {
-              offerSent = true;
+            const currentJoinSeq = data.joinSeq ?? (data.guestJoined ? 1 : 0);
+            if (data.guestJoined && currentJoinSeq > lastOfferJoinSeq) {
+              // If guest refreshed/rejoined, create a fresh RTCPeerConnection and reset ICE cursor
+              if (lastOfferJoinSeq > 0) {
+                pc = createPeerConnection();
+                answerApplied = false;
+                iceCursor = 0;
+                queuedIce = [];
+              }
+              lastOfferJoinSeq = currentJoinSeq;
               setStatus('connecting');
               const offer = await pc.createOffer();
               await pc.setLocalDescription(offer);
@@ -307,7 +345,7 @@ export function WebRtcCallView({
       };
 
       void pollOnce();
-      pollTimerRef.current = window.setInterval(() => void pollOnce(), 900);
+      pollTimerRef.current = window.setInterval(() => void pollOnce(), 750);
     }
 
     void start();
@@ -316,7 +354,7 @@ export function WebRtcCallView({
       cancelled = true;
       cleanup(true);
     };
-  }, [roomId, role, mode, cleanup]);
+  }, [roomId, role, mode, iceServers, cleanup]);
 
   const toggleMic = () => {
     const stream = localStreamRef.current;
@@ -534,6 +572,7 @@ export function LiveCallModal({
           peerTitle={call.peerTitle}
           shareUrl={call.shareUrl}
           peerUsername={call.peerUsername}
+          iceServers={call.iceServers}
           onEnded={onEnd}
         />
       </div>

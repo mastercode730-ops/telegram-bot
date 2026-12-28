@@ -10,6 +10,7 @@ interface RoomInfo {
   hostName: string;
   peerTitle: string;
   ended: boolean;
+  iceServers?: RTCIceServer[];
 }
 
 export default function CallRoom() {
@@ -18,6 +19,14 @@ export default function CallRoom() {
   const [error, setError] = useState<string | null>(null);
   const [joined, setJoined] = useState(false);
   const [closed, setClosed] = useState(false);
+
+  useEffect(() => {
+    // Expand Telegram Mini App sheet to full screen if opened inside Telegram
+    const tgWebApp = (window as unknown as { Telegram?: { WebApp?: { ready?: () => void; expand?: () => void } } })
+      .Telegram?.WebApp;
+    tgWebApp?.ready?.();
+    tgWebApp?.expand?.();
+  }, []);
 
   useEffect(() => {
     if (!roomId) return;
@@ -64,6 +73,7 @@ export default function CallRoom() {
           role="guest"
           mode={info.mode}
           peerTitle={info.hostName}
+          iceServers={info.iceServers}
           onEnded={() => setClosed(true)}
         />
       </div>

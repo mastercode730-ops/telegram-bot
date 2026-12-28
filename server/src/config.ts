@@ -13,6 +13,8 @@ const schema = z.object({
   BOT_TOKEN: z.string().trim().default(''),
   BOT_MODE: z.enum(['polling', 'webhook']).default('polling'),
   PUBLIC_URL: z.string().default(''),
+  TURN_URL: z.string().trim().default(''),
+  TURN_SECRET: z.string().trim().default(''),
   WEBHOOK_SECRET: z.string().default(''),
   APP_SECRET: z.string().default(''),
   TG_API_ID: z.coerce.number().int().nonnegative().default(0),

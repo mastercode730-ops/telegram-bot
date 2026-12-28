@@ -1044,11 +1044,12 @@ function Thread({ id, botId, groupId }: { id: number; botId: number | null; grou
     mutationFn: async (mode: 'audio' | 'video') => {
       const targetName = chat.data ? fullName(chat.data.member) : 'User';
       const targetUsername = chat.data?.member.username ?? null;
-      const { session, inviteText } = await createSelfHostedCall(mode, targetName, targetUsername);
+      const { session, buttonInviteText } = await createSelfHostedCall(mode, targetName, targetUsername);
       await api(`/chats/${id}/messages`, {
         method: 'POST',
         body: {
-          text: inviteText,
+          text: buttonInviteText,
+          callInvite: { mode, url: session.shareUrl },
           ...(resolvedBotId ? { botId: resolvedBotId } : {}),
           ...(groupId !== null ? { groupId } : {}),
         },

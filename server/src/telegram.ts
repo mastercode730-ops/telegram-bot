@@ -191,17 +191,23 @@ export async function sendReply(
   chatId: number,
   text: string,
   adminName: string,
-  thread?: ChatThreadOptions & { groupTitle?: string | null },
+  thread?: ChatThreadOptions & {
+    groupTitle?: string | null;
+    replyMarkup?: InlineKeyboard;
+    buttons?: { text: string; url?: string }[];
+  },
 ) {
   await throttle(botId);
   let targetThreadId = thread?.messageThreadId ?? null;
+  const makeOpts = (tid: number | null) => {
+    const o: Record<string, unknown> = {};
+    if (tid) o.message_thread_id = tid;
+    if (thread?.replyMarkup) o.reply_markup = thread.replyMarkup;
+    return Object.keys(o).length ? o : undefined;
+  };
   let sent;
   try {
-    sent = await api.sendMessage(
-      chatId,
-      text,
-      targetThreadId ? { message_thread_id: targetThreadId } : undefined,
-    );
+    sent = await api.sendMessage(chatId, text, makeOpts(targetThreadId));
   } catch (err) {
     if (
       targetThreadId &&
@@ -218,11 +224,7 @@ export async function sendReply(
         const recreated = await ensurePrivateGroupTopic(db, botId, api, chatId, thread.groupChatId, thread.groupTitle, true);
         targetThreadId = recreated.threadId;
       }
-      sent = await api.sendMessage(
-        chatId,
-        text,
-        targetThreadId ? { message_thread_id: targetThreadId } : undefined,
-      );
+      sent = await api.sendMessage(chatId, text, makeOpts(targetThreadId));
     } else {
       throw err;
     }
@@ -230,6 +232,7 @@ export async function sendReply(
   await recordOutgoing(db, botId, chatId, 'reply', sent, {
     text,
     adminName,
+    buttons: thread?.buttons,
     groupChatId: thread?.groupChatId ?? null,
     tgThreadId: targetThreadId ?? sent?.message_thread_id ?? null,
   });

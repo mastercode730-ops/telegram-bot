@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { GrammyError } from 'grammy';
+import { GrammyError, InlineKeyboard } from 'grammy';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
 import { CAPTION_LIMIT, TEXT_LIMIT } from '../format.js';
@@ -418,7 +418,7 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
 
   app.post('/chats/:id/messages', { config: { permission: 'chat:access' } }, async (req) => {
     const { id } = idParam.parse(req.params);
-    const { text, botId: bodyBotId, groupId: bodyGroupId } = z
+    const { text, botId: bodyBotId, groupId: bodyGroupId, callInvite } = z
       .object({
         text: z
           .string()
@@ -427,6 +427,12 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
           .max(TEXT_LIMIT, `Telegram allows up to ${TEXT_LIMIT} characters`),
         botId: z.coerce.number().int().optional(),
         groupId: z.coerce.number().int().optional(),
+        callInvite: z
+          .object({
+            mode: z.enum(['audio', 'video']),
+            url: z.string().url().max(500),
+          })
+          .optional(),
       })
       .parse(req.body);
     const scopedGroupId = bodyGroupId && bodyGroupId !== 0 ? bodyGroupId : null;
@@ -462,11 +468,28 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
       }
     }
 
+    let replyMarkup: InlineKeyboard | undefined;
+    let buttons: { text: string; url?: string }[] | undefined;
+    if (callInvite) {
+      const label = callInvite.mode === 'video' ? '📹 Answer Video Call' : '📞 Answer Voice Call';
+      const kb = new InlineKeyboard();
+      if (callInvite.url.startsWith('https://')) {
+        // Opens the live call directly INSIDE Telegram as a Mini App (no ugly raw URL, no external browser redirect)
+        kb.webApp(label, callInvite.url);
+      } else {
+        kb.url(label, callInvite.url);
+      }
+      replyMarkup = kb;
+      buttons = [{ text: label, url: callInvite.url }];
+    }
+
     try {
       await sendReply(db, botId, api, telegramId, text, req.admin!.username, {
         groupChatId: scopedGroupId,
         messageThreadId,
         groupTitle,
+        replyMarkup,
+        buttons,
       });
     } catch (err) {
       if (err instanceof GrammyError && err.error_code === 403 && /blocked/i.test(err.description)) {

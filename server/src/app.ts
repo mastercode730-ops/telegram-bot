@@ -62,6 +62,13 @@ export async function buildApp(deps: Deps) {
           'Content-Security-Policy',
           "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
         );
+      } else if (req.url.startsWith('/call/')) {
+        // Allow Telegram Web / Desktop Mini Apps to embed the self-hosted WebRTC call screen with mic & camera.
+        reply.header(
+          'Content-Security-Policy',
+          "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org",
+        );
+        reply.header('Permissions-Policy', 'camera=(self), microphone=(self)');
       } else {
         reply.header(
           'Content-Security-Policy',
