@@ -40,7 +40,7 @@ import {
 } from 'lucide-react';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { CallChooserModal, createSelfHostedCall, LiveCallModal, type ActiveCallSession } from '../components/LiveCallModal';
+import { createSelfHostedCall, LiveCallModal, type ActiveCallSession } from '../components/LiveCallModal';
 import { VOICE_EFFECT_OPTIONS, formatDuration } from '../components/VoiceRecorder';
 import { useToast } from '../components/toast';
 import { Badge, Button, cx, ErrorBox, Field, Modal, Skeleton, Switch } from '../components/ui';
@@ -1047,7 +1047,6 @@ export default function TelegramChats() {
   const [forwardTypeFilter, setForwardTypeFilter] = useState<'all' | 'user' | 'group' | 'channel'>('all');
   const [forwardDropAuthor, setForwardDropAuthor] = useState(false);
   const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
-  const [callPickerMode, setCallPickerMode] = useState<'audio' | 'video' | null>(null);
   const [hoveredMsgId, setHoveredMsgId] = useState<number | null>(null);
   const [menuMsgId, setMenuMsgId] = useState<number | null>(null);
   const drawerRef = useRef<HTMLDivElement>(null);
@@ -1309,7 +1308,6 @@ export default function TelegramChats() {
       return session;
     },
     onSuccess: (session) => {
-      setCallPickerMode(null);
       setActiveCall(session);
       void messagesQuery.refetch();
       void dialogsQuery.refetch();
@@ -1865,9 +1863,9 @@ export default function TelegramChats() {
                     <button
                       type="button"
                       disabled={startCall.isPending}
-                      onClick={() => setCallPickerMode('audio')}
+                      onClick={() => startCall.mutate('audio')}
                       aria-label="Voice call"
-                      title="Voice call options (Portal Live Call or Telegram App)"
+                      title="Start live voice call (sends call link & opens call)"
                       className="grid size-9 place-items-center rounded-full text-[#3390EC] transition-colors hover:bg-[#3390EC]/12 disabled:opacity-50 dark:text-[#A99BF2] dark:hover:bg-[#8774E1]/18"
                     >
                       <Phone className="size-4" />
@@ -1875,9 +1873,9 @@ export default function TelegramChats() {
                     <button
                       type="button"
                       disabled={startCall.isPending}
-                      onClick={() => setCallPickerMode('video')}
+                      onClick={() => startCall.mutate('video')}
                       aria-label="Live video call"
-                      title="Video call options (Portal Live Call or Telegram App)"
+                      title="Start live video call (sends video link & opens live call)"
                       className="grid size-9 place-items-center rounded-full text-emerald-600 transition-colors hover:bg-emerald-500/12 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-500/18"
                     >
                       <Video className="size-4.5" />
@@ -2348,16 +2346,6 @@ export default function TelegramChats() {
           </div>
         </div>
       </Modal>
-
-      <CallChooserModal
-        mode={callPickerMode}
-        peerTitle={activePeerTitle}
-        peerUsername={activePeerUsername}
-        source="telegram"
-        starting={startCall.isPending}
-        onClose={() => setCallPickerMode(null)}
-        onStartPortalCall={(m) => startCall.mutate(m)}
-      />
 
       <LiveCallModal call={activeCall} onEnd={() => setActiveCall(null)} />
     </div>

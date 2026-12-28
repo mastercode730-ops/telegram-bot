@@ -1,8 +1,8 @@
-import { Copy, ExternalLink, Mic, MicOff, Phone, PhoneCall, PhoneOff, Send, Shield, Video, VideoOff } from 'lucide-react';
+import { Copy, Mic, MicOff, Phone, PhoneOff, Send, Video, VideoOff } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import { useToast } from './toast';
-import { Badge, Button, cx, Modal } from './ui';
+import { cx } from './ui';
 
 export interface ActiveCallSession {
   roomId: string;
@@ -550,133 +550,6 @@ export function WebRtcCallView({
         </button>
       </div>
     </div>
-  );
-}
-
-export function CallChooserModal({
-  mode,
-  peerTitle,
-  peerUsername,
-  source,
-  starting,
-  onClose,
-  onStartPortalCall,
-}: {
-  mode: 'audio' | 'video' | null;
-  peerTitle: string;
-  peerUsername?: string | null;
-  source: 'bot' | 'telegram';
-  starting: boolean;
-  onClose: () => void;
-  onStartPortalCall: (mode: 'audio' | 'video') => void;
-}) {
-  if (!mode) return null;
-  const isVideo = mode === 'video';
-  const cleanUsername = peerUsername ? peerUsername.replace(/^@/, '') : '';
-
-  return (
-    <Modal
-      open={Boolean(mode)}
-      onClose={onClose}
-      title={`${isVideo ? 'Video Call' : 'Voice Call'} · ${peerTitle}`}
-    >
-      <div className="space-y-3.5">
-        <p className="text-xs text-muted">
-          Choose how you want to call <b className="text-ink">{peerTitle}</b>:
-        </p>
-
-        {/* Option 1: Portal / Bot Live Call */}
-        <div className="rounded-2xl border border-line bg-subtle/40 p-4 space-y-3">
-          <div className="flex items-start gap-3">
-            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-              {isVideo ? <Video className="size-5" /> : <Phone className="size-5" />}
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-sm font-semibold text-ink">
-                  {source === 'bot' ? '1. Live Call via Bot (Inside Portal)' : '1. Live Call Inside Portal'}
-                </h3>
-                <Badge tone="green">
-                  <Shield className="size-3" /> Private
-                </Badge>
-              </div>
-              <p className="mt-1 text-xs leading-relaxed text-muted">
-                {source === 'bot' ? (
-                  <>
-                    Sends an <b className="text-ink">{isVideo ? 'Answer Video Call' : 'Answer Voice Call'}</b> button in
-                    this bot chat. When the user taps it, the live call connects inside Telegram —{' '}
-                    <b className="text-ink">your personal Telegram account stays hidden</b>. (Note: Telegram bots cannot
-                    ring a phone natively.)
-                  </>
-                ) : (
-                  <>
-                    Sends a live call invite in this chat and opens the built-in {isVideo ? 'video' : 'voice'} call
-                    directly inside this portal — no external app needed.
-                  </>
-                )}
-              </p>
-            </div>
-          </div>
-          <Button
-            className="w-full"
-            icon={isVideo ? Video : Phone}
-            loading={starting}
-            onClick={() => onStartPortalCall(mode)}
-          >
-            Start Live {isVideo ? 'Video' : 'Voice'} Call
-          </Button>
-        </div>
-
-        {/* Option 2: Direct Telegram App Real Pick/Reject Ring */}
-        <div className="rounded-2xl border border-line bg-subtle/40 p-4 space-y-3">
-          <div className="flex items-start gap-3">
-            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[#3390EC]/15 text-[#3390EC]">
-              <PhoneCall className="size-5" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-sm font-semibold text-ink">2. Direct Telegram App Call (Real Ring)</h3>
-                <Badge tone="blue">Pick / Reject Ring</Badge>
-              </div>
-              <p className="mt-1 text-xs leading-relaxed text-muted">
-                Opens this user directly in your <b className="text-ink">Telegram App</b> so you can place a native
-                Telegram {isVideo ? 'video' : 'voice'} call with a real <b className="text-ink">Pick / Reject</b> ring
-                on their phone. Uses your personal Telegram account.
-              </p>
-            </div>
-          </div>
-
-          {cleanUsername ? (
-            <div className="flex flex-wrap gap-2">
-              <a
-                href={`tg://resolve?domain=${encodeURIComponent(cleanUsername)}`}
-                onClick={onClose}
-                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#3390EC] px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#2780D8]"
-              >
-                <Send className="size-4" />
-                <span>Open in Telegram App (@{cleanUsername})</span>
-              </a>
-              <a
-                href={`https://t.me/${encodeURIComponent(cleanUsername)}`}
-                target="_blank"
-                rel="noreferrer noopener"
-                onClick={onClose}
-                title="Open via browser if Telegram Desktop does not launch"
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2 text-xs font-medium text-ink hover:bg-subtle"
-              >
-                <ExternalLink className="size-3.5" />
-                <span>t.me link</span>
-              </a>
-            </div>
-          ) : (
-            <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
-              This user does not have a visible Telegram <b>@username</b>, so Telegram App cannot open their profile
-              directly. Use <b>Option 1 (Live Call Inside Portal)</b> above instead.
-            </div>
-          )}
-        </div>
-      </div>
-    </Modal>
   );
 }
 
