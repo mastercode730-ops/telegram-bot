@@ -29,7 +29,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ClipboardE
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ChatBubble, KIND_LABELS } from '../components/ChatMessage';
 import { useBots, useUnread } from '../components/Layout';
-import { createSelfHostedCall, LiveCallModal, type ActiveCallSession } from '../components/LiveCallModal';
+import { CallChooserModal, createSelfHostedCall, LiveCallModal, type ActiveCallSession } from '../components/LiveCallModal';
 import { VOICE_EFFECT_OPTIONS, formatDuration } from '../components/VoiceRecorder';
 import { useToast } from '../components/toast';
 import { Avatar, Badge, Button, cx, ErrorBox, Field, Modal, Skeleton, StatusBadge, Switch } from '../components/ui';
@@ -908,6 +908,7 @@ function Thread({ id, botId, groupId }: { id: number; botId: number | null; grou
   const [forwardSearch, setForwardSearch] = useState('');
   const [forwardDropAuthor, setForwardDropAuthor] = useState(false);
   const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
+  const [callPickerMode, setCallPickerMode] = useState<'audio' | 'video' | null>(null);
   // Messages present on first load appear instantly; only later arrivals animate.
   const initialLast = useRef<number | null>(null);
   const previousHeight = useRef<number | null>(null);
@@ -1057,6 +1058,7 @@ function Thread({ id, botId, groupId }: { id: number; botId: number | null; grou
       return session;
     },
     onSuccess: (session) => {
+      setCallPickerMode(null);
       setActiveCall(session);
       client.invalidateQueries({ queryKey: ['chat', id] });
       client.invalidateQueries({ queryKey: ['chats'] });
@@ -1135,9 +1137,9 @@ function Thread({ id, botId, groupId }: { id: number; botId: number | null; grou
             <button
               type="button"
               disabled={startCall.isPending}
-              onClick={() => startCall.mutate('audio')}
+              onClick={() => setCallPickerMode('audio')}
               aria-label="Voice call"
-              title="Start live voice call (sends call link & opens call)"
+              title="Voice call options (Bot Live Call or Telegram App)"
               className="rounded-lg p-2 text-accent transition-colors hover:bg-accent-soft disabled:opacity-50"
             >
               <Phone className="size-4.5" />
@@ -1145,9 +1147,9 @@ function Thread({ id, botId, groupId }: { id: number; botId: number | null; grou
             <button
               type="button"
               disabled={startCall.isPending}
-              onClick={() => startCall.mutate('video')}
+              onClick={() => setCallPickerMode('video')}
               aria-label="Live video call"
-              title="Start live video call (sends video link & opens live call)"
+              title="Video call options (Bot Live Call or Telegram App)"
               className="rounded-lg p-2 text-emerald-600 transition-colors hover:bg-emerald-500/12 disabled:opacity-50 dark:text-emerald-400"
             >
               <Video className="size-4.5" />
@@ -1396,6 +1398,16 @@ function Thread({ id, botId, groupId }: { id: number; botId: number | null; grou
           </div>
         </div>
       </Modal>
+
+      <CallChooserModal
+        mode={callPickerMode}
+        peerTitle={fullName(member)}
+        peerUsername={canViewMemberDetails ? member.username : null}
+        source="bot"
+        starting={startCall.isPending}
+        onClose={() => setCallPickerMode(null)}
+        onStartPortalCall={(m) => startCall.mutate(m)}
+      />
 
       <LiveCallModal call={activeCall} onEnd={() => setActiveCall(null)} />
     </div>
