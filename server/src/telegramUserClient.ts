@@ -1994,6 +1994,13 @@ export function createTelegramUserManager(db: Db, config: Config) {
       }
       return { ok: true, forwardedCount, failedCount: errors.length, errors };
     },
+
+    async getClientForCall(adminId: number, peerId?: string) {
+      const entry = await getActiveClient(adminId);
+      entry.lastUsedAt = Date.now();
+      const entity = peerId ? await resolveEntity(adminId, entry, peerId.trim()) : null;
+      return { client: entry.client, entity };
+    },
   };
 }
 

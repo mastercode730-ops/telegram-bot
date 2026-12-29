@@ -9,6 +9,7 @@ import {
   type TelegramAccountStatus,
   type TelegramUserManager,
 } from '../telegramUserClient.js';
+import { createNativeCallManager } from '../tgCalls/nativeCallManager.js';
 import { applyVoiceEffect, resolveVoiceVariant, VOICE_EFFECTS } from '../voiceChanger.js';
 import { ApiError, type Deps } from './common.js';
 import { convertToOggOpus, detectAudio } from './voices.js';
@@ -50,6 +51,7 @@ function inferKind(
 }
 
 export function telegramClientRoutes(app: FastifyInstance, { db, config }: Deps, tgUsers: TelegramUserManager) {
+  const nativeCalls = createNativeCallManager(tgUsers);
   async function managerHasAnyAssignedAdmin(managerId: number): Promise<boolean> {
     return Boolean(
       await db.one(
@@ -633,5 +635,64 @@ export function telegramClientRoutes(app: FastifyInstance, { db, config }: Deps,
       meta: { accountAdminId: targetId, messageId: msgId, targetPeerIds, dropAuthor: Boolean(dropAuthor), ...res },
     });
     return res;
+  });
+
+  // ── Native Telegram-to-Telegram MTProto 1-to-1 Voice & Video Calls ──
+  app.post('/telegram-client/calls/start', { config: { authenticated: true } }, async (req) => {
+    const { adminId, peerId, video } = z
+      .object({
+        adminId: z.coerce.number().int().optional(),
+        peerId: z.string().trim().min(1).max(64),
+        video: z.boolean().default(false),
+      })
+      .parse(req.body);
+    const targetId = await resolveTargetAdmin(req.admin!, adminId);
+    const res = await nativeCalls.startCall(targetId, peerId, video);
+    await recordAudit(db, req, {
+      action: 'telegram.call_started',
+      category: 'telegram',
+      summary: `Started native Telegram ${video ? 'video' : 'voice'} call to ${peerId}`,
+      targetType: 'telegram_chat',
+      targetId: peerId,
+      targetLabel: peerId,
+      meta: { accountAdminId: targetId, callId: res.callId, video },
+    });
+    return res;
+  });
+
+  app.get('/telegram-client/calls/:callId/poll', { config: { authenticated: true } }, async (req) => {
+    const { callId } = z.object({ callId: z.string().regex(/^-?\d{1,30}$/) }).parse(req.params);
+    const { adminId, since } = z
+      .object({
+        adminId: z.coerce.number().int().optional(),
+        since: z.coerce.number().int().min(0).default(0),
+      })
+      .parse(req.query);
+    const targetId = await resolveTargetAdmin(req.admin!, adminId);
+    return nativeCalls.pollCall(targetId, callId, since);
+  });
+
+  app.post('/telegram-client/calls/:callId/signal', { config: { authenticated: true } }, async (req) => {
+    const { callId } = z.object({ callId: z.string().regex(/^-?\d{1,30}$/) }).parse(req.params);
+    const { adminId, message } = z
+      .object({
+        adminId: z.coerce.number().int().optional(),
+        message: z.unknown(),
+      })
+      .parse(req.body);
+    const targetId = await resolveTargetAdmin(req.admin!, adminId);
+    return nativeCalls.sendSignal(targetId, callId, message);
+  });
+
+  app.post('/telegram-client/calls/:callId/discard', { config: { authenticated: true } }, async (req) => {
+    const { callId } = z.object({ callId: z.string().regex(/^-?\d{1,30}$/) }).parse(req.params);
+    const { adminId, duration } = z
+      .object({
+        adminId: z.coerce.number().int().optional(),
+        duration: z.coerce.number().int().min(0).default(0),
+      })
+      .parse(req.body);
+    const targetId = await resolveTargetAdmin(req.admin!, adminId);
+    return nativeCalls.discardCall(targetId, callId, duration);
   });
 }
