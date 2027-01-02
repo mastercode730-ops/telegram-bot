@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, Bot, KeyRound, Moon, Send, ShieldCheck, Sun } from 'lucide-react';
+import { ArrowRight, Bot, KeyRound, Moon, Send, ShieldCheck, Sparkles, Sun } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { useStatus, useTheme } from '../components/Layout';
+import { useStatus, useTheme, useUiMode } from '../components/Layout';
 import { useToast } from '../components/toast';
 import { Badge, Button, Field, PageHeader, Switch } from '../components/ui';
 import { api } from '../lib/api';
@@ -104,6 +104,7 @@ export default function Settings({ username }: { username: string }) {
   const { user, isSuperAdmin } = useAuth();
   const { data } = useStatus();
   const { dark, toggle } = useTheme();
+  const { isTelegramUi, setMode } = useUiMode();
   const toast = useToast();
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
@@ -186,10 +187,23 @@ export default function Settings({ username }: { username: string }) {
 
         <section className="card p-5">
           <h2 className="mb-4 font-semibold">Appearance</h2>
-          <div className="flex items-center gap-3">
-            {dark ? <Moon className="size-5 text-accent" /> : <Sun className="size-5 text-accent" />}
-            <div className="flex-1">
-              <Switch label="Dark mode" checked={dark} onChange={toggle} />
+          <div className="space-y-4">
+            <div className="flex items-center gap-3">
+              {dark ? <Moon className="size-5 text-accent" /> : <Sun className="size-5 text-accent" />}
+              <div className="flex-1">
+                <Switch label="Dark mode" hint="Switch between light and night colors" checked={dark} onChange={toggle} />
+              </div>
+            </div>
+            <div className="border-t border-line pt-4 flex items-center gap-3">
+              <Sparkles className="size-5 text-accent" />
+              <div className="flex-1">
+                <Switch
+                  label="Telegram-style UI"
+                  hint="Spacious Telegram-inspired layout & colors. Turn off anytime to return to Classic UI."
+                  checked={isTelegramUi}
+                  onChange={(on) => setMode(on ? 'telegram' : 'classic')}
+                />
+              </div>
             </div>
           </div>
         </section>

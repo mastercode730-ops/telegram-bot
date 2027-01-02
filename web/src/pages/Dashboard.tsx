@@ -1,10 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Check, CircleAlert, Clock, MessageCircleCheck, UserPlus, Users, type LucideIcon } from 'lucide-react';
+import { ArrowRight, CalendarClock, Check, CircleAlert, Clock, Inbox, Megaphone, MessageCircleCheck, MessageSquareText, Send, UserPlus, Users, UsersRound, type LucideIcon } from 'lucide-react';
 import { animate, motion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ActivityChart } from '../components/ActivityChart';
-import { useBots, useStatus } from '../components/Layout';
+import { useBots, useStatus, useUiMode } from '../components/Layout';
 import { Avatar, cx, ErrorBox, PageHeader, Skeleton, StatusBadge } from '../components/ui';
 import { api, query } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -105,7 +105,8 @@ export default function Dashboard() {
   const bots = useBots();
   const botList = bots.data ?? [];
   const [botFilter, setBotFilter] = useState('');
-  const { isSuperAdmin, canViewMemberDetails } = useAuth();
+  const { user, isSuperAdmin, canViewMemberDetails, can } = useAuth();
+  const { isTelegramUi } = useUiMode();
   const { data, error, refetch } = useQuery({
     queryKey: ['dashboard', botFilter],
     queryFn: () =>
@@ -154,6 +155,68 @@ export default function Dashboard() {
         )
       ) : (
         <>
+          {isTelegramUi && (
+            <section className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                {
+                  to: '/inbox',
+                  title: 'Open Inbox',
+                  desc: 'Chat directly with members',
+                  icon: Inbox,
+                  bg: 'from-[#37AEE2] to-[#1E96C8]',
+                  show: can('chat:access'),
+                },
+                {
+                  to: '/groups',
+                  title: 'My Groups',
+                  desc: `${data.totals.groups} connected group${data.totals.groups === 1 ? '' : 's'}`,
+                  icon: UsersRound,
+                  bg: 'from-emerald-500 to-teal-600',
+                  show: can('data:read'),
+                },
+                {
+                  to: '/broadcasts',
+                  title: 'Send Broadcast',
+                  desc: 'Post to multiple groups at once',
+                  icon: Megaphone,
+                  bg: 'from-violet-500 to-indigo-600',
+                  show: can('broadcasts:read'),
+                },
+                {
+                  to: user.hasTelegramMenu ? '/telegram' : can('schedules:read') ? '/schedules' : '/templates',
+                  title: user.hasTelegramMenu ? 'Personal Telegram' : can('schedules:read') ? 'Schedules' : 'Templates',
+                  desc: user.hasTelegramMenu
+                    ? 'Direct Telegram chats & calls'
+                    : can('schedules:read')
+                      ? 'Auto-send messages on time'
+                      : 'Ready-made welcome messages',
+                  icon: user.hasTelegramMenu ? Send : can('schedules:read') ? CalendarClock : MessageSquareText,
+                  bg: 'from-amber-500 to-orange-500',
+                  show: user.hasTelegramMenu || can('schedules:read') || can('templates:read'),
+                },
+              ]
+                .filter((a) => a.show)
+                .map((a) => {
+                  const Icon = a.icon;
+                  return (
+                    <Link
+                      key={a.to}
+                      to={a.to}
+                      className="card group flex items-center gap-3.5 p-4 transition-all hover:-translate-y-0.5 hover:border-accent/40 hover:shadow-md"
+                    >
+                      <span className={cx('grid size-11 shrink-0 place-items-center rounded-2xl bg-linear-to-br text-white shadow-sm', a.bg)}>
+                        <Icon className="size-5" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-semibold text-ink group-hover:text-accent">{a.title}</span>
+                        <span className="block truncate text-xs text-muted">{a.desc}</span>
+                      </span>
+                      <ArrowRight className="size-4 shrink-0 text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-accent" />
+                    </Link>
+                  );
+                })}
+            </section>
+          )}
           {isSuperAdmin && <SetupGuide data={data} connected={Boolean(status.data?.connected)} />}
           <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <Stat index={0} to={`/members${botQuery}`} label="Members" value={data.totals.members} note={`${data.totals.reachable} reachable for follow-ups`} icon={Users} tint="bg-blue-500/12 text-blue-600 dark:text-blue-300" />

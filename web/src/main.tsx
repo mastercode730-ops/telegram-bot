@@ -9,8 +9,10 @@ import './index.css';
 import { ApiError, APP_BASE } from './lib/api';
 
 let theme: string | null = null;
+let uiMode: string | null = null;
 try {
   theme = localStorage.getItem('theme');
+  uiMode = localStorage.getItem('ui-mode');
 } catch {
   // Fall back to the system setting.
 }
@@ -18,6 +20,8 @@ document.documentElement.classList.toggle(
   'dark',
   theme ? theme === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches,
 );
+// Default to the modern Telegram-style UI; users can switch back to Classic UI in 1 click.
+document.documentElement.classList.toggle('tg-ui', uiMode !== 'classic');
 
 const queryClient = new QueryClient({
   defaultOptions: {
