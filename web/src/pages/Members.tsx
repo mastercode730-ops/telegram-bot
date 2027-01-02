@@ -270,7 +270,7 @@ export default function Members() {
         </div>
       )}
       <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-        <div className="relative min-w-52 flex-1">
+        <div className="relative w-full sm:min-w-52 sm:flex-1">
           <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" />
           <input
             className="field pl-9"

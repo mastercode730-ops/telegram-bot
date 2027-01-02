@@ -80,10 +80,28 @@
   --font-sans: Inter, 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
 }
 
+html,
+body {
+  overflow-x: clip;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
 body {
   background: var(--bg);
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
+}
+
+/* Prevent iOS Safari & mobile Chrome from auto-zooming on focused inputs/selects/composers */
+@media (max-width: 767px) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  textarea,
+  select,
+  .field,
+  .tg-rich-editor {
+    font-size: 16px !important;
+  }
 }
 
 button:not(:disabled),

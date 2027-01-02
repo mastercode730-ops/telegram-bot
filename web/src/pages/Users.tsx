@@ -1168,7 +1168,7 @@ export default function Users() {
           )}
 
           <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
-            <div className="relative min-w-52 flex-1 sm:max-w-xs">
+            <div className="relative w-full sm:min-w-52 sm:flex-1 sm:max-w-xs">
               <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" />
               <input
                 className="field py-1.5 pr-8 pl-9 text-xs"

@@ -563,8 +563,8 @@ export function LiveCallModal({
   if (!call) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 backdrop-blur-sm sm:p-6">
-      <div className="h-[78vh] min-h-[480px] w-full max-w-3xl overflow-hidden rounded-2xl border border-white/10 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-2 backdrop-blur-sm sm:p-6">
+      <div className="h-[92dvh] w-full max-w-3xl overflow-hidden rounded-2xl border border-white/10 shadow-2xl sm:h-[80dvh] sm:min-h-[480px]">
         <WebRtcCallView
           roomId={call.roomId}
           role="host"

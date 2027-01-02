@@ -127,10 +127,10 @@ export function Field({ label, hint, counter, children }: { label: string; hint?
 
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: string; actions?: ReactNode }) {
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
-        {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
+    <div className="mb-4 flex flex-wrap items-end justify-between gap-3 sm:mb-6 sm:gap-4">
+      <div className="min-w-0">
+        <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{title}</h1>
+        {subtitle && <p className="mt-0.5 text-xs text-muted sm:mt-1 sm:text-sm">{subtitle}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
@@ -220,7 +220,7 @@ export function Modal({ open, onClose, title, children, side, wide }: {
   return createPortal(
     <AnimatePresence>
       {open && (
-        <div className={cx('fixed inset-0 z-50 flex', side ? 'justify-end' : 'items-center justify-center p-4')}>
+        <div className={cx('fixed inset-0 z-50 flex', side ? 'justify-end' : 'items-center justify-center p-2.5 sm:p-4')}>
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -243,17 +243,17 @@ export function Modal({ open, onClose, title, children, side, wide }: {
               side
                 ? 'h-full w-full max-w-md border-l'
                 : wide
-                  ? 'max-h-[90vh] w-full max-w-4xl rounded-2xl border'
-                  : 'max-h-[90vh] w-full max-w-md rounded-2xl border',
+                  ? 'max-h-[92dvh] w-full max-w-4xl rounded-2xl border'
+                  : 'max-h-[92dvh] w-full max-w-md rounded-2xl border',
             )}
           >
-            <div className="flex items-center justify-between border-b border-line px-5 py-4">
-              <h2 className="font-semibold">{title}</h2>
-              <button onClick={onClose} aria-label="Close" className="rounded-lg p-1.5 text-muted hover:bg-subtle hover:text-ink">
+            <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3.5 sm:px-5 sm:py-4">
+              <h2 className="min-w-0 truncate font-semibold">{title}</h2>
+              <button onClick={onClose} aria-label="Close" className="shrink-0 rounded-lg p-1.5 text-muted hover:bg-subtle hover:text-ink">
                 <X className="size-5" />
               </button>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-5">{children}</div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">{children}</div>
           </motion.div>
         </div>
       )}

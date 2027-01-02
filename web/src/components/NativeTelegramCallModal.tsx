@@ -351,8 +351,8 @@ export function NativeTelegramCallModal({
               : detail || (phase === 'ended' ? 'Call ended' : 'Call failed');
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 backdrop-blur-sm sm:p-6">
-      <div className="flex h-[78vh] min-h-[480px] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#11151E] text-white shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-2 backdrop-blur-sm sm:p-6">
+      <div className="flex h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#11151E] text-white shadow-2xl sm:h-[80dvh] sm:min-h-[480px]">
         <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
 
         {/* Header */}

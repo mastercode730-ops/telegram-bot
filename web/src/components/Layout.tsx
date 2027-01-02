@@ -415,7 +415,7 @@ function MobileTelegramBottomNav({ onOpenMore, unread }: { onOpenMore: () => voi
   return (
     <nav
       aria-label="Mobile quick navigation"
-      className="fixed inset-x-0 bottom-0 z-30 flex items-center border-t border-line bg-surface/95 px-1 py-1.5 backdrop-blur lg:hidden"
+      className="fixed inset-x-0 bottom-0 z-30 flex items-center border-t border-line bg-surface/95 px-1 pt-1.5 pb-[calc(0.4rem+env(safe-area-inset-bottom))] backdrop-blur lg:hidden"
     >
       {tabs
         .filter((t) => t.show)
@@ -468,7 +468,7 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
   }, [location.pathname]);
 
   return (
-    <div className="min-h-screen">
+    <div className={cx(fullBleed ? 'flex h-dvh flex-col overflow-hidden' : 'min-h-dvh')}>
       <aside
         className={cx(
           'fixed inset-y-0 left-0 hidden border-r border-line bg-surface lg:block',
@@ -478,7 +478,7 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
         <Sidebar id="desktop" onLogout={onLogout} />
       </aside>
 
-      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-line bg-surface/90 px-4 py-3 backdrop-blur lg:hidden">
+      <header className="sticky top-0 z-30 flex shrink-0 items-center justify-between border-b border-line bg-surface/95 px-3.5 pt-[calc(0.6rem+env(safe-area-inset-top))] pb-2.5 backdrop-blur lg:hidden">
         <Logo telegramStyle={isTelegramUi} />
         <button onClick={() => setOpen(true)} aria-label="Open menu" className="relative rounded-xl p-2 hover:bg-subtle">
           <Menu className="size-5" />
@@ -502,14 +502,14 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
         )}
       </AnimatePresence>
 
-      <main className={isTelegramUi ? 'lg:pl-64' : 'lg:pl-60'}>
+      <main className={cx(isTelegramUi ? 'lg:pl-64' : 'lg:pl-60', fullBleed && 'min-h-0 flex-1')}>
         {fullBleed ? (
           <motion.div
             key={section}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ duration: 0.2, ease: 'easeOut' }}
-            className="h-[calc(100dvh-3.55rem)] lg:h-dvh"
+            className="h-full"
           >
             {outlet}
           </motion.div>
@@ -520,8 +520,8 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.28, ease: 'easeOut' }}
             className={cx(
-              'mx-auto max-w-6xl p-4 sm:p-6 lg:p-8',
-              isTelegramUi && 'pb-24 lg:pb-8',
+              'mx-auto max-w-6xl p-3.5 sm:p-6 lg:p-8',
+              isTelegramUi && 'pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:pb-8',
             )}
           >
             {outlet}
