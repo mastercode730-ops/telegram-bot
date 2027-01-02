@@ -12,6 +12,7 @@ import {
   Music,
   Paperclip,
   Pencil,
+  Reply,
   RotateCcw,
   Search,
   SendHorizontal,
@@ -292,6 +293,9 @@ function Composer({
   groupTitle,
   botUsername,
   reachability,
+  memberName,
+  replyTarget,
+  onClearReply,
 }: {
   id: number;
   botId: number | null;
@@ -299,6 +303,9 @@ function Composer({
   groupTitle?: string | null;
   botUsername?: string | null;
   reachability: string;
+  memberName: string;
+  replyTarget: ChatMessage | null;
+  onClearReply: () => void;
 }) {
   const [text, setText] = useState('');
   const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
@@ -314,6 +321,7 @@ function Composer({
   const toast = useToast();
   const client = useQueryClient();
 
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const docInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
@@ -526,8 +534,12 @@ function Composer({
     }
   };
 
+  useEffect(() => {
+    if (replyTarget) textareaRef.current?.focus();
+  }, [replyTarget]);
+
   const send = useMutation({
-    mutationFn: async (payload: { message: string; pending: PendingAttachment | null }) => {
+    mutationFn: async (payload: { message: string; pending: PendingAttachment | null; replyToTgId: number | null }) => {
       if (payload.pending) {
         const form = new FormData();
         form.append('file', payload.pending.file, payload.pending.filename);
@@ -536,6 +548,7 @@ function Composer({
           kind: payload.pending.kind,
           botId: botId ?? undefined,
           groupId: groupId !== null && groupId !== 0 ? groupId : undefined,
+          replyToTgId: payload.replyToTgId ?? undefined,
           duration: payload.pending.durationSec ?? undefined,
           voiceEffect: payload.pending.kind === 'voice' ? voiceEffect : undefined,
         });
@@ -547,6 +560,7 @@ function Composer({
           text: payload.message,
           ...(botId ? { botId } : {}),
           ...(groupId !== null && groupId !== 0 ? { groupId } : {}),
+          ...(payload.replyToTgId ? { replyToTgId: payload.replyToTgId } : {}),
         },
       });
     },
@@ -554,6 +568,7 @@ function Composer({
       setText('');
       setAttachment(null);
       setVoiceEffect('original');
+      onClearReply();
       await client.invalidateQueries({ queryKey: ['chat', id] });
       client.invalidateQueries({ queryKey: ['chats'] });
     },
@@ -567,7 +582,7 @@ function Composer({
   const canSend = !send.isPending && !recording && text.length <= maxLen && (Boolean(attachment) || Boolean(text.trim()));
 
   const submit = () => {
-    if (canSend) send.mutate({ message: text, pending: attachment });
+    if (canSend) send.mutate({ message: text, pending: attachment, replyToTgId: replyTarget?.tg_message_id ?? null });
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -608,6 +623,30 @@ function Composer({
         dragOver && 'bg-accent-soft/50 ring-2 ring-accent/40 ring-inset',
       )}
     >
+      {/* Quoted Reply Preview Bar (WhatsApp / Telegram style) */}
+      {replyTarget && (
+        <div className="mx-auto mb-2.5 flex max-w-4xl items-center gap-2.5 rounded-xl border border-line bg-subtle/70 px-3 py-2">
+          <span className="h-8 w-1 shrink-0 rounded-full bg-accent" />
+          <Reply className="size-4 shrink-0 text-accent" />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-xs font-semibold text-accent">
+              Replying to {replyTarget.direction === 'out' ? (replyTarget.admin_name || 'You') : memberName}
+            </p>
+            <p className="truncate text-xs text-muted">
+              {replyTarget.text || KIND_LABELS[replyTarget.kind] || 'Message'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClearReply}
+            aria-label="Cancel reply"
+            className="grid size-7 shrink-0 place-items-center rounded-lg text-muted hover:bg-surface hover:text-ink"
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+      )}
+
       {/* Hidden file pickers */}
       <input
         ref={mediaInputRef}
@@ -830,6 +869,7 @@ function Composer({
           </button>
 
           <textarea
+            ref={textareaRef}
             className="field max-h-44 min-h-11 flex-1 resize-none py-2.5"
             rows={Math.min(5, text.split('\n').length)}
             placeholder={attachment ? 'Add a caption (optional)…' : 'Write a reply, paste an image, or drop a file…'}
@@ -839,6 +879,11 @@ function Composer({
             onChange={(e) => setText(e.target.value)}
             onPaste={handlePaste}
             onKeyDown={(e) => {
+              if (e.key === 'Escape' && replyTarget) {
+                e.preventDefault();
+                onClearReply();
+                return;
+              }
               // Enter sends on computers; phones keep it for new lines. Ignore Enter while an IME is composing.
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && window.matchMedia('(pointer: fine)').matches) {
                 e.preventDefault();
@@ -904,6 +949,7 @@ function Thread({ id, botId, groupId }: { id: number; botId: number | null; grou
   const [forwardMembers, setForwardMembers] = useState<number[]>([]);
   const [forwardSearch, setForwardSearch] = useState('');
   const [forwardDropAuthor, setForwardDropAuthor] = useState(false);
+  const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
   // Messages present on first load appear instantly; only later arrivals animate.
   const initialLast = useRef<number | null>(null);
   const previousHeight = useRef<number | null>(null);
@@ -1153,6 +1199,7 @@ function Thread({ id, botId, groupId }: { id: number; botId: number | null; grou
                     m={m}
                     animate={m.id > (initialLast.current ?? 0)}
                     quoted={m.reply_to_tg_id ? byTelegramId.get(Number(m.reply_to_tg_id)) : undefined}
+                    onReply={(msg) => setReplyTarget(msg)}
                     onEdit={(msg) => {
                       setEditTarget(msg);
                       setEditText(msg.text);
@@ -1185,6 +1232,9 @@ function Thread({ id, botId, groupId }: { id: number; botId: number | null; grou
         groupTitle={group?.title}
         botUsername={bot?.username}
         reachability={member.reachability}
+        memberName={fullName(member)}
+        replyTarget={replyTarget}
+        onClearReply={() => setReplyTarget(null)}
       />
 
       {/* Edit Message Modal */}

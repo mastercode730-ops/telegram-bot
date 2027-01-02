@@ -195,6 +195,7 @@ export async function sendReply(
     groupTitle?: string | null;
     replyMarkup?: InlineKeyboard;
     buttons?: { text: string; url?: string }[];
+    replyToTgId?: number | null;
   },
 ) {
   await throttle(botId);
@@ -203,6 +204,9 @@ export async function sendReply(
     const o: Record<string, unknown> = {};
     if (tid) o.message_thread_id = tid;
     if (thread?.replyMarkup) o.reply_markup = thread.replyMarkup;
+    if (thread?.replyToTgId) {
+      o.reply_parameters = { message_id: thread.replyToTgId, allow_sending_without_reply: true };
+    }
     return Object.keys(o).length ? o : undefined;
   };
   let sent;
@@ -235,6 +239,7 @@ export async function sendReply(
     buttons: thread?.buttons,
     groupChatId: thread?.groupChatId ?? null,
     tgThreadId: targetThreadId ?? sent?.message_thread_id ?? null,
+    replyToTgId: thread?.replyToTgId ?? null,
   });
 }
 
@@ -257,7 +262,7 @@ export async function sendReplyMedia(
     duration?: number | null;
   },
   adminName: string,
-  thread?: ChatThreadOptions & { groupTitle?: string | null },
+  thread?: ChatThreadOptions & { groupTitle?: string | null; replyToTgId?: number | null },
 ) {
   const caption = (media.caption ?? '').trim();
   if (caption.length > CAPTION_LIMIT) {
@@ -269,6 +274,9 @@ export async function sendReplyMedia(
     const common = {
       ...(caption ? { caption } : {}),
       ...(threadId ? { message_thread_id: threadId } : {}),
+      ...(thread?.replyToTgId
+        ? { reply_parameters: { message_id: thread.replyToTgId, allow_sending_without_reply: true } }
+        : {}),
     };
     await throttle(botId);
     switch (media.kind) {
@@ -321,6 +329,7 @@ export async function sendReplyMedia(
     adminName,
     groupChatId: thread?.groupChatId ?? null,
     tgThreadId: targetThreadId ?? sent?.message_thread_id ?? null,
+    replyToTgId: thread?.replyToTgId ?? null,
   });
   return sent;
 }

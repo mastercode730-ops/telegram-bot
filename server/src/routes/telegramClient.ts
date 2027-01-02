@@ -477,6 +477,7 @@ export function telegramClientRoutes(app: FastifyInstance, { db, config }: Deps,
         adminId: z.coerce.number().int().optional(),
         kind: z.enum(['auto', 'photo', 'video', 'voice', 'audio', 'document']).default('auto'),
         duration: z.coerce.number().finite().min(0).max(3600).optional(),
+        replyToId: z.coerce.number().int().positive().optional(),
         voiceEffect: z.enum(VOICE_EFFECTS).default('original'),
       })
       .parse(req.query);
@@ -545,6 +546,7 @@ export function telegramClientRoutes(app: FastifyInstance, { db, config }: Deps,
       mime: mediaKind === 'voice' ? 'audio/ogg' : file.mimetype || undefined,
       caption,
       duration: durationSec,
+      replyToId: q.replyToId,
     });
 
     await recordAudit(db, req, {

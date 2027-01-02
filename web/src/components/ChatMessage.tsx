@@ -1,6 +1,6 @@
 import { ArrowUpRight, Download, FileText, Forward, MapPin, MoreVertical, Paperclip, Pencil, Reply, Trash2 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { memo, useState, type ReactNode } from 'react';
+import { memo, useRef, useState, type ReactNode, type TouchEvent } from 'react';
 import { apiUrl } from '../lib/api';
 import type { ChatEntity, ChatMessage as Message } from '../lib/types';
 import { cx } from './ui';
@@ -174,6 +174,7 @@ export const ChatBubble = memo(function ChatBubble({
   m,
   quoted,
   animate,
+  onReply,
   onEdit,
   onDelete,
   onForward,
@@ -181,19 +182,54 @@ export const ChatBubble = memo(function ChatBubble({
   m: Message;
   quoted?: Message;
   animate: boolean;
+  onReply?: (m: Message) => void;
   onEdit?: (m: Message) => void;
   onDelete?: (m: Message) => void;
   onForward?: (m: Message) => void;
 }) {
   const [hovered, setHovered] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [swipeX, setSwipeX] = useState(0);
+  const touchStart = useRef<{ x: number; y: number; locked: boolean } | null>(null);
   const out = m.direction === 'out';
   const sender = m.source === 'reply' && m.admin_name ? `Reply by ${m.admin_name}` : SOURCES[m.source];
   const hasTgId = m.tg_message_id !== null;
+  const canReply = hasTgId && Boolean(onReply);
   const canEdit = out && hasTgId && Boolean(onEdit) && ['text', 'photo', 'video', 'audio', 'voice', 'document', 'animation'].includes(m.kind);
   const canDelete = out && hasTgId && Boolean(onDelete);
   const canForward = hasTgId && Boolean(onForward);
-  const hasActions = canEdit || canDelete || canForward;
+  const hasActions = canReply || canEdit || canDelete || canForward;
+
+  const handleTouchStart = (e: TouchEvent) => {
+    if (!canReply || e.touches.length !== 1) return;
+    touchStart.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, locked: false };
+  };
+
+  const handleTouchMove = (e: TouchEvent) => {
+    const start = touchStart.current;
+    if (!start || !canReply || e.touches.length !== 1) return;
+    const dx = e.touches[0].clientX - start.x;
+    const dy = e.touches[0].clientY - start.y;
+    if (!start.locked) {
+      if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
+        touchStart.current = null;
+        setSwipeX(0);
+        return;
+      }
+      if (dx > 10) start.locked = true;
+    }
+    if (start.locked && dx > 0) {
+      setSwipeX(Math.min(72, dx * 0.75));
+    }
+  };
+
+  const handleTouchEnd = () => {
+    if (swipeX >= 42 && canReply) {
+      onReply!(m);
+    }
+    touchStart.current = null;
+    setSwipeX(0);
+  };
 
   return (
     <motion.li
@@ -204,15 +240,48 @@ export const ChatBubble = memo(function ChatBubble({
         setHovered(false);
         setMenuOpen(false);
       }}
-      className={cx('flex items-end gap-1.5', out ? 'justify-end' : 'justify-start')}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchEnd}
+      className={cx('relative flex items-end gap-1.5 select-none sm:select-auto', out ? 'justify-end' : 'justify-start')}
     >
-      <div className="relative flex max-w-[86%] flex-col gap-1.5 sm:max-w-[74%] xl:max-w-[64%]">
+      {canReply && swipeX > 8 && (
+        <span
+          aria-hidden
+          style={{ opacity: Math.min(1, swipeX / 42), transform: `scale(${Math.min(1, 0.65 + swipeX / 110)})` }}
+          className="pointer-events-none absolute top-1/2 left-1 -translate-y-1/2 grid size-8 place-items-center rounded-full bg-accent text-white shadow-md"
+        >
+          <Reply className="size-4" />
+        </span>
+      )}
+      <div
+        style={swipeX ? { transform: `translateX(${swipeX}px)` } : undefined}
+        className={cx(
+          'relative flex max-w-[86%] flex-col gap-1.5 sm:max-w-[74%] xl:max-w-[64%]',
+          !swipeX && 'transition-transform duration-150',
+        )}
+      >
         {hasActions && (hovered || menuOpen) && (
           <div
             onClick={(e) => e.stopPropagation()}
             className={cx('absolute bottom-full z-30 pb-1.5', out ? 'right-0' : 'left-0')}
           >
             <div className="flex items-center gap-0.5 rounded-full border border-line bg-surface/98 px-1.5 py-1 shadow-lg backdrop-blur">
+              {canReply && (
+                <button
+                  type="button"
+                  title="Reply to message"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onReply!(m);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-medium text-ink hover:bg-subtle hover:text-accent"
+                >
+                  <Reply className="size-3" />
+                  <span>Reply</span>
+                </button>
+              )}
               {canEdit && (
                 <button
                   type="button"
@@ -259,6 +328,7 @@ export const ChatBubble = memo(function ChatBubble({
           </div>
         )}
         <div
+          onDoubleClick={canReply ? () => onReply!(m) : undefined}
           onContextMenu={
             hasActions
               ? (e) => {
@@ -292,10 +362,10 @@ export const ChatBubble = memo(function ChatBubble({
           {sender && <p className="text-[11px] font-semibold opacity-70">{sender}</p>}
           {m.meta.forwarded === true && <p className="text-[11px] italic opacity-70">Forwarded message</p>}
           {quoted && (
-            <p className="flex items-center gap-1.5 truncate border-l-2 border-current/40 pl-2 text-xs opacity-75">
-              <Reply className="size-3 shrink-0" />
-              <span className="truncate">{quoted.text || KIND_LABELS[quoted.kind]}</span>
-            </p>
+            <div className={cx('flex items-center gap-1.5 rounded-lg border-l-[3px] px-2.5 py-1.5 text-xs', out && m.source === 'reply' ? 'border-white/75 bg-white/15 text-white/95' : 'border-accent bg-accent/10 text-ink/85')}>
+              <Reply className="size-3 shrink-0 opacity-75" />
+              <span className="min-w-0 truncate">{quoted.text || KIND_LABELS[quoted.kind]}</span>
+            </div>
           )}
           <Media m={m} />
           <Extra m={m} />

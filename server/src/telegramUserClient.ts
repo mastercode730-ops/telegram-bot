@@ -1729,6 +1729,7 @@ export function createTelegramUserManager(db: Db, config: Config) {
         mime?: string;
         caption?: string;
         duration?: number | null;
+        replyToId?: number;
       },
     ) {
       const entry = await getActiveClient(adminId);
@@ -1748,6 +1749,7 @@ export function createTelegramUserManager(db: Db, config: Config) {
           voiceNote: media.kind === 'voice',
           forceDocument: media.kind === 'document',
           attributes: attrs.length ? attrs : undefined,
+          ...(media.replyToId ? { replyTo: media.replyToId } : {}),
         });
         entry.lastUsedAt = Date.now();
         const sentId = Number(sent?.id ?? 0);

@@ -24,6 +24,7 @@ import {
   Pin,
   QrCode,
   RefreshCw,
+  Reply,
   RotateCcw,
   Search,
   Send,
@@ -38,7 +39,7 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type TouchEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { NativeTelegramCallModal, type NativeTelegramCallSession } from '../components/NativeTelegramCallModal';
 import { VOICE_EFFECT_OPTIONS, formatDuration } from '../components/VoiceRecorder';
@@ -556,10 +557,16 @@ function TgMedia({ adminId, peerId, m }: { adminId: number; peerId: string; m: T
 function TgComposer({
   adminId,
   peerId,
+  peerTitle,
+  replyTarget,
+  onClearReply,
   onSent,
 }: {
   adminId: number;
   peerId: string;
+  peerTitle: string;
+  replyTarget: TgMessageItem | null;
+  onClearReply: () => void;
   onSent: () => void;
 }) {
   const toast = useToast();
@@ -755,8 +762,12 @@ function TgComposer({
     }
   };
 
+  useEffect(() => {
+    if (replyTarget) textareaRef.current?.focus();
+  }, [replyTarget]);
+
   const send = useMutation({
-    mutationFn: async (payload: { message: string; pending: PendingAttachment | null }) => {
+    mutationFn: async (payload: { message: string; pending: PendingAttachment | null; replyToId?: number }) => {
       if (payload.pending) {
         const form = new FormData();
         form.append('file', payload.pending.file, payload.pending.filename);
@@ -766,18 +777,20 @@ function TgComposer({
           kind: payload.pending.kind,
           duration: payload.pending.durationSec ?? undefined,
           voiceEffect: payload.pending.kind === 'voice' ? voiceEffect : undefined,
+          replyToId: payload.replyToId,
         });
         return api(`/telegram-client/chats/${encodeURIComponent(peerId)}/media${qs}`, { method: 'POST', body: form });
       }
       return api(`/telegram-client/chats/${encodeURIComponent(peerId)}/messages`, {
         method: 'POST',
-        body: { adminId, text: payload.message },
+        body: { adminId, text: payload.message, ...(payload.replyToId ? { replyToId: payload.replyToId } : {}) },
       });
     },
     onSuccess: () => {
       setText('');
       setAttachment(null);
       setVoiceEffect('original');
+      onClearReply();
       onSent();
     },
     onError: toast.error,
@@ -787,7 +800,7 @@ function TgComposer({
   const hasContent = Boolean(attachment) || Boolean(text.trim());
   const canSend = !send.isPending && !recording && text.length <= maxLen && hasContent;
   const submit = () => {
-    if (canSend) send.mutate({ message: text, pending: attachment });
+    if (canSend) send.mutate({ message: text, pending: attachment, replyToId: replyTarget?.id });
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -911,6 +924,32 @@ function TgComposer({
           </div>
         )}
 
+        {/* Quoted Reply Preview Bar */}
+        {replyTarget && (
+          <div className="flex items-center gap-2.5 rounded-2xl border border-black/8 bg-white/95 px-3 py-2 shadow-md backdrop-blur dark:border-white/10 dark:bg-[#212121]/95">
+            <Reply className="size-4 shrink-0 text-[#3390EC] dark:text-[#8774E1]" />
+            <div className="min-w-0 flex-1 border-l-2 border-[#3390EC] pl-2.5 dark:border-[#8774E1]">
+              <p className="truncate text-[12px] font-semibold text-[#3390EC] dark:text-[#A99BF2]">
+                Replying to {replyTarget.out ? 'You' : replyTarget.senderName || peerTitle}
+              </p>
+              <p className="truncate text-[12.5px] text-slate-600 dark:text-slate-300">
+                {replyTarget.text ||
+                  (replyTarget.hasMedia
+                    ? `[${replyTarget.kind.charAt(0).toUpperCase() + replyTarget.kind.slice(1)}]`
+                    : 'Message')}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClearReply}
+              aria-label="Cancel reply"
+              className="rounded-full p-1 text-muted hover:bg-black/5 hover:text-ink dark:hover:bg-white/10"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+        )}
+
         {/* Official Telegram Floating Pill Composer + Circular Mic/Send Button */}
         <div className="flex items-end gap-2.5">
           <div className="relative flex min-h-12 flex-1 items-end gap-1 rounded-2xl bg-white px-2 py-1.5 shadow-lg ring-1 ring-black/6 dark:bg-[#212121] dark:ring-white/8">
@@ -951,6 +990,11 @@ function TgComposer({
               onChange={(e) => setText(e.target.value)}
               onPaste={handlePaste}
               onKeyDown={(e) => {
+                if (e.key === 'Escape' && replyTarget) {
+                  e.preventDefault();
+                  onClearReply();
+                  return;
+                }
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && window.matchMedia('(pointer: fine)').matches) {
                   e.preventDefault();
                   submit();
@@ -1049,7 +1093,15 @@ export default function TelegramChats() {
   const [activeCall, setActiveCall] = useState<NativeTelegramCallSession | null>(null);
   const [hoveredMsgId, setHoveredMsgId] = useState<number | null>(null);
   const [menuMsgId, setMenuMsgId] = useState<number | null>(null);
+  const [replyTarget, setReplyTarget] = useState<TgMessageItem | null>(null);
+  const [swipeMsgId, setSwipeMsgId] = useState<number | null>(null);
+  const [swipeX, setSwipeX] = useState(0);
+  const touchStartRef = useRef<{ msgId: number; x: number; y: number; swiping: boolean } | null>(null);
   const drawerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setReplyTarget(null);
+  }, [selectedPeerId, selectedAdminId]);
 
   useEffect(() => {
     if (menuMsgId === null) return;
@@ -1334,6 +1386,7 @@ export default function TelegramChats() {
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const rawMessages = messagesQuery.data?.messages ?? [];
+  const msgById = useMemo(() => new Map(rawMessages.map((m) => [m.id, m])), [rawMessages]);
   const visibleMessages = useMemo(() => {
     const q = chatSearchTerm.trim().toLowerCase();
     if (!q) return rawMessages;
@@ -2016,11 +2069,61 @@ export default function TelegramChats() {
                           </li>
                         )}
                         <li
+                          id={`tg-msg-${m.id}`}
                           onMouseEnter={() => setHoveredMsgId(m.id)}
                           onMouseLeave={() => setHoveredMsgId((cur) => (cur === m.id ? null : cur))}
-                          className={cx('flex items-end gap-1.5', m.out ? 'justify-end' : 'justify-start', !sameSenderAsPrev && i > 0 && 'pt-1')}
+                          onTouchStart={(e: TouchEvent<HTMLLIElement>) => {
+                            const t = e.touches[0];
+                            if (!t) return;
+                            touchStartRef.current = { msgId: m.id, x: t.clientX, y: t.clientY, swiping: false };
+                          }}
+                          onTouchMove={(e: TouchEvent<HTMLLIElement>) => {
+                            const s = touchStartRef.current;
+                            const t = e.touches[0];
+                            if (!s || s.msgId !== m.id || !t) return;
+                            const dx = t.clientX - s.x;
+                            const dy = Math.abs(t.clientY - s.y);
+                            if (!s.swiping) {
+                              if (dy > 14) {
+                                touchStartRef.current = null;
+                                return;
+                              }
+                              if (dx > 12) s.swiping = true;
+                            }
+                            if (s.swiping) {
+                              setSwipeMsgId(m.id);
+                              setSwipeX(Math.max(0, Math.min(68, dx)));
+                            }
+                          }}
+                          onTouchEnd={() => {
+                            const s = touchStartRef.current;
+                            const triggered = s?.msgId === m.id && s.swiping && swipeX >= 42;
+                            touchStartRef.current = null;
+                            setSwipeMsgId(null);
+                            setSwipeX(0);
+                            if (triggered) setReplyTarget(m);
+                          }}
+                          className={cx('relative flex items-end gap-1.5', m.out ? 'justify-end' : 'justify-start', !sameSenderAsPrev && i > 0 && 'pt-1')}
                         >
+                          {swipeMsgId === m.id && swipeX > 6 && (
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute top-1/2 left-1 -translate-y-1/2 grid size-8 place-items-center rounded-full bg-[#3390EC]/15 text-[#3390EC] transition-transform dark:bg-[#8774E1]/25 dark:text-[#A99BF2]"
+                              style={{
+                                opacity: Math.min(1, swipeX / 42),
+                                transform: `translateY(-50%) scale(${swipeX >= 42 ? 1.08 : 0.85})`,
+                              }}
+                            >
+                              <Reply className="size-4" />
+                            </span>
+                          )}
                           <div
+                            style={
+                              swipeMsgId === m.id && swipeX > 0
+                                ? { transform: `translateX(${swipeX}px)` }
+                                : { transition: 'transform 160ms ease-out' }
+                            }
+                            onDoubleClick={() => setReplyTarget(m)}
                             onContextMenu={(e) => {
                               e.preventDefault();
                               setMenuMsgId(m.id);
@@ -2039,6 +2142,18 @@ export default function TelegramChats() {
                                 className={cx('absolute bottom-full z-30 pb-1.5', m.out ? 'right-0' : 'left-0')}
                               >
                                 <div className="flex items-center gap-0.5 rounded-full border border-black/10 bg-white/98 px-1.5 py-1 shadow-lg backdrop-blur dark:border-white/15 dark:bg-[#282828]/98">
+                                  <button
+                                    type="button"
+                                    title="Reply to message (or double-click / swipe right)"
+                                    onClick={() => {
+                                      setMenuMsgId(null);
+                                      setReplyTarget(m);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-medium text-slate-700 hover:bg-black/8 hover:text-[#3390EC] dark:text-slate-100 dark:hover:bg-white/10 dark:hover:text-[#A99BF2]"
+                                  >
+                                    <Reply className="size-3" />
+                                    <span>Reply</span>
+                                  </button>
                                   {m.out && (
                                     <button
                                       type="button"
@@ -2113,6 +2228,38 @@ export default function TelegramChats() {
                               </p>
                             )}
 
+                            {m.replyToId != null && (() => {
+                              const quoted = msgById.get(m.replyToId);
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    const targetEl = document.getElementById(`tg-msg-${m.replyToId}`);
+                                    targetEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                  }}
+                                  className={cx(
+                                    'mb-1.5 block w-full max-w-full rounded-lg border-l-[3px] px-2.5 py-1 text-left text-[12px] leading-snug transition-colors',
+                                    m.out
+                                      ? 'border-[#4FAE4E] bg-black/5 hover:bg-black/10 dark:border-white/80 dark:bg-white/15 dark:hover:bg-white/20'
+                                      : 'border-[#3390EC] bg-[#3390EC]/8 hover:bg-[#3390EC]/15 dark:border-[#8774E1] dark:bg-[#8774E1]/15 dark:hover:bg-[#8774E1]/25',
+                                  )}
+                                >
+                                  <span className={cx('block truncate font-semibold', m.out ? 'text-[#399238] dark:text-white' : 'text-[#3390EC] dark:text-[#A99BF2]')}>
+                                    {quoted ? (quoted.out ? 'You' : quoted.senderName || activePeerTitle) : 'Replied message'}
+                                  </span>
+                                  <span className="block truncate opacity-80">
+                                    {quoted
+                                      ? quoted.text ||
+                                        (quoted.hasMedia
+                                          ? `[${quoted.kind.charAt(0).toUpperCase() + quoted.kind.slice(1)}]`
+                                          : 'Message')
+                                      : 'Original message'}
+                                  </span>
+                                </button>
+                              );
+                            })()}
+
                             {m.hasMedia && (
                               <div className={cx('pr-4', m.text && 'mb-1.5')}>
                                 <TgMedia adminId={activeAccount.adminId} peerId={selectedPeerId} m={m} />
@@ -2161,6 +2308,9 @@ export default function TelegramChats() {
               key={`${activeAccount.adminId}-${selectedPeerId}`}
               adminId={activeAccount.adminId}
               peerId={selectedPeerId}
+              peerTitle={activePeerTitle}
+              replyTarget={replyTarget}
+              onClearReply={() => setReplyTarget(null)}
               onSent={() => {
                 void messagesQuery.refetch();
                 void dialogsQuery.refetch();

@@ -122,6 +122,7 @@ export async function recordOutgoing(
     adminName?: string;
     groupChatId?: number | null;
     tgThreadId?: number | null;
+    replyToTgId?: number | null;
   } = {},
 ) {
   try {
@@ -134,6 +135,7 @@ export async function recordOutgoing(
       telegramId,
       groupChatId: fallback.groupChatId ?? null,
       tgThreadId: fallback.tgThreadId ?? sent?.message_thread_id ?? null,
+      replyTo: fallback.replyToTgId ?? sent?.reply_to_message?.message_id ?? null,
       direction: 'out',
       source,
       tgMessageId: sent?.message_id ?? null,

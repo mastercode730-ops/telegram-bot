@@ -418,7 +418,7 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
 
   app.post('/chats/:id/messages', { config: { permission: 'chat:access' } }, async (req) => {
     const { id } = idParam.parse(req.params);
-    const { text, botId: bodyBotId, groupId: bodyGroupId, callInvite } = z
+    const { text, botId: bodyBotId, groupId: bodyGroupId, replyToTgId, callInvite } = z
       .object({
         text: z
           .string()
@@ -427,6 +427,7 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
           .max(TEXT_LIMIT, `Telegram allows up to ${TEXT_LIMIT} characters`),
         botId: z.coerce.number().int().optional(),
         groupId: z.coerce.number().int().optional(),
+        replyToTgId: z.coerce.number().int().positive().optional(),
         callInvite: z
           .object({
             mode: z.enum(['audio', 'video']),
@@ -490,6 +491,7 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
         groupTitle,
         replyMarkup,
         buttons,
+        replyToTgId: replyToTgId ?? null,
       });
     } catch (err) {
       if (err instanceof GrammyError && err.error_code === 403 && /blocked/i.test(err.description)) {
@@ -518,6 +520,7 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
         kind: z.enum(['auto', 'photo', 'video', 'voice', 'audio', 'document']).default('auto'),
         botId: z.coerce.number().int().optional(),
         groupId: z.coerce.number().int().optional(),
+        replyToTgId: z.coerce.number().int().positive().optional(),
         duration: z.coerce.number().finite().min(0).max(3600).optional(),
         voiceEffect: z.enum(VOICE_EFFECTS).default('original'),
       })
@@ -633,6 +636,7 @@ export function chatRoutes(app: FastifyInstance, { db, bots }: Deps) {
           groupChatId: scopedGroupId,
           messageThreadId,
           groupTitle,
+          replyToTgId: q.replyToTgId ?? null,
         },
       );
     } catch (err) {
