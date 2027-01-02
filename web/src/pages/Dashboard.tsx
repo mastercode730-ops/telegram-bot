@@ -228,7 +228,7 @@ export default function Dashboard() {
             <div className="min-w-0 xl:col-span-2">
               <ActivityChart data={data.series} />
             </div>
-            <section className="card p-5">
+            <section className="card min-w-0 overflow-hidden p-4 sm:p-5">
               <h2 className="mb-3 font-semibold">Recent activity</h2>
               {!data.recent.length && (
                 <p className="flex flex-col items-center gap-2 py-10 text-center text-sm text-muted">
@@ -238,19 +238,21 @@ export default function Dashboard() {
               )}
               <ul className="space-y-1">
                 {data.recent.map((r, i) => (
-                  <motion.li key={r.id} initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }}>
+                  <motion.li key={r.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.04 }}>
                     <Link
                       to={canViewMemberDetails ? `/members?open=${r.telegram_id}` : `/inbox/${r.telegram_id}`}
-                      className="-mx-2 flex items-center gap-3 rounded-xl p-2 hover:bg-subtle"
+                      className="flex min-w-0 items-center gap-2.5 rounded-xl px-2 py-2 hover:bg-subtle sm:gap-3"
                     >
-                      <Avatar name={fullName(r)} id={r.telegram_id} className="size-9" />
+                      <Avatar name={fullName(r)} id={r.telegram_id} className="size-9 shrink-0" />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-medium">{fullName(r)}</span>
                         <span className="block truncate text-xs text-muted">
                           {r.group_title} · {timeAgo(r.updated_at)}
                         </span>
                       </span>
-                      <StatusBadge value={r.status} />
+                      <span className="shrink-0">
+                        <StatusBadge value={r.status} />
+                      </span>
                     </Link>
                   </motion.li>
                 ))}

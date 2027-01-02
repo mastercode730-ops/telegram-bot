@@ -18,9 +18,11 @@ import {
   Sun,
   Users,
   UsersRound,
+  X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, NavLink, useLocation, useOutlet } from 'react-router-dom';
 import { api } from '../lib/api';
 import { ROLE_LABELS, useAuth } from '../lib/auth';
@@ -245,7 +247,7 @@ function UiModeSwitcher({ compact = false }: { compact?: boolean }) {
   );
 }
 
-function Sidebar({ onNavigate, onLogout, id }: { onNavigate?: () => void; onLogout: () => void; id: string }) {
+function Sidebar({ onNavigate, onLogout, id, mobile = false }: { onNavigate?: () => void; onLogout: () => void; id: string; mobile?: boolean }) {
   const { dark, toggle } = useTheme();
   const { isTelegramUi } = useUiMode();
   const { user, isSuperAdmin, can } = useAuth();
@@ -257,24 +259,39 @@ function Sidebar({ onNavigate, onLogout, id }: { onNavigate?: () => void; onLogo
 
   if (isTelegramUi) {
     return (
-      <div className="flex h-full flex-col gap-3 p-3.5">
-        <div className="px-1.5 pt-1 pb-1">
+      <div
+        className={cx(
+          'flex h-full flex-col gap-2.5 p-3.5',
+          mobile && 'pt-[calc(0.75rem+env(safe-area-inset-top))] pb-[calc(0.85rem+env(safe-area-inset-bottom))]',
+        )}
+      >
+        <div className="flex items-center justify-between gap-2 px-1.5 pt-0.5 pb-1">
           <Logo telegramStyle />
+          {mobile && onNavigate && (
+            <button
+              type="button"
+              onClick={onNavigate}
+              aria-label="Close menu"
+              className="grid size-8 shrink-0 place-items-center rounded-xl text-muted hover:bg-subtle hover:text-ink"
+            >
+              <X className="size-5" />
+            </button>
+          )}
         </div>
 
-        <nav className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-0.5">
+        <nav className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pr-0.5">
           {NAV_GROUPS.map((group) => {
             const groupItems = items.filter((item) => item.group === group);
             if (!groupItems.length) return null;
             return (
-              <div key={group} className="space-y-1">
-                <p className="px-3 text-[10.5px] font-bold tracking-wider text-muted/80 uppercase">{group}</p>
+              <div key={group} className="space-y-0.5">
+                <p className="px-3 pb-0.5 text-[10.5px] font-bold tracking-wider text-muted/80 uppercase">{group}</p>
                 {groupItems.map(({ to, label, icon: Icon }) => (
                   <NavLink key={to} to={to} end={to === '/'} onClick={onNavigate} className="relative block rounded-2xl">
                     {({ isActive }) => (
                       <span
                         className={cx(
-                          'flex w-full items-center gap-3 rounded-2xl px-3.5 py-2.5 text-[13.5px] font-medium transition-all',
+                          'flex w-full items-center gap-3 rounded-2xl px-3.5 py-2 text-[13.5px] font-medium transition-all',
                           isActive
                             ? 'bg-accent text-white shadow-sm shadow-accent/30'
                             : 'text-ink/80 hover:bg-subtle hover:text-ink',
@@ -302,7 +319,7 @@ function Sidebar({ onNavigate, onLogout, id }: { onNavigate?: () => void; onLogo
           })}
         </nav>
 
-        <div className="space-y-2.5 border-t border-line pt-3">
+        <div className="shrink-0 space-y-2 border-t border-line pt-2.5">
           {isSuperAdmin && <BotChip onNavigate={onNavigate} />}
           <UiModeSwitcher compact />
           <div className="flex items-center gap-2.5 rounded-2xl border border-line bg-subtle/40 px-2.5 py-2">
@@ -434,7 +451,7 @@ function MobileTelegramBottomNav({ onOpenMore, unread }: { onOpenMore: () => voi
             <span className="relative">
               <Icon className="size-5" />
               {badge != null && badge > 0 && (
-                <span className="absolute -top-1.5 -right-2.5 grid h-4 min-w-4 place-items-center rounded-full bg-[#0acb5b] px-1 text-[10px] font-bold text-white">
+                <span className="absolute -top-1.5 left-3.5 grid h-4 min-w-4 place-items-center rounded-full bg-[#0acb5b] px-1 text-[9.5px] leading-none font-bold text-white shadow-xs">
                   {badge > 99 ? '99+' : badge}
                 </span>
               )}
@@ -467,6 +484,41 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
     window.scrollTo(0, 0);
   }, [location.pathname]);
 
+  useEffect(() => {
+    if (!open) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [open]);
+
+  const mobileDrawer = createPortal(
+    <AnimatePresence>
+      {open && (
+        <div className="fixed inset-0 z-50 h-dvh w-screen lg:hidden">
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-slate-950/55 backdrop-blur-[1px]"
+            onClick={() => setOpen(false)}
+          />
+          <motion.aside
+            initial={{ x: '-100%' }}
+            animate={{ x: 0 }}
+            exit={{ x: '-100%' }}
+            transition={{ type: 'spring', stiffness: 420, damping: 42 }}
+            className="fixed inset-y-0 left-0 h-dvh w-[280px] max-w-[84vw] bg-surface shadow-2xl"
+          >
+            <Sidebar id="mobile" mobile onLogout={onLogout} onNavigate={() => setOpen(false)} />
+          </motion.aside>
+        </div>
+      )}
+    </AnimatePresence>,
+    document.body,
+  );
+
   return (
     <div className={cx(fullBleed ? 'flex h-dvh flex-col overflow-hidden' : 'min-h-dvh')}>
       <aside
@@ -485,24 +537,9 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
           {hasUnread && <span className="absolute top-1 right-1 size-2.5 rounded-full bg-accent" />}
         </button>
       </header>
-      <AnimatePresence>
-        {open && (
-          <div className="fixed inset-0 z-40 lg:hidden">
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 bg-slate-950/50" onClick={() => setOpen(false)} />
-            <motion.aside
-              initial={{ x: '-100%' }}
-              animate={{ x: 0 }}
-              exit={{ x: '-100%' }}
-              transition={{ type: 'spring', stiffness: 400, damping: 40 }}
-              className="relative h-full w-72 max-w-[85vw] bg-surface shadow-2xl"
-            >
-              <Sidebar id="mobile" onLogout={onLogout} onNavigate={() => setOpen(false)} />
-            </motion.aside>
-          </div>
-        )}
-      </AnimatePresence>
+      {mobileDrawer}
 
-      <main className={cx(isTelegramUi ? 'lg:pl-64' : 'lg:pl-60', fullBleed && 'min-h-0 flex-1')}>
+      <main className={cx('min-w-0', isTelegramUi ? 'lg:pl-64' : 'lg:pl-60', fullBleed && 'min-h-0 flex-1')}>
         {fullBleed ? (
           <motion.div
             key={section}
@@ -529,7 +566,7 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
         )}
       </main>
 
-      {isTelegramUi && !fullBleed && (
+      {isTelegramUi && !fullBleed && !open && (
         <MobileTelegramBottomNav onOpenMore={() => setOpen(true)} unread={unread} />
       )}
     </div>
